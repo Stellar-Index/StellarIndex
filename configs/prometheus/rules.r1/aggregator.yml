@@ -798,3 +798,41 @@ groups:
             the aggregator is up. The worker is hung, most likely inside a
             database call, so /v1/mev serves the last good set. Take a
             goroutine dump and check the aggregator's mev component logs.
+
+      # Shadow detector, informational while its false-positive rate is measured. Each series is one closed 5-minute window's
+      # observation, held until the next window replaces or removes it, so no `for:`: a window that moved fires once.
+      - alert: stellarindex_lending_collateral_price_jump
+        expr: |
+          stellarindex_lending_collateral_price_jump > 0.10
+            or stellarindex_lending_collateral_price_jump < -0.10
+        for: 0m
+        labels:
+          severity: informational
+          team: stellarindex
+          component: aggregator
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_lending_collateral_price_jump
+          summary: "{{ $labels.asset }} price moved {{ $value | humanizePercentage }} in 5 minutes against the 24h average ({{ $labels.rule }})"
+          description: |
+            Lending collateral asset {{ $labels.asset }} moved more than 10%
+            against its trailing 24h on-chain VWAP ({{ $labels.rule }}). Shadow
+            signal: no price, freeze or health factor changed. The runbook
+            lists what to check.
+
+      # The detector's own reads failing leaves assets unobserved; informational like the detector it covers.
+      - alert: stellarindex_lending_collateral_price_jump_read_errors
+        expr: |
+          sum by (instance, stage) (increase(stellarindex_lending_collateral_price_jump_read_errors_total[30m])) > 0
+        for: 15m
+        labels:
+          severity: informational
+          team: stellarindex
+          component: aggregator
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_lending_collateral_price_jump_read_errors
+          summary: "Collateral price-jump detector {{ $labels.stage }} reads failing on {{ $labels.instance }}"
+          description: |
+            The shadow collateral price-jump detector failed {{ $labels.stage }}
+            reads for 15 minutes, so some collateral assets have no
+            observation. Nothing served depends on it. The aggregator's
+            collateral-jump component logs the cause.

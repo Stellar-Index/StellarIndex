@@ -1903,6 +1903,22 @@ Histogram, label `outcome` (same set as the runs counter).
 
 Per-run latency; healthy is sub-second. Chart `ok` apart from `scan_error`.
 
+## Collateral price-jump detector (aggregator binary, shadow)
+
+Every closed 5-minute window, each asset that is collateral (`c_factor` > 0) in a pool `/v1/lending/pools` lists is priced in USDC on its on-chain books from `prices_1m` and compared with its trailing 24h VWAP. Metric only: nothing is written or served.
+
+### `stellarindex_lending_collateral_price_jump`
+
+Gauge, labels `asset` (canonical id of a collateral asset) and `rule` ∈ `vwap_5m_vs_24h | oracle_round_vs_24h`.
+
+The move as a signed fraction (0.10 = +10%): `vwap_5m_vs_24h` is the window's VWAP over the 24h before it, `oracle_round_vs_24h` the latest Reflector DEX round (≤ 30 min old) over the same 24h VWAP. The series is absent when there is no observation: a window under $1 of volume or with no trades, no 24h baseline, or no fresh round. Alert: `stellarindex_lending_collateral_price_jump` (informational, |move| > 10%).
+
+### `stellarindex_lending_collateral_price_jump_read_errors_total`
+
+Counter, label `stage` ∈ `collateral | vwap | oracle`, pre-seeded at 0.
+
+Detector reads that failed. A `collateral` failure keeps the last collateral set; a `vwap` or `oracle` failure leaves that asset unobserved for the window. Alert: `stellarindex_lending_collateral_price_jump_read_errors` (informational).
+
 ## Decimals-assumption guard (aggregator binary)
 
 ### `stellarindex_dex_trade_nonstandard_decimals_total`

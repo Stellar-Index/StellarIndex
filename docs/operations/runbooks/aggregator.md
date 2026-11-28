@@ -563,6 +563,47 @@ sudo -u postgres psql stellarindex -c 'SELECT source, events_24h FROM protocol_e
 1. Missing table: run `stellarindex-migrate -migrations /usr/local/share/stellarindex/migrations up` (deploy.yml auto-applies).
 2. Postgres down or locked: follow the storage runbook. The next good sweep clears the alert; the full trailing-24h census is recomputed.
 
+## stellarindex_lending_collateral_price_jump
+
+Informational, no `for:`. Expr: `stellarindex_lending_collateral_price_jump > 0.10 or ... < -0.10`. A lending collateral asset's price moved more than 10% in 5 minutes against the 24h average: rule `vwap_5m_vs_24h` is the closed 5-minute on-chain VWAP against the 24h VWAP before it (window volume at least $1), rule `oracle_round_vs_24h` the latest Reflector DEX round against that 24h VWAP. Collateral is every reserve with `c_factor` > 0 in a pool `/v1/lending/pools` lists; prices are in USDC, directly or through XLM with XLM's own move divided out. This is a shadow detector: nothing is frozen, excluded or changed in what we serve.
+
+Evidence for the 10% and $1: on USTRY from 2026-02-08 to 02-21, 0 of 1,201 windows passed 10% (largest 5.09%, a $0.00 trade); on 2026-02-22 the 00:10-00:15 window read about +9,987% (one 0.0501 USTRY trade at 106.74 against about 1.057), and the first borrow followed at about 00:21. The detector reads a window about 2 minutes after it closes, once `prices_1m` has materialised it, so live it would have fired at about 00:17: about 4 minutes before the first borrow.
+
+Known property of this shadow signal: `prices_1m` aggregates every stored trade, including trades from sources we exclude when serving a price (`source_exclusions`, `[aggregate].excluded_sources`), so a move made only on an excluded source can fire here while the served price does not move.
+
+### Check
+
+```sh
+curl -s localhost:9465/metrics | grep stellarindex_lending_collateral_price_jump
+journalctl -u stellarindex-aggregator --since "-1h" | grep 'collateral price moved against its 24h average'
+```
+
+The log line carries `asset`, `rule`, `move_pct` and `window_end`. Read the window's trades from `trades` for that asset and window (bounded on `ts`): how many trades, how many distinct accounts, which venue.
+
+### Likely causes
+
+- A stablecoin depeg or a real market move (look at other venues and the asset's issuer news).
+- A new listing's first trades, or a thin book where one small trade sets the price.
+- A trade far from the market on a book a lending pool's oracle reads.
+
+### Fix
+
+Nothing to fix in our system. Record the firing with its counts for the 30-day shadow review. Backtest per asset per month: `scripts/ops/collateral-price-jump-backtest.sql` (read-only; results recorded here).
+
+## stellarindex_lending_collateral_price_jump_read_errors
+
+Informational, `for: 15m`. Expr: `sum by (instance, stage) (increase(stellarindex_lending_collateral_price_jump_read_errors_total[30m])) > 0`. The shadow detector's reads failed: `collateral` (pool and reserve-config reads; the last good set is kept), `vwap` (`prices_1m`) or `oracle` (`oracle_updates`). Affected assets have no observation for those windows. Nothing served depends on it.
+
+### Check
+
+```sh
+journalctl -u stellarindex-aggregator --since "-1h" | grep 'collateral jump:'
+```
+
+### Fix
+
+Clear the Postgres fault (the storage runbook covers each). The next window reads again; there is nothing to catch up.
+
 ## Related
 
 - [Alerts catalogue](../alerts-catalog.md)
