@@ -98,14 +98,16 @@ var lendingLPStateCaches sync.Map
 
 func (s *Server) lpStateCache() *swrCache[lpStateRead] {
 	return perServer(&lendingLPStateCaches, s, func() *swrCache[lpStateRead] {
-		return newSWRCache[lpStateRead](s.logger, "lending_backstop_lp_state", "api-lending-backstop-lp-state-fill", lendingLPStateTTL, lendingLPStateMaxEntries).
-			withTTLOf(func(r lpStateRead) time.Duration {
-				if r.degraded {
-					return lendingYieldRetryTTL
-				}
-				return lendingLPStateTTL
-			})
+		return newSWRCache[lpStateRead](s.logger, "lending_backstop_lp_state", "api-lending-backstop-lp-state-fill", lendingLPStateTTL, lendingLPStateMaxEntries)
 	})
+}
+
+// lpStateDegraded carries a degraded read out of the fill as an error, so the cache keeps the last good state over it and
+// caches no failure.
+type lpStateDegraded struct{ rd lpStateRead }
+
+func (e lpStateDegraded) Error() string {
+	return "lending backstop: comet pool state read " + e.rd.reason
 }
 
 // lpValuer values LP shares for one request: one coverage read, and one state and quote price read per pool.
@@ -189,13 +191,23 @@ func (s *Server) readLPState(ctx context.Context, pool string, hour time.Time) l
 	bctx, cancel := context.WithTimeout(ctx, lendingLPReadBudget)
 	defer cancel()
 	key := pool + "|" + strconv.FormatInt(hour.Unix(), 10)
-	r, _, _, err := s.lpStateCache().get(bctx, "backstop_lp_state", key, func(fctx context.Context) (lpStateRead, error) {
+	r, _, stale, err := s.lpStateCache().get(bctx, "backstop_lp_state", key, func(fctx context.Context) (lpStateRead, error) {
 		h, err := rd.CometPoolStateAt(fctx, pool, hour)
-		return s.lpStateFromRead(fctx, pool, hour, h, err), nil
+		out := s.lpStateFromRead(fctx, pool, hour, h, err)
+		if out.degraded {
+			return out, lpStateDegraded{out}
+		}
+		return out, nil
 	})
-	if err != nil {
+	var failed lpStateDegraded
+	switch {
+	case errors.As(err, &failed):
+		return failed.rd
+	case err != nil:
 		return lpStateRead{hour: hour, reason: lpReasonTimedOut, degraded: true}
 	}
+	// A last-good state after a failed refresh is still the closed hour's state; the response says its refresh failed.
+	r.degraded = r.degraded || stale
 	return r
 }
 

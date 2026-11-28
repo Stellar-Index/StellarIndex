@@ -97,9 +97,9 @@ func synth(bq, bx, s *big.Int) cometlp.PoolState {
 func TestQuoteLegs_RefusesInvalidSamples(t *testing.T) {
 	one := big.NewInt(1)
 	bad := map[string]cometlp.PoolState{
-		"zero supply":  synth(one, one, new(big.Int)),
-		"zero quote":   synth(new(big.Int), one, one),
-		"negative leg": synth(one, big.NewInt(-1), one),
+		"zero supply":    synth(one, one, new(big.Int)),
+		"negative quote": synth(big.NewInt(-1), one, one),
+		"negative leg":   synth(one, big.NewInt(-1), one),
 		"weights": func() cometlp.PoolState {
 			s := synth(one, one, one)
 			s.Records[0].Weight = big.NewInt(7_000_000)

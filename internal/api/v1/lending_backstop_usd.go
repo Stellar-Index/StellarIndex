@@ -95,9 +95,12 @@ func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopVie
 		vals = append(vals, usd)
 		anyStale, degraded = anyStale || stale, degraded || failed
 	}
-	view.TotalUSD, _ = reservesTVLUSD(vals)
+	sum, _ := reservesUSDSum(vals)
 	view.Excluded = backstopExcluded(view.Tiers)
-	view.LowerBound = view.TotalUSD != nil && len(view.Excluded) > 0
+	view.LowerBound = sum != nil && len(view.Excluded) > 0
+	if sum != nil {
+		view.TotalUSD = strRef(usdCents(sum, view.LowerBound))
+	}
 	return anyStale || lp.flags.Stale, degraded || lp.flags.Degraded
 }
 
@@ -181,8 +184,10 @@ func (s *Server) valueProtocolBackstop(ctx context.Context, st *LendingProtocolS
 		b.TokensUSD, b.PriceStale = strRef(usd.FloatString(2)), stale
 		anyStale = anyStale || stale
 	}
-	total, lower := reservesTVLUSD(vals)
-	st.BackstopTotalUSD = total
-	st.BackstopUSDLowerBound = total != nil && (lower || st.BackstopLowerBound)
+	sum, lower := reservesUSDSum(vals)
+	st.BackstopUSDLowerBound = sum != nil && (lower || st.BackstopLowerBound)
+	if sum != nil {
+		st.BackstopTotalUSD = strRef(usdCents(sum, st.BackstopUSDLowerBound))
+	}
 	return anyStale, degraded
 }

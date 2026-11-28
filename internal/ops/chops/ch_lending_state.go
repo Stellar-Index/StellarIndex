@@ -232,22 +232,26 @@ func (r lendingRun) exec(ctx context.Context, hb *opsutil.JobHeartbeat) error {
 		fmt.Fprintf(os.Stderr, "%s: would derive [%d,%d] over %d key prefixes of %d contracts\n", lendingJob, start, last, len(ps), len(reg))
 		return nil
 	}
+	wm, err := clickhouse.LendingStateWatermark(ctx, r.chAddr)
+	if err != nil {
+		return err
+	}
 	runStart := time.Now()
 	var windows uint64
-	return deriveLendingWindows(start, last, os.Stderr,
+	err = deriveLendingWindows(start, last, os.Stderr,
 		func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
 		func(lo, hi uint32, txLedgers uint64) error {
-			if err := clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers); err != nil {
-				return err
-			}
-			// Windows run in order from the watermark, so a window holding a pool's creation completes its walk.
-			return markCometWalked(ctx, r.chAddr, reg, lo, hi)
+			return clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers)
 		},
 		func(lo, hi uint32) {
 			windows++
 			hb.Progress(windows, uint64(hi))
 			fmt.Fprintf(os.Stderr, "%s: window [%d,%d] done (elapsed %s)\n", lendingJob, lo, hi, time.Since(runStart).Round(time.Second))
 		})
+	if err != nil {
+		return err
+	}
+	return markCometWalked(ctx, r.chAddr, reg, start, last, wm)
 }
 
 // deriveLendingWindows derives [start, last] window by window, advancing the watermark (mark) after each range is

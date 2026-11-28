@@ -102,9 +102,11 @@ func (r *ExplorerReader) CometPoolStates(ctx context.Context, pool string, from,
 	return foldCometHours(pool, keys, from, n, seed, rng)
 }
 
-// cometWalkedName is pool's entry_history_watermark row: the ledger a walk that began at or below the pool's creation
-// ledger reached without error. It is not a watermark: no cursor resumes from it.
-func cometWalkedName(pool string) string { return "lending_state_walked:" + pool }
+// cometWalkedName is pool's entry_history_watermark row at the current cometWalkedVersion: the ledger a walk that began at or
+// below the pool's creation ledger reached without error. It is not a watermark: no cursor resumes from it.
+func cometWalkedName(pool string) string {
+	return "lending_state_walked:" + cometWalkedVersion + ":" + pool
+}
 
 // MarkCometPoolWalked records pool's lending history walked from its creation ledger through thru. Call it only as the
 // last step of a walk that started at or below that ledger and derived every window through thru.

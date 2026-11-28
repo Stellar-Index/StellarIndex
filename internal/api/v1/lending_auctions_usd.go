@@ -157,7 +157,8 @@ func (av auctionValuer) side(kind string, legs map[string]string) auctionSide {
 	if valued == 0 && len(assets) > 0 {
 		return auctionSide{unvalued: out.unvalued, partial: out.partial}
 	}
-	out.usd, out.lower = strRef(ratString(sum, 2)), len(out.unvalued)+len(out.partial) > 0
+	out.lower = len(out.unvalued)+len(out.partial) > 0
+	out.usd = strRef(usdCents(sum, out.lower))
 	return out
 }
 

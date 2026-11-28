@@ -142,6 +142,44 @@ func TestLPValueView_DrainedPoolIsZeroBelowPrecisionAndDepleted(t *testing.T) {
 	}
 }
 
+// A pool whose quote leg holds exactly 0 against a positive LP supply is depleted and worth "0" below precision, not an
+// invalid state.
+func TestLPValueView_ZeroQuoteBalanceIsDepleted(t *testing.T) {
+	rd, b := lpFixtureRead(t, comet.MainnetBackstopPool, lpTestBlendBackstopV2)
+	st := *rd.state
+	st.Records = append([]cometlp.Record(nil), st.Records...)
+	for i := range st.Records {
+		if st.Records[i].Token == cometlp.USDCSAC {
+			st.Records[i].Balance = new(big.Int)
+		}
+	}
+	rd.state = &st
+	qp := lpQuote("1")
+	v, usd := lpValueView(comet.MainnetBackstopPool, rd, b, qp, lpPrices(qp, true))
+	if usd == nil || usd.Sign() != 0 || str(v.Floor) != "0" || str(v.Reason) != cometlp.ReasonBelowPrecision {
+		t.Errorf("headline = %v floor %s (%s), want 0 below precision", usd, str(v.Floor), str(v.Reason))
+	}
+	if !v.PoolDepleted || str(v.PoolQuoteBalance) != "0" {
+		t.Errorf("pool facts = %v %s, want depleted with quote balance 0", v.PoolDepleted, str(v.PoolQuoteBalance))
+	}
+}
+
+// A sum that can be a lower bound floors to cents when it is one, so 0.305 plus an LP floor never rounds up past the sum;
+// an exact sum rounds as before.
+func TestUSDCents_LowerBoundFloors(t *testing.T) {
+	half := big.NewRat(305, 1000)
+	floor := lpTruncCents(big.NewInt(38_849_047_281)) // 3884.90
+	if got, lb := reservesTVLUSD([]*big.Rat{half, floor, nil}); got == nil || *got != "3885.20" || !lb {
+		t.Errorf("lower-bound total = %v %v, want 3885.20", str(got), lb)
+	}
+	if got, lb := reservesTVLUSD([]*big.Rat{half, floor}); got == nil || *got != "3885.21" || lb {
+		t.Errorf("exact total = %v %v, want 3885.21", str(got), lb)
+	}
+	if got := usdCents(new(big.Rat).Add(half, floor), true); got != "3885.20" {
+		t.Errorf("usdCents lower bound = %s", got)
+	}
+}
+
 // A refused or absent state serves no amount at all, never a zero.
 func TestLPValueView_NoStateIsNullWithReason(t *testing.T) {
 	for _, reason := range []string{lpReasonNotWalked, lpReasonNotCovered, lpReasonTimedOut, lpReasonNoState} {

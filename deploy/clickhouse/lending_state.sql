@@ -49,10 +49,15 @@
 --      rows per pool-day. A failed walk keeps no cursor: re-run it from the
 --      failed window's start.
 --      Its last step marks each named pool walked: entry_history_watermark
---      row 'lending_state_walked:<pool>', written only when the walk started
---      at or below the pool's creation ledger and reached the watermark with
---      no error. It is not a cursor; nothing resumes from it. The main pass
---      writes it too when one of its windows holds a pool's creation ledger.
+--      row 'lending_state_walked:v1:<pool>', written only when the walk
+--      started at or below the pool's creation ledger and reached the
+--      watermark read before it, with no error. It is not a cursor; nothing
+--      resumes from it. The main pass applies the same rule once its whole
+--      run succeeds, so a repair replay with -to below the watermark marks
+--      nothing, and a main run that fails after a pool's creation leaves it
+--      unmarked until this scoped walk. v1 names the captured key set
+--      (instance, AllRecordData, TotalShares); a release that changes it
+--      bumps the version, and every pool then needs this walk again.
 --      The history reader refuses a pool created at or below the watermark
 --      that has no marker, so rows from a walk that stopped partway are
 --      never served.

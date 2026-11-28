@@ -108,16 +108,17 @@ func (r lendingRun) scopedPass(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w; the scoped walk keeps no cursor: re-run it from the failed window's start", err)
 	}
-	if hi != wm {
-		fmt.Fprintf(os.Stderr, "%s: scoped walk stopped at %d, short of the watermark %d: no pool recorded as walked\n", lendingJob, hi, wm)
-		return nil
-	}
-	return markCometWalked(ctx, r.chAddr, scope, lo, hi)
+	return markCometWalked(ctx, r.chAddr, scope, lo, hi, wm)
 }
 
-// markCometWalked records walked through hi each Comet pool of reg created in [lo, hi]: the caller has derived every
-// window from lo through hi.
-func markCometWalked(ctx context.Context, addr string, reg []clickhouse.LendingContract, lo, hi uint32) error {
+// markCometWalked is the last step of a walk that derived every window of [lo, hi] without error: when hi reached wm, the
+// watermark read before the walk, it records walked through hi each Comet pool of reg created in [lo, hi]. A walk ending
+// below wm marks nothing, since (hi, wm] still holds whatever an earlier walk left.
+func markCometWalked(ctx context.Context, addr string, reg []clickhouse.LendingContract, lo, hi, wm uint32) error {
+	if hi < wm {
+		fmt.Fprintf(os.Stderr, "%s: walk stopped at %d, short of the watermark %d: no pool recorded as walked\n", lendingJob, hi, wm)
+		return nil
+	}
 	for _, c := range reg {
 		deployed, ok := cometlp.PoolDeployed(c.ID)
 		if c.Protocol != clickhouse.LendingComet || !ok || deployed < lo || deployed > hi {

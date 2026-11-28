@@ -8,3 +8,6 @@ func SetLendingLPReadBudgetForTest(d time.Duration) func() {
 	lendingLPReadBudget = d
 	return func() { lendingLPReadBudget = prev }
 }
+
+// SetLendingLPStateNowForTest sets the clock of s's Comet pool state cache; call it before the first request.
+func (s *Server) SetLendingLPStateNowForTest(now func() time.Time) { s.lpStateCache().now = now }

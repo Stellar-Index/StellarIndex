@@ -7501,7 +7501,7 @@ export interface components {
             floor_quote: string | null;
             /** @description `floor_quote` divided by the quote weight; null for a frozen pool. */
             implied_quote: string | null;
-            /** @description `floor_quote` in USD at `quote_price_usd`: a lower bound of the sampled state when `quote_price_lower_bound`, else the floor at the XLM market price. */
+            /** @description `floor_quote` in USD at `quote_price_usd`, for the tier's current shares against the pool's state at `hour`'s close: a lower bound when `quote_price_lower_bound`, else the quote leg only at the XLM market price. */
             floor: string | null;
             /** @description `implied_quote` in USD at `quote_price_usd`. Approximate, for display only: it assumes the pool is at arbitrage equilibrium, one swap at the sampled hour moves it by 1/w_q times the floor's move, and it feeds no total. */
             implied: string | null;
@@ -7512,7 +7512,7 @@ export interface components {
              * @enum {string|null}
              */
             method: "floor" | null;
-            /** @description The floor is a lower bound of the sampled state: true when `quote_price_lower_bound`; false for a floor at the XLM market price (`floor_at_quote_market_price`). */
+            /** @description True when `quote_price_lower_bound`: the floor is then a lower bound of the tier's current LP shares redeemed against the pool's state at `hour`'s close (`state_ledger`), the newest hour the history has closed, not the current ledger. False for the XLM pool: the figure counts the quote leg only, at the XLM market price (`floor_at_quote_market_price`). */
             lower_bound: boolean;
             /**
              * @description Why the headline (the floor) is not a lower bound, is zero or is absent. `floor_at_quote_market_price`: the floor is at the XLM market price. `lp_history_not_walked`: the pool's history was never walked on this host. `lp_history_not_covered`: the hour is past the lending state watermark. `lp_state_unavailable`: an entry was not recorded or was removed at that hour. `lp_state_invalid`: the stored state is outside the audited layout. `lp_history_timed_out` and `lp_history_read_failed` also degrade the response. A quote price reason (`unpriced`, `withheld`, `price_read_failed`, `price_scale_mismatch`) leaves the USD values null and the quote amounts served.

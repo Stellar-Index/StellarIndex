@@ -3,11 +3,13 @@ package v1_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,6 +184,47 @@ func TestLendingPoolBackstop_CometLPNotWalked(t *testing.T) {
 	}
 	if strOrNil(got.TotalUSD) != "0.30" || !got.LowerBound || len(got.Excluded) != 1 || got.Excluded[0].Reason != "lp_history_not_walked" {
 		t.Errorf("total %s lower %v excluded %+v", strOrNil(got.TotalUSD), got.LowerBound, got.Excluded)
+	}
+}
+
+// TestLendingPoolBackstop_FailedLPRefreshKeepsLastGood: a refresh of an expired pool state that fails keeps serving the
+// last good state, flagged degraded, rather than replacing it with the failure's null.
+func TestLendingPoolBackstop_FailedLPRefreshKeepsLastGood(t *testing.T) {
+	var failing atomic.Bool
+	good := fixtureRead(t)
+	srv, _ := blntLPServer(t, func(ctx context.Context, pool string, hour time.Time) (clickhouse.CometPoolHour, error) {
+		if failing.Load() {
+			return clickhouse.CometPoolHour{}, errors.New("lake unreachable")
+		}
+		return good(ctx, pool, hour)
+	}, nil)
+	var skew atomic.Int64
+	srv.SetLendingLPStateNowForTest(func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
+	if got := getBackstopEnvelope(t, srv); strOrNil(got.Data.Tiers[1].TokensUSD) != "15742.21" {
+		t.Fatalf("first read = %+v", got.Data.Tiers[1])
+	}
+	failing.Store(true)
+	// Past the state's 10-minute TTL but within its refresh grace: the next read serves the value clean and starts a refresh.
+	skew.Store(int64(10*time.Minute + 5*time.Second))
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/lending/pools/"+blnt.MainnetFixedPool+"/backstop", nil))
+		var got backstopEnvelope
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		lp := got.Data.Tiers[1]
+		if strOrNil(lp.TokensUSD) != "15742.21" || lp.LPValue == nil || strOrNil(lp.LPValue.Floor) != "15742.2161107" {
+			t.Fatalf("after a failed refresh LP tier = %+v lp_value %+v, want the last good value", lp, lp.LPValue)
+		}
+		// Degraded is never on the wire: it is the no-store header.
+		if rec.Header().Get("Cache-Control") == "no-store" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed refresh never flagged the response degraded")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
