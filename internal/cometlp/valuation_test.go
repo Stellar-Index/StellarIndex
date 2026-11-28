@@ -94,6 +94,14 @@ func synth(bq, bx, s *big.Int) cometlp.PoolState {
 	}
 }
 
+// A quote leg holding exactly 0 owes exactly 0: no below-precision reason, since no positive claim rounded away.
+func TestFloor_ZeroQuoteBalanceIsExactlyZero(t *testing.T) {
+	v, err := cometlp.Floor(synth(new(big.Int), big.NewInt(1e7), big.NewInt(1e7)), usdcSAC, big.NewInt(1e7))
+	if err != nil || v.Amount.Sign() != 0 || v.Reason != "" {
+		t.Errorf("floor = %+v (%v), want exactly 0 with no reason", v, err)
+	}
+}
+
 func TestQuoteLegs_RefusesInvalidSamples(t *testing.T) {
 	one := big.NewInt(1)
 	bad := map[string]cometlp.PoolState{

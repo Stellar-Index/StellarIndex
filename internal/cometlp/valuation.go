@@ -112,8 +112,9 @@ func Floor(p PoolState, quote string, shares *big.Int) (Value, error) {
 	}
 	ratio := new(big.Int).Div(new(big.Int).Mul(shares, bone), l.s)
 	v := floorDiv(new(big.Int).Mul(l.q.Balance, ratio), bone, Value{Method: MethodFloor, LowerBound: true})
-	if v.Amount.Sign() == 0 && shares.Sign() > 0 {
-		v.Reason = ReasonBelowPrecision // exit_pool reverts here (ErrMathApprox): the claim is real but below one unit
+	// exit_pool reverts here (ErrMathApprox): a real claim below one unit. A drained quote leg owes exactly 0, no reason.
+	if v.Amount.Sign() == 0 && shares.Sign() > 0 && l.q.Balance.Sign() > 0 {
+		v.Reason = ReasonBelowPrecision
 	}
 	return v, nil
 }

@@ -228,6 +228,24 @@ func TestLendingPoolBackstop_FailedLPRefreshKeepsLastGood(t *testing.T) {
 	}
 }
 
+// TestLendingPoolBackstop_FailedColdLPReadIsHeld: a cold read that fails is held for the short retry TTL, so the next
+// request inside it serves the same reason without reading the lake again.
+func TestLendingPoolBackstop_FailedColdLPReadIsHeld(t *testing.T) {
+	var reads atomic.Int32
+	srv, _ := blntLPServer(t, func(context.Context, string, time.Time) (clickhouse.CometPoolHour, error) {
+		reads.Add(1)
+		return clickhouse.CometPoolHour{}, errors.New("lake unreachable")
+	}, nil)
+	for i := range 2 {
+		if lp := getBackstop(t, srv, blnt.MainnetFixedPool).Tiers[1]; lp.LPValue == nil || strOrNil(lp.LPValue.Reason) != "lp_history_read_failed" {
+			t.Fatalf("request %d: LP tier = %+v", i, lp)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("lake reads = %d, want 1: the failed cold read is held for the retry TTL", n)
+	}
+}
+
 // TestLendingPoolBackstop_SlowCometLakeDegradesOnlyTheLPValue: a pool state read past its budget leaves every other field
 // served, and the response degraded (not cached).
 func TestLendingPoolBackstop_SlowCometLakeDegradesOnlyTheLPValue(t *testing.T) {

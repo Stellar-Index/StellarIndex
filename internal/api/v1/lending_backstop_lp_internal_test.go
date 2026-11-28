@@ -142,8 +142,8 @@ func TestLPValueView_DrainedPoolIsZeroBelowPrecisionAndDepleted(t *testing.T) {
 	}
 }
 
-// A pool whose quote leg holds exactly 0 against a positive LP supply is depleted and worth "0" below precision, not an
-// invalid state.
+// A pool whose quote leg holds exactly 0 against a positive LP supply is depleted and worth exactly "0" (no below-precision
+// reason: nothing rounded), not an invalid state.
 func TestLPValueView_ZeroQuoteBalanceIsDepleted(t *testing.T) {
 	rd, b := lpFixtureRead(t, comet.MainnetBackstopPool, lpTestBlendBackstopV2)
 	st := *rd.state
@@ -156,8 +156,8 @@ func TestLPValueView_ZeroQuoteBalanceIsDepleted(t *testing.T) {
 	rd.state = &st
 	qp := lpQuote("1")
 	v, usd := lpValueView(comet.MainnetBackstopPool, rd, b, qp, lpPrices(qp, true))
-	if usd == nil || usd.Sign() != 0 || str(v.Floor) != "0" || str(v.Reason) != cometlp.ReasonBelowPrecision {
-		t.Errorf("headline = %v floor %s (%s), want 0 below precision", usd, str(v.Floor), str(v.Reason))
+	if usd == nil || usd.Sign() != 0 || str(v.Floor) != "0" || v.Reason != nil || v.FloorReason != nil || !v.LowerBound {
+		t.Errorf("headline = %v floor %s (%s / %s), want exactly 0 with no reason", usd, str(v.Floor), str(v.Reason), str(v.FloorReason))
 	}
 	if !v.PoolDepleted || str(v.PoolQuoteBalance) != "0" {
 		t.Errorf("pool facts = %v %s, want depleted with quote balance 0", v.PoolDepleted, str(v.PoolQuoteBalance))

@@ -98,12 +98,17 @@ var lendingLPStateCaches sync.Map
 
 func (s *Server) lpStateCache() *swrCache[lpStateRead] {
 	return perServer(&lendingLPStateCaches, s, func() *swrCache[lpStateRead] {
-		return newSWRCache[lpStateRead](s.logger, "lending_backstop_lp_state", "api-lending-backstop-lp-state-fill", lendingLPStateTTL, lendingLPStateMaxEntries)
+		return newSWRCache[lpStateRead](s.logger, "lending_backstop_lp_state", "api-lending-backstop-lp-state-fill", lendingLPStateTTL, lendingLPStateMaxEntries).
+			withTTLOf(func(r lpStateRead) time.Duration {
+				if r.degraded {
+					return lendingYieldRetryTTL
+				}
+				return lendingLPStateTTL
+			})
 	})
 }
 
-// lpStateDegraded carries a degraded read out of the fill as an error, so the cache keeps the last good state over it and
-// caches no failure.
+// lpStateDegraded carries a degraded refresh out of the fill as an error, so the cache keeps the last good state over it.
 type lpStateDegraded struct{ rd lpStateRead }
 
 func (e lpStateDegraded) Error() string {
@@ -191,10 +196,13 @@ func (s *Server) readLPState(ctx context.Context, pool string, hour time.Time) l
 	bctx, cancel := context.WithTimeout(ctx, lendingLPReadBudget)
 	defer cancel()
 	key := pool + "|" + strconv.FormatInt(hour.Unix(), 10)
-	r, _, stale, err := s.lpStateCache().get(bctx, "backstop_lp_state", key, func(fctx context.Context) (lpStateRead, error) {
+	cache := s.lpStateCache()
+	r, _, stale, err := cache.get(bctx, "backstop_lp_state", key, func(fctx context.Context) (lpStateRead, error) {
 		h, err := rd.CometPoolStateAt(fctx, pool, hour)
 		out := s.lpStateFromRead(fctx, pool, hour, h, err)
-		if out.degraded {
+		// A failed refresh keeps the last good state; a failed cold read is cached for the short retry TTL, so a failing
+		// lake is not re-read by every request.
+		if out.degraded && cache.filled(key) {
 			return out, lpStateDegraded{out}
 		}
 		return out, nil
