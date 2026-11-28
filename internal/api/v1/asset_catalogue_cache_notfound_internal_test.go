@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -124,6 +125,45 @@ func TestCoinsSWR_RefreshNotFoundIsAResultNotARefreshError(t *testing.T) {
 	}
 	if d := merged(); *d.VolumeUSD24h != "1250" {
 		t.Errorf("after the row returned: volume = %s, want 1250", *d.VolumeUSD24h)
+	}
+}
+
+// A cached not-found whose refresh then fails on a dependency is a last-good copy: the read still answers not-found, but it is
+// reported stale and degraded (so the twin's total is not served clean), and the failure is counted and logged.
+func TestCoinsSWR_FailedRefreshOfCachedNotFoundIsDegraded(t *testing.T) {
+	up := &goneAssetUpstream{fakeAssetsUpstream: &fakeAssetsUpstream{}}
+	c := NewCachedAssetsReader(up, time.Minute)
+	logs := &lockedBuffer{}
+	c.single.logger = slog.New(slog.NewTextHandler(logs, nil))
+	if _, err := c.GetAssetByAssetID(context.Background(), "CZ"); err != nil {
+		t.Fatal(err)
+	}
+	up.gone.Store(true)
+	if _, err := refreshCoinByAsset(t, context.Background(), c, "CZ"); err != nil {
+		t.Fatalf("stale read during the not-found refresh: err=%v", err)
+	}
+	boom := errors.New("pool exhausted")
+	up.fail.Store(&boom)
+	before := readCacheCounter(t, "coins", "coin_by_asset", "refresh_error")
+	if _, err := refreshCoinByAsset(t, context.Background(), c, "CZ"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale not-found during the failing refresh: err=%v, want sql.ErrNoRows", err)
+	}
+	if delta := readCacheCounter(t, "coins", "coin_by_asset", "refresh_error") - before; delta != 1 {
+		t.Errorf("refresh_error delta = %v, want 1", delta)
+	}
+	if !strings.Contains(logs.String(), "pool exhausted") {
+		t.Errorf("failed refresh not logged: %q", logs.String())
+	}
+
+	ctx, rep := withReadReport(context.Background())
+	if _, err := c.GetAssetByAssetID(ctx, "CZ"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("read after the failed refresh: err=%v, want sql.ErrNoRows", err)
+	}
+	rep.mu.Lock()
+	degraded := rep.degraded
+	rep.mu.Unlock()
+	if !rep.stale.Load() || degraded != obs.DegradedRefreshFailed {
+		t.Errorf("last-good not-found: stale=%v degraded=%q, want stale and %q", rep.stale.Load(), degraded, obs.DegradedRefreshFailed)
 	}
 }
 

@@ -256,13 +256,14 @@ func swr[T any](ctx context.Context, c *CachedAssetsReader, op, key string, upst
 	if err != nil {
 		return zero, err
 	}
-	if _, gone := v.(coinNotFound); gone {
-		return zero, sql.ErrNoRows
-	}
 	if stale {
 		reportStaleRead(ctx)
 	}
 	reportDegradedRead(ctx, c.single.lastGood(key, cacheFillBudget))
+	// A cached not-found is a last-good copy like any value: a failed refresh of it is reported above, not served clean.
+	if _, gone := v.(coinNotFound); gone {
+		return zero, sql.ErrNoRows
+	}
 	return v.(T), nil
 }
 
