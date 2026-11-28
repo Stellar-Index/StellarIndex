@@ -2,6 +2,8 @@ package v1
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"log/slog"
 	"sort"
 	"strings"
@@ -236,12 +238,26 @@ func (c *CachedAssetsReader) GetAssetTradeCount24h(ctx context.Context, assetID 
 		})
 }
 
-// swr is the per-asset single-value read through c.single (a free function: methods cannot take type parameters).
+// coinNotFound is a filled key's refresh answered sql.ErrNoRows: the row is gone (a contract whose 24h volume aged out), an
+// answer to cache and serve as not-found rather than a failed refresh retried behind the departed row.
+type coinNotFound struct{}
+
+// swr is the per-asset single-value read through c.single (a free function: methods cannot take type parameters). A cold
+// not-found is not cached, so a probe for an id that never existed takes no entry.
 func swr[T any](ctx context.Context, c *CachedAssetsReader, op, key string, upstream func(context.Context) (T, error)) (T, error) {
-	v, _, stale, err := c.single.get(ctx, op, key, func(ctx context.Context) (any, error) { return upstream(ctx) })
+	var zero T
+	v, _, stale, err := c.single.get(ctx, op, key, func(ctx context.Context) (any, error) {
+		val, err := upstream(ctx)
+		if errors.Is(err, sql.ErrNoRows) && c.single.filled(key) {
+			return coinNotFound{}, nil
+		}
+		return val, err
+	})
 	if err != nil {
-		var zero T
 		return zero, err
+	}
+	if _, gone := v.(coinNotFound); gone {
+		return zero, sql.ErrNoRows
 	}
 	if stale {
 		reportStaleRead(ctx)
