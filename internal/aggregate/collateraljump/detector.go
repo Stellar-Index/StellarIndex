@@ -160,8 +160,8 @@ func (d *Detector) refreshReserves(ctx context.Context) {
 		return
 	}
 	if truncated > 0 {
-		d.logger.Warn("collateral jump: collateral set over its cap; later pools are not observed",
-			"observed", len(rs), "pools_not_read_in_full", truncated, "asset_cap", MaxCollateralAssets, "pool_cap", MaxPoolsPerRefresh)
+		d.logger.Warn("collateral jump: collateral set reached a cap; some pools are unread or cut short",
+			"observed", len(rs), "pools_unread_or_cut", truncated, "asset_cap", MaxCollateralAssets, "pool_cap", MaxPoolsPerRefresh)
 	}
 	d.reserves, d.reservesAt = rs, d.now()
 }
@@ -183,7 +183,7 @@ type lendingPool struct {
 // CollateralReserves is every reserve with a collateral factor above zero in a pool whose reserves /v1/lending serves, read
 // pool by pool in trust-then-deployment order (curated pools, then first_ledger) so a later pool cannot evict an earlier
 // pool's assets; reading stops at MaxCollateralAssets or MaxPoolsPerRefresh. out is sorted by id; truncated counts the
-// served pools not read in full.
+// served pools left unread at a cap (whose assets may already be watched) plus pools that had a new collateral asset cut.
 func CollateralReserves(ctx context.Context, l LendingReader) (out []Reserve, truncated int, err error) {
 	pools, err := servedPools(ctx, l)
 	if err != nil {

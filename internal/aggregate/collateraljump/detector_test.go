@@ -495,6 +495,21 @@ func TestCollateralReserves_LaterPoolCannotEvict(t *testing.T) {
 }
 
 // One refresh reads at most MaxPoolsPerRefresh pools, however many the registry lists.
+// A curated BLNT pool is read before any registry-discovered pool, even one deployed earlier.
+func TestCollateralReserves_CuratedPoolReadFirst(t *testing.T) {
+	f := &poolsFake{
+		blend:      []timescale.ProtocolContract{{ContractID: "CEARLIERBLEND", FactoryID: blend.MainnetPoolFactory, FirstLedger: 50_000_000}},
+		blnt:       []timescale.ProtocolContract{{ContractID: blnt.MainnetFixedPool, FactoryID: "curated", FirstLedger: 65_134_362}},
+		collateral: map[string][]string{},
+	}
+	if _, _, err := CollateralReserves(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{blnt.MainnetFixedPool, "CEARLIERBLEND"}; !slices.Equal(f.read, want) {
+		t.Fatalf("read order %v, want the curated pool first %v", f.read, want)
+	}
+}
+
 func TestCollateralReserves_PoolReadsBounded(t *testing.T) {
 	f := &poolsFake{collateral: map[string][]string{}}
 	for i := range MaxPoolsPerRefresh + 10 {
