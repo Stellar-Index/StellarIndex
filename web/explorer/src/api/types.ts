@@ -2913,7 +2913,8 @@ export interface paths {
          *     `backstop_emissions` kept for the backstop and `pool_emissions`
          *     passed to the pool. BLNT's event has no per-tier split
          *     (`tier_split_reason: tier_split_not_on_chain`). Blend V1 is null
-         *     (`v1_backstop_unaudited`).
+         *     (`v1_alloc_names_no_pool`: V1's `gulp_emissions` names no pool);
+         *     `v1_backstop_unaudited` is deprecated and no longer served.
          *
          *     `backstop_claims` is BLNT's backstop `claim` per tier: `blnt_amount`
          *     (emission-token base units), `lp_amount` (backstop LP-token base
@@ -8110,7 +8111,7 @@ export interface components {
             /** @description Some tokens are left out: an unpriced hour, or (stream and line totals) the stream's own lower bound. */
             lower_bound: boolean;
             /**
-             * @description Why nothing is valued. `emission_token_unread`: the pool's emission token is not read (always for Blend V1, whose storage layout is unverified). `emission_token_unverified`: the token is not the SAC of the protocol's verified token (BLND for Blend, BLNT for BLNT), matched by code and issuer, never code alone. `unfunded_credit`: the pool's backstop is in backfill, so its streams are credit with no emitter BLND behind them. `backfill_unread`: whether the backstop is in backfill is not read for that day, so nothing is valued on a guess. `no_price_within_bound`: no hour carrying tokens had a price. `amount_unread`: none of the bucket's amounts were decoded (some unread makes it a lower bound instead). `reads_disagree`: a `1d` bucket's hours carry more than it, or none of it, so none of it is valued rather than more than its tokens support. `hourly_read_failed`: the hourly read behind `1d` buckets failed; the tokens are served, the schedule is still valued. Otherwise the price series' refusal: `unpriced`, `decimals_unknown`, `price_scale_mismatch`, `withheld` (a scam-flagged issuer, an operator withholding, or a thin market), `price_read_failed`.
+             * @description Why nothing is valued. `emission_token_unread`: the pool's emission token is not read (always for Blend V1, whose storage layout is unverified). `emission_token_unverified`: the token is not the SAC of the protocol's verified token (BLND for Blend, BLNT for BLNT), matched by code and issuer, never code alone. `unfunded_credit`: the pool's backstop was in backfill in that bucket and the emitter's drop has not paid it, so its schedule and allocation are credit with no emitter BLND behind them (claims are BLND that moved and are valued). `backfill_unread`: whether the backstop was in backfill (or its drop) is not read for that bucket, so nothing is valued on a guess. `no_price_within_bound`: no hour carrying tokens had a price. `amount_unread`: none of the bucket's amounts were decoded (some unread makes it a lower bound instead). `reads_disagree`: a `1d` bucket's hours carry more than it, or none of it, so none of it is valued rather than more than its tokens support. `hourly_read_failed`: the hourly read behind `1d` buckets failed; the tokens are served, the schedule is still valued. Otherwise the price series' refusal: `unpriced`, `decimals_unknown`, `price_scale_mismatch`, `withheld` (a scam-flagged issuer, an operator withholding, or a thin market), `price_read_failed`.
              * @enum {string|null}
              */
             usd_reason: "emission_token_unread" | "emission_token_unverified" | "unfunded_credit" | "backfill_unread" | "no_price_within_bound" | "amount_unread" | "reads_disagree" | "hourly_read_failed" | "unpriced" | "decimals_unknown" | "price_scale_mismatch" | "withheld" | "price_read_failed" | null;
@@ -22710,7 +22711,7 @@ export interface operations {
                             backstop_alloc: {
                                 available: boolean;
                                 /** @enum {string|null} */
-                                unavailable_reason: "v1_backstop_unaudited" | null;
+                                unavailable_reason: "v1_alloc_names_no_pool" | "v1_backstop_unaudited" | null;
                                 served_through: components["schemas"]["LendingEmissionServedThrough"];
                                 lower_bound: boolean;
                                 tier_split_available: boolean;

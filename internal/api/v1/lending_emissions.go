@@ -216,7 +216,7 @@ func (s *Server) fillEmissionStreams(ctx context.Context, view *LendingEmissions
 		}
 	}
 	view.reserveList, view.undecodable = st.ReserveList, st.UndecodableTokenIDs
-	view.fundingReason = backstopFundingReason(st, isBLNT)
+	view.fundingReason = s.fundingReasonNow(ctx, st, isBLNT)
 	switch {
 	case st.ReserveList == nil:
 		view.StreamsIncompleteReason = strRef(emissionResListUnread)
@@ -236,8 +236,8 @@ func (s *Server) fillEmissionStreams(ctx context.Context, view *LendingEmissions
 	return nil
 }
 
-// backstopFundingReason is why a Blend pool's emission streams are not known to be funded: its backstop's Backfill flag is
-// set (it credits the pool's and its own emissions without emitter BLND) or unread. BLNT's backstop has no such flag.
+// backstopFundingReason is why a Blend pool's emission streams are not known to be funded from the flag alone: its
+// backstop's Backfill flag is set (it credits BLND the emitter has not sent) or unread. BLNT's backstop has no such flag.
 func backstopFundingReason(st clickhouse.LendingEmissionsState, isBLNT bool) string {
 	switch {
 	case isBLNT || st.Instance == nil || st.Instance.Backstop == "":
@@ -250,39 +250,104 @@ func backstopFundingReason(st clickhouse.LendingEmissionsState, isBLNT bool) str
 	return ""
 }
 
+// emitterDropReader reads whether the Blend emitter's `drop` has paid an address; the Postgres store is one.
+type emitterDropReader interface {
+	BlendEmitterDroppedTo(ctx context.Context, recipient string) (bool, error)
+}
+
+var errNoEmitterDropReader = errors.New("lending: emitter drop reader not wired")
+
+// BlendEmitterDroppedTo is a pass-through; errNoEmitterDropReader when the upstream records no emitter events.
+func (c *CachedLendingReader) BlendEmitterDroppedTo(ctx context.Context, backstop string) (bool, error) {
+	if up, ok := c.upstream.(emitterDropReader); ok {
+		return up.BlendEmitterDroppedTo(ctx, backstop)
+	}
+	return false, errNoEmitterDropReader
+}
+
+// backstopDropped reports whether the emitter's drop has paid backstop, which carries the BLND for all of its backfill
+// credit (Blend V2 backstop `drop` and `distribute`). known is false when the read failed; a reader that records no
+// emitter events has seen no drop.
+func (s *Server) backstopDropped(ctx context.Context, backstop string) (dropped, known bool) {
+	dr, ok := s.Lending.(emitterDropReader)
+	if !ok {
+		return false, true
+	}
+	dropped, err := dr.BlendEmitterDroppedTo(ctx, backstop)
+	if err != nil {
+		s.logger.Warn("lending emissions: emitter drop read failed", "backstop", backstop, "err", err)
+		return false, false
+	}
+	return dropped, true
+}
+
+// fundingReasonNow is backstopFundingReason, cleared when the emitter's drop has paid the backstop's backfill.
+func (s *Server) fundingReasonNow(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool) string {
+	why := backstopFundingReason(st, isBLNT)
+	if why == "" {
+		return ""
+	}
+	switch dropped, known := s.backstopDropped(ctx, st.Instance.Backstop); {
+	case !known:
+		return emissionBackfillUnread
+	case dropped:
+		return ""
+	}
+	return why
+}
+
 // backstopBackfillReader reads a Blend backstop's Backfill flag history; the ClickHouse explorer reader is one.
 type backstopBackfillReader interface {
 	BackstopBackfillHistory(ctx context.Context, backstop string, from, to time.Time) (clickhouse.BackstopBackfillHistory, error)
 }
 
-// backfillWindowReason is backstopFundingReason over [from, to) from the flag's history, so a past day is judged by the
-// flag in force that day, never today's.
-func (s *Server) backfillWindowReason(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool, from, to time.Time) (string, error) {
+// fundingAt is why [start, end) of a stream paid from the backstop's emissions is not known to be funded; "" when funded.
+type fundingAt func(start, end time.Time) string
+
+// backfillFunding is the funding verdict over [from, to) per bucket, from the Backfill flag in force in each bucket, never
+// today's. A backstop the emitter's drop has paid was funded throughout. nil when every bucket is funded.
+func (s *Server) backfillFunding(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool, from, to time.Time) (fundingAt, error) {
 	if isBLNT || st.Instance == nil || st.Instance.Backstop == "" {
-		return "", nil
+		return nil, nil
 	}
+	dropped, known := s.backstopDropped(ctx, st.Instance.Backstop)
+	if dropped {
+		return nil, nil
+	}
+	unread := func(time.Time, time.Time) string { return emissionBackfillUnread }
 	br, ok := s.Explorer.(backstopBackfillReader)
 	if !ok {
-		return emissionBackfillUnread, nil
+		return unread, nil
 	}
 	h, err := br.BackstopBackfillHistory(ctx, st.Instance.Backstop, from, to)
 	switch {
 	case errors.Is(err, clickhouse.ErrLendingHistoryNotReady):
-		return emissionBackfillUnread, nil
+		return unread, nil
 	case err != nil:
-		return "", err
+		return nil, err
 	}
-	return backfillWindowVerdict(h, st.BackstopBackfill, to), nil
+	return func(start, end time.Time) string {
+		why := backfillWindowVerdict(h, st.BackstopBackfill, start, end)
+		if why == emissionUnfundedCredit && !known {
+			return emissionBackfillUnread // the credit may have been paid; the drop read failed
+		}
+		return why
+	}, nil
 }
 
-// backfillWindowVerdict: backfill_unread when the flag is unknown at any time in the window, unfunded_credit when it
+// backfillWindowVerdict: backfill_unread when the flag is unknown at any time in [start, end), unfunded_credit when it
 // is set at any time in it, "" when cleared throughout. Hours past the history's coverage take the flag read now.
-func backfillWindowVerdict(h clickhouse.BackstopBackfillHistory, now *bool, to time.Time) string {
+func backfillWindowVerdict(h clickhouse.BackstopBackfillHistory, now *bool, start, end time.Time) string {
 	flags := []*bool{h.Seed}
 	for _, c := range h.Changes {
-		flags = append(flags, c.Value)
+		switch {
+		case !c.CloseTime.After(start):
+			flags[0] = c.Value // in force when the bucket opens
+		case c.CloseTime.Before(end):
+			flags = append(flags, c.Value)
+		}
 	}
-	if to.After(h.Coverage.ThroughTime.Truncate(time.Hour)) {
+	if end.After(h.Coverage.ThroughTime.Truncate(time.Hour)) {
 		flags = append(flags, now)
 	}
 	reason := ""

@@ -35,6 +35,10 @@ const (
 // lines are a part of pool_claims, and summing both would count those claims twice.
 var protocolEmissionStreams = [...]string{emisRowSchedule, emisRowPoolClaims, emisRowAllocBackstop, emisRowAllocPool, emisRowTierClaims}
 
+// backstopFunded are the streams paid from the backstop's emissions, which its Backfill flag can leave unfunded. A claim
+// is BLND that moved, so it always counts.
+var backstopFunded = map[string]bool{emisRowSchedule: true, emisRowAllocBackstop: true, emisRowAllocPool: true}
+
 // emisHistoryStream is the /emissions/history stream a stored stream comes from, the key of its coverage's unavailable.
 var emisHistoryStream = map[string]string{
 	emisRowSchedule: emisStreamReserves, emisRowPoolClaims: emisStreamPoolClaims, emisRowAllocBackstop: emisStreamBackstopAlloc,
@@ -297,7 +301,7 @@ func (f *emisWindowFold) group(g timescale.LendingEmissionsUSDBucketSum, verdict
 		}
 		a.usdLB, a.amountLB = true, true
 	}
-	if g.USDReason != nil && (*g.USDReason == emissionUnfundedCredit || *g.USDReason == emissionBackfillUnread) {
+	if g.USDReason != nil && backstopFunded[g.Stream] && (*g.USDReason == emissionUnfundedCredit || *g.USDReason == emissionBackfillUnread) {
 		f.groupUnfunded(a, g)
 		return
 	}

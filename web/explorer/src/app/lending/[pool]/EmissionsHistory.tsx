@@ -54,7 +54,8 @@ const REASON_TEXT: Record<Reason, string> = {
   claim_names_several_reserves: 'some claims name several reserves',
   claim_names_no_reserve: 'some claims name no reserve',
   v1_emission_schedule_unverified: 'Blend v1 schedules are not verified',
-  v1_backstop_unaudited: 'Blend v1 backstops are not verified',
+  v1_alloc_names_no_pool: 'Blend v1 backstop allocations do not name the pool',
+  v1_backstop_unaudited: 'Blend v1 backstop allocations do not name the pool', // deprecated name of the above
   backstop_claim_names_no_pool:
     'Blend backstop claims do not name a pool and pay LP tokens',
 };

@@ -498,7 +498,7 @@ func TestLendingEmissionsRollup_V1BLNTAndIdentity(t *testing.T) {
 	if d := store.row(t, pool, emisDay(0), "pool_claims", ""); d.AmountUSD != nil || *d.USDReason != "emission_token_unread" || d.EmissionToken != nil {
 		t.Errorf("v1 claims: %+v, want null usd, emission_token_unread", d)
 	}
-	if u := store.covs[pool].Unavailable; u["reserves"] != "v1_emission_schedule_unverified" || u["backstop_alloc"] != "v1_backstop_unaudited" {
+	if u := store.covs[pool].Unavailable; u["reserves"] != "v1_emission_schedule_unverified" || u["backstop_alloc"] != "v1_alloc_names_no_pool" {
 		t.Errorf("v1 coverage unavailable %v", u)
 	}
 	assertStoredEqualsServed(t, srv, store, pool, emisDay(0))

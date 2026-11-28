@@ -65,6 +65,10 @@ func TestBackfillWindowVerdict(t *testing.T) {
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	to, covered, stale := from.Add(24*time.Hour), clickhouse.LendingHistoryCoverage{ThroughTime: from.Add(48 * time.Hour)}, clickhouse.LendingHistoryCoverage{ThroughTime: from.Add(time.Hour)}
 	on, off := boolRef(true), boolRef(false)
+	mid, before, after := from.Add(12*time.Hour), from.Add(-time.Hour), to.Add(time.Hour)
+	change := func(at time.Time, v *bool) []clickhouse.BackstopBackfillChange {
+		return []clickhouse.BackstopBackfillChange{{CloseTime: at, Value: v}}
+	}
 	for _, tc := range []struct {
 		name string
 		h    clickhouse.BackstopBackfillHistory
@@ -73,13 +77,15 @@ func TestBackfillWindowVerdict(t *testing.T) {
 	}{
 		{"cleared throughout", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: off}, on, ""},
 		{"set throughout", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: on}, off, emissionUnfundedCredit},
-		{"cleared during", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: on, Changes: []clickhouse.BackstopBackfillChange{{Value: off}}}, off, emissionUnfundedCredit},
-		{"no seed", clickhouse.BackstopBackfillHistory{Coverage: covered, Changes: []clickhouse.BackstopBackfillChange{{Value: off}}}, off, emissionBackfillUnread},
-		{"undecodable change", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: off, Changes: []clickhouse.BackstopBackfillChange{{}}}, off, emissionBackfillUnread},
+		{"cleared during", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: on, Changes: change(mid, off)}, off, emissionUnfundedCredit},
+		{"cleared before the bucket", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: on, Changes: change(before, off)}, off, ""},
+		{"set after the bucket", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: off, Changes: change(after, on)}, on, ""},
+		{"no seed", clickhouse.BackstopBackfillHistory{Coverage: covered, Changes: change(mid, off)}, off, emissionBackfillUnread},
+		{"undecodable change", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: off, Changes: change(mid, nil)}, off, emissionBackfillUnread},
 		{"tail past coverage set now", clickhouse.BackstopBackfillHistory{Coverage: stale, Seed: off}, on, emissionUnfundedCredit},
 		{"tail past coverage unread now", clickhouse.BackstopBackfillHistory{Coverage: stale, Seed: off}, nil, emissionBackfillUnread},
 	} {
-		if got := backfillWindowVerdict(tc.h, tc.now, to); got != tc.want {
+		if got := backfillWindowVerdict(tc.h, tc.now, from, to); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}

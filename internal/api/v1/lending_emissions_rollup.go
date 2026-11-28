@@ -31,7 +31,7 @@ const (
 	lendingEmissionsRollupReleaseTimeout = 5 * time.Second
 	lendingEmissionsPoolsRefresh         = lendingEmissionsRollupCycle * lendingEmissionsRollupSweepCycles
 	// lendingEmissionsValuationRev is the stored rows' valuation; a row of another one is re-valued.
-	lendingEmissionsValuationRev int16 = 1
+	lendingEmissionsValuationRev int16 = 2
 )
 
 var lendingEmissionsRollupBudget = rollupBudget{

@@ -240,7 +240,8 @@ func TestLendingProtocols_EmissionsReasonedRowsNamed(t *testing.T) {
 }
 
 // Credit a backstop in backfill issued is not emission: its tokens stay out of amount and are served as
-// credited_unfunded, named; tokens whose flag was unread are left out of both, amount a lower bound.
+// credited_unfunded, named; tokens whose flag was unread are left out of both, amount a lower bound. A claim is BLND
+// that moved: a claim row carrying either reason still counts in amount.
 func TestLendingProtocols_EmissionsUnfundedCreditKeptApart(t *testing.T) {
 	f0 := newProtocolsServer(t, protocolsCase{clean: true})
 	a, b := f0.activePool, f0.frozenPool
@@ -248,7 +249,8 @@ func TestLendingProtocols_EmissionsUnfundedCreditKeptApart(t *testing.T) {
 		covs: map[string]timescale.LendingEmissionsUSDCoverage{a: emisCov(a, 100), b: emisCov(b, 100)},
 		sums: []timescale.LendingEmissionsUSDBucketSum{
 			reasoned(emisGroup(a, "reserve_schedule", 0, "40", ""), "unfunded_credit"), emisGroup(b, "reserve_schedule", 0, "2", "2"),
-			reasoned(emisGroup(a, "pool_claims", 0, "9", ""), "backfill_unread"), emisGroup(b, "pool_claims", 0, "3", "3"),
+			reasoned(emisGroup(a, "backstop_alloc_backstop", 0, "9", ""), "backfill_unread"), emisGroup(b, "backstop_alloc_backstop", 0, "3", "3"),
+			reasoned(emisGroup(a, "pool_claims", 0, "5", ""), "unfunded_credit"), emisGroup(b, "pool_claims", 0, "3", "3"),
 		},
 	}
 	em := blendEmissions(t, store)
@@ -257,9 +259,12 @@ func TestLendingProtocols_EmissionsUnfundedCreditKeptApart(t *testing.T) {
 		strOr(rs.AmountUSD) != "2.00" || !rs.LowerBound || excludedAs(em.Day, a, "unfunded_credit") == nil {
 		t.Fatalf("reserve_schedule = %+v excluded %+v; want 2 emitted, 40 credited apart and named", rs, em.Day.Excluded)
 	}
-	if pc := s.PoolClaims; strOr(pc.Amount) != "3" || !pc.AmountLowerBound || strOr(pc.CreditedUnfunded) != "0" ||
+	if ab := s.BackstopAllocBackstop; strOr(ab.Amount) != "3" || !ab.AmountLowerBound || strOr(ab.CreditedUnfunded) != "0" ||
 		excludedAs(em.Day, a, "backfill_unread") == nil {
-		t.Fatalf("pool_claims = %+v; want 3 emitted as a lower bound, the unread flag's 9 in neither figure", pc)
+		t.Fatalf("backstop_alloc_backstop = %+v; want 3 emitted as a lower bound, the unread flag's 9 in neither figure", ab)
+	}
+	if pc := s.PoolClaims; strOr(pc.Amount) != "8" || pc.AmountLowerBound || strOr(pc.CreditedUnfunded) != "0" || !pc.LowerBound {
+		t.Fatalf("pool_claims = %+v; want all 8 claimed in amount, USD a lower bound over the unpriced 5", pc)
 	}
 }
 

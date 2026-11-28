@@ -1,6 +1,7 @@
 package v1_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -79,10 +80,86 @@ func TestLendingEmissionsHistoryUSD_UnfundedCreditIsNeverValued(t *testing.T) {
 	}
 }
 
+// droppedLending records an emitter `drop` whose own (last) entry paid backstop.
+type droppedLending struct {
+	*usdEmisLending
+	backstop string
+}
+
+func (d droppedLending) BlendEmitterDroppedTo(_ context.Context, backstop string) (bool, error) {
+	return backstop == d.backstop, nil
+}
+
+// emisFlipServer is the hourly history of a Blend V2 pool over 00:00-03:00 with BLND priced each hour and the backstop's
+// Backfill flag set until flip (zero: set throughout).
+func emisFlipServer(t *testing.T, flip time.Time) (*v1.Server, *usdEmisLending) {
+	t.Helper()
+	lr := &usdEmisLending{stubBLNTLendingReader: v2Lending(), hourly: timescale.LendingEmissionsHistory{
+		Schedule: []timescale.EmissionScheduleEvent{
+			{TokenID: 1, At: emisHour(-1), EPS: mustAmount(t, "10000000000"), Expiration: mustAmount(t, "18446744073709551615")},
+		},
+		Alloc: []timescale.EmissionAllocBucket{{Start: emisHour(2), Events: 1, BackstopShare: mustAmount(t, "7000000000"), PoolShare: mustAmount(t, "3000000000")}},
+	}}
+	token := emisSAC(t, blndAssetID)
+	srv, _ := emisUSDServer(t, lr, token, map[time.Time]string{emisHour(0): "1", emisHour(1): "1", emisHour(2): "1"}, v1.Options{})
+	st := emissionStreams(t, 1)
+	st.EmissionToken, st.Instance = token, &clickhouse.PoolInstance{Backstop: blend.MainnetBackstop}
+	set, cleared := true, false
+	flips := []clickhouse.BackstopBackfillChange{{CloseTime: emisHour(-30), Value: &set}}
+	st.BackstopBackfill = &set
+	if !flip.IsZero() {
+		flips, st.BackstopBackfill = append(flips, clickhouse.BackstopBackfillChange{CloseTime: flip, Value: &cleared}), &cleared
+	}
+	srv.Explorer = emisHistExplorer{
+		stubEmissionsExplorer: &stubEmissionsExplorer{stubExplorerReader: &stubExplorerReader{}, state: st, flips: flips},
+		closed:                map[uint32]time.Time{emisAtTip: time.Now().UTC()},
+	}
+	return srv, lr
+}
+
+// TestLendingEmissionsHistoryUSD_BackfillJudgedPerBucket: a request spanning the flag's clearing values each bucket by the
+// flag in force in it: the hours holding the set flag are unfunded_credit, the hour after it is priced, and the line's
+// total is that hour's USD, a lower bound.
+func TestLendingEmissionsHistoryUSD_BackfillJudgedPerBucket(t *testing.T) {
+	srv, _ := emisFlipServer(t, emisHour(1.5))
+	got, _ := getEmissionsHistory(t, srv, blend.MainnetPoolV21Fixed, emisHistQuery, http.StatusOK)
+	line := got.Reserves.Streams[0]
+	if len(line.Points) != 3 {
+		t.Fatalf("points = %+v", line.Points)
+	}
+	for j, want := range []string{"unfunded_credit", "unfunded_credit", ""} {
+		u := line.Points[j].USD
+		if want != "" && !usdNull(u, want) || want == "" && (u.AmountUSD == nil || u.USDReason != nil) {
+			t.Errorf("point %d usd = %+v, want %q", j, u, want)
+		}
+	}
+	if line.USD.AmountUSD == nil || *line.USD.AmountUSD != *line.Points[2].USD.AmountUSD || !line.USD.LowerBound {
+		t.Errorf("line usd = %+v, want the funded hour's USD as a lower bound", line.USD)
+	}
+	if ba := got.BackstopAlloc.USD; ba == nil || ba.BackstopEmissionsUSD == nil || ba.USDReason != nil {
+		t.Errorf("alloc usd = %+v, want the 02:00 allocation priced", ba)
+	}
+}
+
+// TestLendingEmissionsHistoryUSD_DroppedBackfillIsFunded: a backstop the emitter's drop has paid (as V2's was at its
+// swap) was funded for its backfill hours, so a set flag does not refuse them.
+func TestLendingEmissionsHistoryUSD_DroppedBackfillIsFunded(t *testing.T) {
+	srv, lr := emisFlipServer(t, time.Time{})
+	if got, _ := getEmissionsHistory(t, srv, blend.MainnetPoolV21Fixed, emisHistQuery, http.StatusOK); !usdNull(got.Reserves.Streams[0].USD, "unfunded_credit") {
+		t.Fatalf("undropped schedule usd = %+v, want unfunded_credit", got.Reserves.Streams[0].USD)
+	}
+	srv.Lending = droppedLending{usdEmisLending: lr, backstop: blend.MainnetBackstop}
+	got, _ := getEmissionsHistory(t, srv, blend.MainnetPoolV21Fixed, emisHistQuery, http.StatusOK)
+	if u := got.Reserves.Streams[0].USD; u.AmountUSD == nil || u.USDReason != nil {
+		t.Errorf("dropped schedule usd = %+v, want priced", u)
+	}
+}
+
 // TestLendingEmissionsRollup_BackfillJudgedPerDay: each stored day takes the backstop's Backfill flag in force that day,
-// never today's. The flag is set through day 0 and cleared during day 1 (so day 1 holds credit too), and reads cleared
-// now: day 0's and day 1's tokens are stored as unfunded credit with no USD, day 2's are priced, and a re-run over the
-// cleared flag rewrites none of the days before the flip.
+// never today's, and only the streams paid from the backstop's emissions take it. The flag is set through day 0 and
+// cleared during day 1 (so day 1 holds credit too), and reads cleared now: day 0's and day 1's schedule and day 0's
+// allocation are stored as unfunded credit with no USD, day 2's schedule is priced, a claim on day 0 (BLND that moved)
+// stays priced, and a re-run over the cleared flag rewrites none of the days before the flip.
 func TestLendingEmissionsRollup_BackfillJudgedPerDay(t *testing.T) {
 	srv, store, pool := blendV2RollupServer(t)
 	set, cleared := true, false
@@ -96,19 +173,26 @@ func TestLendingEmissionsRollup_BackfillJudgedPerDay(t *testing.T) {
 		closed: map[uint32]time.Time{emisAtTip: time.Now().UTC()},
 	}
 	rollOnce(t, srv, store)
-	for _, day := range []int{0, 1} {
-		if d := store.row(t, pool, emisDay(day), "pool_claims", ""); d.AmountUSD != nil || strOrNil(d.USDReason) != "unfunded_credit" || d.Amount == "0" {
-			t.Errorf("day %d before the flip: %+v, want its tokens stored with no USD, unfunded_credit", day, d)
+	unfunded := func(day int, stream, line string) {
+		t.Helper()
+		if d := store.row(t, pool, emisDay(day), stream, line); d.AmountUSD != nil || strOrNil(d.USDReason) != "unfunded_credit" || d.Amount == "0" {
+			t.Errorf("day %d %s before the flip: %+v, want its tokens stored with no USD, unfunded_credit", day, stream, d)
 		}
 	}
-	if d := store.row(t, pool, emisDay(2), "pool_claims", ""); d.AmountUSD == nil || d.USDReason != nil {
-		t.Errorf("day 2 after the flip: %+v, want priced", d)
+	unfunded(0, "reserve_schedule", "1")
+	unfunded(1, "reserve_schedule", "1")
+	unfunded(0, "backstop_alloc_backstop", "")
+	if d := store.row(t, pool, emisDay(2), "reserve_schedule", "1"); d.AmountUSD == nil || d.USDReason != nil {
+		t.Errorf("day 2 schedule after the flip: %+v, want priced", d)
 	}
-	before := store.row(t, pool, emisDay(0), "pool_claims", "")
+	if d := store.row(t, pool, emisDay(0), "pool_claims", ""); d.AmountUSD == nil || d.USDReason != nil || d.Amount != "40000000" {
+		t.Errorf("day 0 claims under a set flag: %+v, want priced: a claim is BLND that moved", d)
+	}
+	before := store.row(t, pool, emisDay(0), "reserve_schedule", "1")
 	if again := rollOnce(t, srv, store); again.Written != 0 {
 		t.Errorf("re-run wrote %d rows", again.Written)
 	}
-	if d := store.row(t, pool, emisDay(0), "pool_claims", ""); strOrNil(d.USDReason) != "unfunded_credit" || d.Amount != before.Amount {
+	if d := store.row(t, pool, emisDay(0), "reserve_schedule", "1"); strOrNil(d.USDReason) != "unfunded_credit" || d.Amount != before.Amount {
 		t.Errorf("day 0 after a re-run: %+v", d)
 	}
 }
