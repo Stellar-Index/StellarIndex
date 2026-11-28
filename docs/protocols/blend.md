@@ -540,17 +540,18 @@ below was confirmed in the lake.
      buckets from 30 Sep 2026 on, and so the stored USD valued against them, which the rollups' daily sweeps re-value.
   2. `stellarindex-ops projector-replay -config PATH -source blend -from 64698890 -write` (the v2.1 `deploy`, then
      `CBAKAZUE…`'s ~20k events from 64,698,892).
-  3. `blend_backstop` from 64,698,891 is **refused today**, by design: the WASM replay gate checks every backstop the
-     decoder claims, and Backstop V1's WASM `62f61b32…` is unaudited and live across any range after ledger 51,499,492
-     (`TestGate_BlendBackstopV1Refused`). The v2.1 backstop runs the audited V2 WASM whose event shapes were checked
-     against `blend-contracts-v2`, so its events would decode correctly, but the gate cannot replay one backstop alone.
-     Until the V1 WASM is audited and this replay runs, Backstop v2.1 events from before the deploy of this change stay
-     missing (live capture covers them from the deploy on), so the `blend_backstop` projection does not reconcile
-     genesis to tip and its history is unverified. That bounds the `backstop_alloc` and `backstop_claims` history (and
-     their rollup rows) of every Blend pool as `history_unverified`, and v2.1's allocation history lacks the credit
-     issued before the deploy. Live backstop size, Q4W and current emission streams come from contract storage and are
-     not affected. Once the V1 WASM is audited, run `stellarindex-ops projector-replay -config PATH -source
-     blend_backstop -from 64698891 -write` here, before step 4.
+  3. `stellarindex-ops projector-replay -config PATH -source blend_backstop -from 64698891 -write`. The WASM replay
+     gate checks every backstop the decoder claims; with Backstop V1's WASM `62f61b32…` now audited
+     ([wasm audit](../operations/wasm-audits/blend.md#backstop-v1-wasm-62f61b32--audited-2026-11-28)) it admits this
+     range (`TestGate_BlendBackstopV1Admitted`). Until it has run, Backstop v2.1 events from before the deploy of this
+     change are missing, so the `blend_backstop` projection does not reconcile and every Blend pool's
+     `backstop_alloc` and `backstop_claims` history (and their rollup rows) is bounded as `history_unverified`; v2.1's
+     allocation history also lacks the credit issued before the deploy. Live backstop size, Q4W and current emission
+     streams come from contract storage and are not affected.
+     A full replay from the backstop genesis (`-from 51499546`) is now legal too. The 2026-07-04 catch-up started at
+     55,000,000, after most V1 activity, so run it only if the `blend_backstop` reconcile still reports missing rows
+     after this step: it is idempotent and adds only V1 backstop rows (account activity, backstop positions and
+     depositor lists for V1 pools). No USD or emission figure reads V1 backstop events.
   4. `stellarindex-ops ch-entry-history -lending-only -from 64698888 -lending-contract CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO,CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ,CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE -write`,
      then `ch-entry-history -lending-only -prove -from 64698888` (reads only). The scoped walk names an interest pool,
      so it arms the interest redo: `ch-entry-history -lending-only -interest-only -from 64698888 -write` through the tip.
@@ -764,9 +765,9 @@ every write is a raw `stellar.ledger_entry_changes` row.
   On V2 the per-pool LP is in the same transaction's backstop `deposit`
   events (their sum may be 1 below the claim); BLND appears only as the
   claim's total transfer to the Comet pool `CAS3FL6T…`.
-- V1 backstop `gulp_emissions` names no pool, and the V1 backstop WASM
-  `62f61b32…` is unaudited, so its replays are refused
-  ([wasm audit](../operations/wasm-audits/blend.md#backstop-v1-wasm--unaudited-replays-refused-2026-10-05)).
+- V1 backstop `gulp_emissions` names no pool, so V1's allocation cannot be split per pool (the stream's reason keeps
+  its historical name `v1_backstop_unaudited`). The V1 backstop WASM `62f61b32…` is audited
+  ([wasm audit](../operations/wasm-audits/blend.md#backstop-v1-wasm-62f61b32--audited-2026-11-28)).
 - V1 pools emit `reserve_emission_update` (5 pools, 2,804 events) beside
   the pool-wide `update_emissions`, but V1 eps is absent from `EmisData` (24 of 24 sampled keys) and its
   scale is unverified. V1 emission storage is refused as
@@ -817,8 +818,8 @@ questions this section used to list as open.
 
 - **V1 eps scale.** V1 keeps eps outside `EmisData`, and dividing V1 event
   eps by 10^7 gives implausible rates, so the scale differs by version.
-- **V1 backstop.** Its WASM `62f61b32…` is unaudited (see Known holes), and
-  the unit of its `claim` amount was not checked.
+- **V1 backstop.** Its WASM `62f61b32…` is audited; its `claim` amount is BLND claimed, not LP (checked against the
+  same transaction's BLND transfer), and nothing served sums claim amounts.
 - **The +1.** Why 553 claims exceed their same-transaction deposits by
   exactly 1. Likely each pool's floor of one LP total, which would make all
   553 multi-pool claims; not checked.

@@ -256,6 +256,14 @@
     "audited": "2026-09-30",
     "doc": "docs/operations/wasm-audits/phoenix.md"
   },
+  "62f61b32fff99f7eec052a8e573c367759f161c481a5caf0e76a10ae4617c3b4": {
+    "sources": [
+      "blend"
+    ],
+    "role": "backstop",
+    "audited": "2026-11-28",
+    "doc": "docs/operations/wasm-audits/blend.md"
+  },
   "67ba2a36d61df77053d628f4f6bea50d300caa972fe0d9c539ace9636369f484": {
     "sources": [
       "phoenix"

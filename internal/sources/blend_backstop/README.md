@@ -77,6 +77,10 @@ Per AGENTS.md "EVERY-event" + "decode by field, degrade gracefully":
 
 ## Provenance — LIVE-CAPTURE ONLY
 
+**2026-11-28:** the V1 WASM `62f61b32…` is byte-identical to Blend's published `backstop_v1.0.0.wasm`, and every V1
+shape below was checked against that release's source and against real V1 events with same-transaction transfer
+anchors (`v1_backstop_audit_test.go`; `docs/operations/wasm-audits/blend.md`). V1's `claim` amount is BLND, not LP.
+
 The per-event field layouts in `decode.go` / `events.go` were
 originally **reverse-engineered from real mainnet lake samples on
 2026-06-15** and validated against the golden frames in
