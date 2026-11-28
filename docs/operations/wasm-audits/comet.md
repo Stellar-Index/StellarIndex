@@ -180,6 +180,12 @@ pools' entries at the lake tip (`test/fixtures/comet_storage/`). A unit variant 
 
 - `weight` is at 1e7 scale and `init` asserts the weights sum to 1e7, so they are already normalised. Weights, fee,
   tokens and scalars cannot change after init. `scalar` = 10^(18 − decimals): 10^11 for every curated token.
+- Tokens (index 0, index 1) per the records in `test/fixtures/comet_storage/`: `CAS3FL6T…` BLND, USDC;
+  `CDQMIKIH…` BLNT, USDC; `CA5HX3D4…` BLNT, XLM. The quote leg valuation counts is index 1 in each
+  (`cometlp.QuoteToken`); only USDC is a dollar stablecoin. Which pool a backstop tier holds is not assumed: the
+  served value reads the tier's token from the backstop's storage and values it only when it is one of these three
+  pools (the BLNT backstop holds about 99.8% of both BLNT pools' supply, and the Blend V2 backstop holds
+  `CAS3FL6T…` shares, per `Balance(holder)` in the same fixtures).
 - No total-weight key exists. `PublicSwap`, `Finalize` and `Factory` are declared but never written.
 - v1.0 (`8abc2891…`) has a permissionless `gulp` that sets a record to the token balance and emits no event, and it
   accepts self-pair swaps. v1.1 (`d735c339…`) has neither. A record can therefore change with no POOL event, so only

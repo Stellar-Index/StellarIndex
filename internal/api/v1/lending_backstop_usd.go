@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/big"
 
+	"github.com/Stellar-Index/StellarIndex/internal/cometlp"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
@@ -83,33 +84,82 @@ func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopVie
 	if view.Protocol != nil {
 		protocol = *view.Protocol
 	}
+	lp := s.newLPValuer(ctx)
 	var vals []*big.Rat
 	for i, t := range st.Tiers {
-		tv := &view.Tiers[i]
 		token := t.Token
 		if token == "" {
 			token = st.Token
 		}
-		if t.Balance == nil || token == "" {
-			tv.USDReason = strRef(backstopUSDNoBalance)
-			if t.Balance != nil {
-				tv.USDReason = strRef(backstopUSDTokenUnknown)
-			}
-			vals = append(vals, nil)
-			continue
-		}
-		usd, price, stale, reason := s.backstopUnitUSD(ctx, protocol, t.Asset, token, t.Balance.Tokens)
+		usd, stale, failed := s.valueBackstopTier(ctx, lp, protocol, t, token, &view.Tiers[i])
 		vals = append(vals, usd)
-		if usd == nil {
-			tv.USDReason = strRef(reason)
-			degraded = degraded || reason == backstopUSDPriceReadFailed
-			continue
-		}
-		tv.TokensUSD, tv.PriceUSD, tv.PriceStale = strRef(usd.FloatString(2)), strRef(price), stale
-		anyStale = anyStale || stale
+		anyStale, degraded = anyStale || stale, degraded || failed
 	}
-	view.TotalUSD, view.LowerBound = reservesTVLUSD(vals)
-	return anyStale, degraded
+	sum, _ := reservesUSDSum(vals)
+	view.Excluded = backstopExcluded(view.Tiers)
+	view.LowerBound = sum != nil && len(view.Excluded) > 0
+	if sum != nil {
+		view.TotalUSD = strRef(usdCents(sum, view.LowerBound))
+	}
+	return anyStale || lp.flags.Stale, degraded || lp.flags.Degraded
+}
+
+// backstopExcluded names what a sum of the tiers' tokens_usd leaves out: each unvalued tier, and the other leg of each LP
+// tier valued at its floor (at the quote price the floor names).
+func backstopExcluded(tiers []LendingBackstopTierView) []LendingBackstopExcluded {
+	out := []LendingBackstopExcluded{}
+	for _, tv := range tiers {
+		switch {
+		case tv.TokensUSD == nil:
+			reason := backstopUSDNoBalance
+			if tv.USDReason != nil {
+				reason = *tv.USDReason
+			}
+			out = append(out, LendingBackstopExcluded{Tier: tv.Tier, Part: "tier", Reason: reason})
+		case tv.LPValue != nil:
+			out = append(out, LendingBackstopExcluded{Tier: tv.Tier, Part: "lp_non_quote_leg", Reason: lpReasonQuoteLegOnly})
+		}
+	}
+	return out
+}
+
+// valueBackstopTier sets one tier's tokens_usd, or its usd_reason: a plain token at its price, a Comet LP share by its LP value.
+// degraded reports a failed price read.
+func (s *Server) valueBackstopTier(ctx context.Context, lp *lpValuer, protocol string, t clickhouse.BackstopTierState, token string, tv *LendingBackstopTierView) (usd *big.Rat, stale, degraded bool) {
+	if t.Balance == nil || token == "" {
+		tv.USDReason = strRef(backstopUSDNoBalance)
+		if t.Balance != nil {
+			tv.USDReason = strRef(backstopUSDTokenUnknown)
+		}
+		return nil, false, false
+	}
+	usd, price, stale, reason := s.backstopUnitUSD(ctx, protocol, t.Asset, token, t.Balance.Tokens)
+	if reason == backstopUSDLPShare {
+		if lv, u, ok := lp.value(token, t.Balance.Tokens); ok {
+			usd, price, stale, reason = u, "", false, lpHeadlineReason(lv, u)
+			tv.LPValue = lv
+		}
+	}
+	tv.USDReason = nonEmptyPtr(reason)
+	if usd == nil {
+		return nil, false, reason == backstopUSDPriceReadFailed
+	}
+	tv.TokensUSD, tv.PriceUSD, tv.PriceStale = strRef(usd.FloatString(2)), nonEmptyPtr(price), stale
+	return usd, stale, false
+}
+
+// lpHeadlineReason is a Comet LP tier's usd_reason: the LP value's reason when it has no headline, and a headline that
+// rounds down to zero says so.
+func lpHeadlineReason(lv *LendingBackstopLPValue, usd *big.Rat) string {
+	switch {
+	case usd == nil && lv.Reason != nil:
+		return *lv.Reason
+	case usd == nil:
+		return backstopUSDLPShare
+	case lv.Reason != nil && *lv.Reason == cometlp.ReasonBelowPrecision:
+		return cometlp.ReasonBelowPrecision
+	}
+	return ""
 }
 
 // valueProtocolBackstop sets tokens_usd on each per-token backstop sum and the protocol's backstop_total_usd; the total is a lower
@@ -134,8 +184,10 @@ func (s *Server) valueProtocolBackstop(ctx context.Context, st *LendingProtocolS
 		b.TokensUSD, b.PriceStale = strRef(usd.FloatString(2)), stale
 		anyStale = anyStale || stale
 	}
-	total, lower := reservesTVLUSD(vals)
-	st.BackstopTotalUSD = total
-	st.BackstopUSDLowerBound = total != nil && (lower || st.BackstopLowerBound)
+	sum, lower := reservesUSDSum(vals)
+	st.BackstopUSDLowerBound = sum != nil && (lower || st.BackstopLowerBound)
+	if sum != nil {
+		st.BackstopTotalUSD = strRef(usdCents(sum, st.BackstopUSDLowerBound))
+	}
 	return anyStale, degraded
 }
