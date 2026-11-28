@@ -2239,9 +2239,14 @@ export interface paths {
          *     is at arbitrage equilibrium); `marked` prices both legs and is
          *     served only with a price of the other token that excludes these
          *     pools' trades. No such BLND or BLNT price exists, so `marked` is
-         *     null (`no_independent_price`) and `tokens_usd` is `implied`,
-         *     flagged `approximate`; a frozen pool serves `floor` only
-         *     (`pool_frozen`). An hour-close state can be moved by one swap, so
+         *     null (`no_independent_price`). `tokens_usd` is always the floor,
+         *     truncated to cents: a lower bound when its quote price is (USDC at
+         *     `min(1, P)`), else a floor at the XLM market price
+         *     (`floor_at_quote_market_price`). `implied` feeds no total. The
+         *     total is then a `lower_bound`, and `excluded` names each tier left
+         *     out and each LP tier's uncounted other leg
+         *     (`floor_counts_quote_leg_only`); a frozen pool serves `floor`
+         *     only (`pool_frozen`). An hour-close state can be moved by one swap, so
          *     none of these values is manipulation-proof. A value below 1e-7
          *     USD is `"0"` with `lp_value_below_precision`. `pool_depleted` is
          *     true when the pool holds less than one whole quote token against
@@ -2511,16 +2516,16 @@ export interface paths {
          *     valued at its token price only when its token is a backstop tier's
          *     plain token (`Xlm` or `Usdc`). A Comet LP share (a BLNT LP-share
          *     tier's token, a Blend V2 backstop token) is valued exactly as
-         *     `/backstop` values that tier (its `lp_value` headline, so usually
-         *     approximate); a share of a pool outside the curated Comet set is
+         *     `/backstop` values that tier (its `lp_value` floor, truncated to
+         *     cents, which leaves out the pool's other leg); a share of a pool outside the curated Comet set is
          *     `lp_share_unvalued`, a Blend V1 pool's backstop leg is
          *     `blend_v1_unsupported`, and a token no BLNT tier names is
          *     `leg_kind_unknown`. A protocol_fee or unknown auction type is
          *     unvalued (`leg_kind_unknown`). Each side sums its valued legs to 2 dp
          *     (`"0.00"` for an empty side, null when no leg is valued);
          *     `*_usd_lower_bound` is true when a leg is left out or an LP leg is
-         *     valued at its floor, `*_usd_approximate` when an LP leg is valued
-         *     at an approximate value, and `*_unvalued` names each left-out leg
+         *     valued at its floor, `*_partial` names each such LP leg (reason
+         *     `floor_counts_quote_leg_only`), and `*_unvalued` names each left-out leg
          *     (`asset`, `kind`, `reason`: `unpriced`, `reserve_unread`,
          *     `rate_unread`, `lp_share_unvalued`, `blend_v1_unsupported`, an
          *     `lp_value.reason`, `leg_kind_unknown`, `decimals_unknown`,
@@ -7498,23 +7503,22 @@ export interface components {
             implied_quote: string | null;
             /** @description `floor_quote` in USD at `quote_price_usd`: a lower bound of the sampled state when `quote_price_lower_bound`, else the floor at the XLM market price. */
             floor: string | null;
-            /** @description `implied_quote` in USD at `quote_price_usd`. Approximate: it assumes the pool is at arbitrage equilibrium. */
+            /** @description `implied_quote` in USD at `quote_price_usd`. Approximate, for display only: it assumes the pool is at arbitrage equilibrium, one swap at the sampled hour moves it by 1/w_q times the floor's move, and it feeds no total. */
             implied: string | null;
-            /** @description Both legs at market prices; served only with a price of the other token that excludes these pools' trades, which no BLND or BLNT price does. */
+            /** @description Both legs at market prices; served only with a price of the other token that excludes these pools' trades, which no BLND or BLNT price does. Feeds no total. */
             marked: string | null;
             /**
-             * @description The headline's method; the headline is the tier's `tokens_usd`.
+             * @description The headline's method: always the floor, whose value truncated to cents is the tier's `tokens_usd`.
              * @enum {string|null}
              */
-            method: "floor" | "implied" | "marked" | null;
-            approximate: boolean;
-            /** @description The headline is the floor. */
+            method: "floor" | null;
+            /** @description The floor is a lower bound of the sampled state: true when `quote_price_lower_bound`; false for a floor at the XLM market price (`floor_at_quote_market_price`). */
             lower_bound: boolean;
             /**
-             * @description Why the headline is approximate, zero or absent. `lp_history_not_walked`: the pool's history was never walked on this host. `lp_history_not_covered`: the hour is past the lending state watermark. `lp_state_unavailable`: an entry was not recorded or was removed at that hour. `lp_state_invalid`: the stored state is outside the audited layout. `lp_history_timed_out` and `lp_history_read_failed` also degrade the response. A quote price reason (`unpriced`, `withheld`, `price_read_failed`, `price_scale_mismatch`) leaves the USD values null and the quote amounts served.
+             * @description Why the headline (the floor) is not a lower bound, is zero or is absent. `floor_at_quote_market_price`: the floor is at the XLM market price. `lp_history_not_walked`: the pool's history was never walked on this host. `lp_history_not_covered`: the hour is past the lending state watermark. `lp_state_unavailable`: an entry was not recorded or was removed at that hour. `lp_state_invalid`: the stored state is outside the audited layout. `lp_history_timed_out` and `lp_history_read_failed` also degrade the response. A quote price reason (`unpriced`, `withheld`, `price_read_failed`, `price_scale_mismatch`) leaves the USD values null and the quote amounts served.
              * @enum {string|null}
              */
-            reason: "no_independent_price" | "pool_off_market" | "pool_frozen" | "lp_value_below_precision" | "lp_state_invalid" | "unpriced" | "withheld" | "price_read_failed" | "price_scale_mismatch" | "lp_history_reader_unavailable" | "lp_history_not_derived" | "lp_history_not_walked" | "lp_history_not_covered" | "lp_state_unavailable" | "lp_history_read_failed" | "lp_history_timed_out" | null;
+            reason: "floor_at_quote_market_price" | "lp_value_below_precision" | "lp_state_invalid" | "unpriced" | "withheld" | "price_read_failed" | "price_scale_mismatch" | "lp_history_reader_unavailable" | "lp_history_not_derived" | "lp_history_not_walked" | "lp_history_not_covered" | "lp_state_unavailable" | "lp_history_read_failed" | "lp_history_timed_out" | null;
             floor_reason?: string | null;
             implied_reason?: string | null;
             marked_reason?: string | null;
@@ -20713,9 +20717,8 @@ export interface operations {
                      *               "floor": "0",
                      *               "implied": "0",
                      *               "marked": null,
-                     *               "method": "implied",
-                     *               "approximate": true,
-                     *               "lower_bound": false,
+                     *               "method": "floor",
+                     *               "lower_bound": true,
                      *               "reason": "lp_value_below_precision",
                      *               "floor_reason": "lp_value_below_precision",
                      *               "implied_reason": "lp_value_below_precision",
@@ -20729,8 +20732,14 @@ export interface operations {
                      *           }
                      *         ],
                      *         "total_usd": "0.00",
-                     *         "lower_bound": false,
-                     *         "approximate": true,
+                     *         "lower_bound": true,
+                     *         "excluded": [
+                     *           {
+                     *             "tier": null,
+                     *             "part": "lp_non_quote_leg",
+                     *             "reason": "floor_counts_quote_leg_only"
+                     *           }
+                     *         ],
                      *         "as_of_ledger": 65716200
                      *       },
                      *       "as_of": "2026-11-28T10:31:00.032774886Z",
@@ -20794,10 +20803,17 @@ export interface operations {
                             }[];
                             /** @description Sum of the tiers' `tokens_usd`; null when no tier is valued. */
                             total_usd?: string | null;
-                            /** @description True when `total_usd` leaves out a tier with no `tokens_usd`, or values a tier at its LP floor; the total is then a floor. */
+                            /** @description True when `total_usd` leaves something out, as `excluded` names: a tier with no `tokens_usd`, or the other leg of a Comet LP tier valued at its floor. The total is then a floor (at the XLM market price for an XLM-quoted LP floor, as for a plain XLM tier). */
                             lower_bound?: boolean;
-                            /** @description True when `total_usd` includes a Comet LP tier valued at an approximate `lp_value` (`implied`). */
-                            approximate?: boolean;
+                            /** @description What `total_usd` leaves out, per tier; null when the backstop is unavailable. */
+                            excluded?: {
+                                /** @enum {string|null} */
+                                tier: "FirstLoss" | "SecondLoss" | "ThirdLoss" | null;
+                                /** @enum {string} */
+                                part: "tier" | "lp_non_quote_leg";
+                                /** @description The tier's `usd_reason` for `tier`; `floor_counts_quote_leg_only` for `lp_non_quote_leg`. */
+                                reason: string;
+                            }[] | null;
                         };
                     };
                 };
@@ -21387,8 +21403,8 @@ export interface operations {
                      *             "bid_usd": "125.40",
                      *             "bid_usd_lower_bound": false,
                      *             "bid_unvalued": [],
-                     *             "lot_usd_approximate": false,
-                     *             "bid_usd_approximate": false,
+                     *             "lot_partial": [],
+                     *             "bid_partial": [],
                      *             "valued_at": "current"
                      *           }
                      *         ],
@@ -21450,10 +21466,10 @@ export interface operations {
                                 bid_usd: string | null;
                                 bid_usd_lower_bound: boolean;
                                 bid_unvalued: components["schemas"]["LendingAuctionUnvaluedLeg"][];
-                                /** @description `lot_usd` includes a Comet LP leg valued at an approximate value. */
-                                lot_usd_approximate?: boolean;
-                                /** @description `bid_usd` includes a Comet LP leg valued at an approximate value. */
-                                bid_usd_approximate?: boolean;
+                                /** @description Comet LP legs `lot_usd` counts at their floor, leaving out the pool's other leg. */
+                                lot_partial?: components["schemas"]["LendingAuctionUnvaluedLeg"][];
+                                /** @description Comet LP legs `bid_usd` counts at their floor, leaving out the pool's other leg. */
+                                bid_partial?: components["schemas"]["LendingAuctionUnvaluedLeg"][];
                                 /**
                                  * @description Today's price and reserve rates, not the price at start or fill.
                                  * @enum {string}

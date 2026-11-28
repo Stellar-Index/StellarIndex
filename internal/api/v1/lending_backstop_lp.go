@@ -29,6 +29,10 @@ const (
 	lpReasonNoState    = "lp_state_unavailable"   // no state at the hour: an entry was not recorded or was removed
 	lpReasonReadFailed = "lp_history_read_failed"
 	lpReasonTimedOut   = "lp_history_timed_out"
+	// lpReasonFloorAtMarket: the floor's quote price is a market price (XLM), so the floor is one at that price.
+	lpReasonFloorAtMarket = "floor_at_quote_market_price"
+	// lpReasonQuoteLegOnly names what a total that sums an LP floor leaves out: the pool's other leg.
+	lpReasonQuoteLegOnly = "floor_counts_quote_leg_only"
 )
 
 const (
@@ -57,9 +61,8 @@ type LendingBackstopLPValue struct {
 	Floor        *string `json:"floor"`
 	Implied      *string `json:"implied"`
 	Marked       *string `json:"marked"`
-	// Method, Approximate, LowerBound and Reason describe the headline, which is the tier's tokens_usd.
+	// Method, LowerBound and Reason describe the headline, the floor, which is the tier's tokens_usd truncated to cents.
 	Method        *string `json:"method"`
-	Approximate   bool    `json:"approximate"`
 	LowerBound    bool    `json:"lower_bound"`
 	Reason        *string `json:"reason"`
 	FloorReason   *string `json:"floor_reason"`
@@ -111,6 +114,7 @@ type lpValuer struct {
 	ctx    context.Context
 	read   bool
 	hour   time.Time
+	behind bool   // the history ends more than lendingYieldHistoryLag before now
 	reason string // every value's reason when the evaluation hour is unknown
 	states map[string]lpStateRead
 	quotes map[string]lpQuotePrice
@@ -136,7 +140,8 @@ func (v *lpValuer) value(lp string, shares *big.Int) (lpv *LendingBackstopLPValu
 		v.flags.Degraded = v.flags.Degraded || qp.degraded
 	}
 	view, headline := lpValueView(lp, rd, shares, qp, lpPrices(qp, stable))
-	v.flags.Stale = v.flags.Stale || (headline != nil && qp.stale)
+	// The tier's tokens are current while the pool state is the history's newest closed hour.
+	v.flags.Stale = v.flags.Stale || (headline != nil && (qp.stale || v.behind))
 	return &view, headline, true
 }
 
@@ -149,6 +154,7 @@ func (v *lpValuer) state(lp string) lpStateRead {
 			yieldReasonTimedOut: lpReasonTimedOut, yieldReasonReadFailed: lpReasonReadFailed,
 		}[base.statesReason]
 		v.hour = cov.ThroughTime.UTC().Truncate(time.Hour).Add(-time.Hour)
+		v.behind = cov.ThroughTime.Before(time.Now().Add(-lendingYieldHistoryLag))
 	}
 	if v.reason != "" {
 		return lpStateRead{reason: v.reason}
@@ -173,20 +179,17 @@ func lpPrices(qp lpQuotePrice, dollarStable bool) cometlp.Prices {
 	return pr
 }
 
-// readLPState reads pool's state at hour's close through the per-(pool, hour) cache and within lendingLPReadBudget; a fill
-// past the budget carries on detached and the next request reads it.
+// readLPState reads pool's state at hour's close through the per-(pool, hour) cache, waiting at most lendingLPReadBudget; the
+// fill runs detached to the cache's fill budget, so the next request reads what a slow lake returned.
 func (s *Server) readLPState(ctx context.Context, pool string, hour time.Time) lpStateRead {
 	rd, ok := s.Explorer.(cometPoolStateReader)
 	if !ok {
 		return lpStateRead{reason: lpReasonNoReader}
 	}
-	budget := lendingLPReadBudget
-	bctx, cancel := context.WithTimeout(ctx, budget)
+	bctx, cancel := context.WithTimeout(ctx, lendingLPReadBudget)
 	defer cancel()
 	key := pool + "|" + strconv.FormatInt(hour.Unix(), 10)
 	r, _, _, err := s.lpStateCache().get(bctx, "backstop_lp_state", key, func(fctx context.Context) (lpStateRead, error) {
-		fctx, cancel := context.WithTimeout(fctx, budget)
-		defer cancel()
 		h, err := rd.CometPoolStateAt(fctx, pool, hour)
 		return s.lpStateFromRead(fctx, pool, hour, h, err), nil
 	})
@@ -259,13 +262,13 @@ func lpValueView(pool string, rd lpStateRead, shares *big.Int, qp lpQuotePrice, 
 	}
 	st := *rd.state
 	v.StateLedger = &rd.ledger
-	lpPoolFacts(&v, st, quote)
 	fq, ferr := cometlp.Floor(st, quote, shares)
 	iq, ierr := cometlp.Implied(st, quote, shares)
 	if ferr != nil || ierr != nil {
 		v.Reason = strRef(cometlp.ReasonLPStateInvalid)
 		return v, nil
 	}
+	lpPoolFacts(&v, st, quote) // only of a state the formulas accept: two 7-decimal legs, weights summing to 1e7
 	v.FloorQuote = lpAmount(fq.Amount)
 	if !st.Instance.Freeze {
 		v.ImpliedQuote = lpAmount(iq.Amount)
@@ -286,12 +289,22 @@ func lpValueView(pool string, rd lpStateRead, shares *big.Int, qp lpQuotePrice, 
 	v.Floor, v.FloorReason = lpAmount(val.Floor.Amount), nonEmptyPtr(val.Floor.Reason)
 	v.Implied, v.ImpliedReason = lpAmount(val.Implied.Amount), nonEmptyPtr(val.Implied.Reason)
 	v.Marked, v.MarkedReason = lpAmount(val.Marked.Amount), nonEmptyPtr(val.Marked.Reason)
-	hl := val.Headline
-	v.Method, v.Approximate, v.LowerBound, v.Reason = strRef(string(hl.Method)), hl.Approximate, hl.LowerBound, nonEmptyPtr(hl.Reason)
-	if hl.Amount == nil {
-		return v, nil
+	if v.ImpliedReason == nil && v.Implied != nil {
+		v.ImpliedReason = nonEmptyPtr(val.Marked.Reason) // implied is never checked against an independent price
 	}
-	return v, new(big.Rat).SetFrac(hl.Amount, oneWholeToken)
+	// The headline is the floor, never implied: one hour-close sample is movable by a swap and implied scales that by 1/w_q.
+	// It is a lower bound only when its quote price is.
+	v.Method, v.LowerBound, v.Reason = strRef(string(cometlp.MethodFloor)), v.QuotePriceLowerBound, v.FloorReason
+	if v.Reason == nil && !v.LowerBound {
+		v.Reason = strRef(lpReasonFloorAtMarket)
+	}
+	return v, lpTruncCents(val.Floor.Amount)
+}
+
+// lpTruncCents is a 1e-7 amount as a Rat truncated toward zero to 2 dp, as tokens_usd serves it.
+func lpTruncCents(a *big.Int) *big.Rat {
+	cents := new(big.Int).Quo(a, big.NewInt(100_000))
+	return new(big.Rat).SetFrac(cents, big.NewInt(100))
 }
 
 // lpPoolFacts sets the pool's quote balance and LP supply, and pool_depleted: a positive LP supply against less than one whole

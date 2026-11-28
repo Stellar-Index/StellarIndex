@@ -75,11 +75,11 @@ func str(p *string) string {
 // a USDC price above 1 is not used, and one below 1 is. Marked is never served without an independent price.
 func TestLPValueView_BLNTUSDCGolden(t *testing.T) {
 	rd, b := lpFixtureRead(t, comet.MainnetBLNTUSDCPool, lpTestBLNTBackstop)
-	for _, tc := range []struct{ price, floor, implied, served string }{
-		{"1", "3884.9047281", "19424.5236408", "1"},
-		{"1.02", "3884.9047281", "19424.5236408", "1"},
+	for _, tc := range []struct{ price, floor, implied, served, cents string }{
+		{"1", "3884.9047281", "19424.5236408", "1", "3884.90"},
+		{"1.02", "3884.9047281", "19424.5236408", "1", "3884.90"},
 		// 38849047281 x 0.98 = 38072066335.38 and 194245236408 x 0.98 = 190360331679.84, rounded down.
-		{"0.98", "3807.2066335", "19036.0331679", "0.98"},
+		{"0.98", "3807.2066335", "19036.0331679", "0.98", "3807.20"},
 	} {
 		qp := lpQuote(tc.price)
 		v, usd := lpValueView(comet.MainnetBLNTUSDCPool, rd, b, qp, lpPrices(qp, true))
@@ -90,12 +90,13 @@ func TestLPValueView_BLNTUSDCGolden(t *testing.T) {
 			t.Errorf("P=%s floor %s implied %s price %s lb %v, want %s %s %s", tc.price, str(v.Floor), str(v.Implied),
 				str(v.QuotePriceUSD), v.QuotePriceLowerBound, tc.floor, tc.implied, tc.served)
 		}
-		if v.Marked != nil || str(v.MarkedReason) != cometlp.ReasonNoIndependentPrice || str(v.Method) != "implied" ||
-			!v.Approximate || v.LowerBound || str(v.Reason) != cometlp.ReasonNoIndependentPrice {
-			t.Errorf("P=%s headline %+v, want implied, approximate, no_independent_price", tc.price, v)
+		if v.Marked != nil || str(v.MarkedReason) != cometlp.ReasonNoIndependentPrice || str(v.ImpliedReason) != cometlp.ReasonNoIndependentPrice ||
+			str(v.Method) != "floor" || !v.LowerBound || v.Reason != nil {
+			t.Errorf("P=%s headline %+v, want the floor as a lower bound", tc.price, v)
 		}
-		if usd == nil || usd.FloatString(7) != tc.implied {
-			t.Errorf("P=%s headline usd %v, want %s", tc.price, usd, tc.implied)
+		// The headline is the floor truncated to cents, never implied.
+		if usd == nil || usd.FloatString(7) != tc.cents+"00000" {
+			t.Errorf("P=%s headline usd %v, want %s", tc.price, usd, tc.cents)
 		}
 		if v.PoolDepleted || str(v.PoolQuoteBalance) != "3891.9029596" {
 			t.Errorf("P=%s pool facts %+v", tc.price, v)
@@ -103,7 +104,7 @@ func TestLPValueView_BLNTUSDCGolden(t *testing.T) {
 	}
 }
 
-// The BLNT/XLM floor is in XLM, then USD at the XLM market price, which is not a lower bound.
+// The BLNT/XLM floor is in XLM, then USD at the XLM market price: a floor at that price, not a lower bound.
 func TestLPValueView_BLNTXLMGolden(t *testing.T) {
 	rd, b := lpFixtureRead(t, comet.MainnetBLNTXLMPool, lpTestBLNTBackstop)
 	qp := lpQuote("0.3")
@@ -113,8 +114,11 @@ func TestLPValueView_BLNTXLMGolden(t *testing.T) {
 		str(v.Floor) != "15742.2161107" || str(v.Implied) != "78711.0805536" || v.QuotePriceLowerBound || v.QuoteToken != cometlp.XLMSAC {
 		t.Errorf("BLNT/XLM = %+v", v)
 	}
-	if usd == nil || usd.FloatString(7) != "78711.0805536" {
-		t.Errorf("headline = %v", usd)
+	if str(v.Method) != "floor" || v.LowerBound || str(v.Reason) != lpReasonFloorAtMarket {
+		t.Errorf("headline = %s lower %v reason %s, want floor at the XLM price", str(v.Method), v.LowerBound, str(v.Reason))
+	}
+	if usd == nil || usd.FloatString(7) != "15742.2100000" {
+		t.Errorf("headline = %v, want the floor truncated to cents", usd)
 	}
 }
 
@@ -160,35 +164,42 @@ func TestLPValueView_FrozenServesFloorOnly(t *testing.T) {
 	qp := lpQuote("1")
 	v, usd := lpValueView(comet.MainnetBLNTUSDCPool, rd, b, qp, lpPrices(qp, true))
 	if str(v.Floor) != "3884.9047281" || v.Implied != nil || v.ImpliedQuote != nil || v.Marked != nil ||
-		str(v.ImpliedReason) != cometlp.ReasonPoolFrozen || str(v.Method) != "floor" || !v.LowerBound || v.Approximate {
+		str(v.ImpliedReason) != cometlp.ReasonPoolFrozen || str(v.Method) != "floor" || !v.LowerBound {
 		t.Errorf("frozen = %+v", v)
 	}
-	if usd == nil || usd.FloatString(7) != "3884.9047281" {
+	if usd == nil || usd.FloatString(2) != "3884.90" {
 		t.Errorf("headline = %v", usd)
 	}
 }
 
-// With an independent price the marked value is the headline inside the 2% band and implied (pool_off_market) outside it.
-func TestLPValueView_DivergenceSelectsTheMethod(t *testing.T) {
+// Even with an independent price, in the 2% band or outside it, the headline stays the floor; marked is served beside it.
+func TestLPValueView_HeadlineIsAlwaysTheFloor(t *testing.T) {
 	rd, b := lpFixtureRead(t, comet.MainnetBLNTUSDCPool, lpTestBLNTBackstop)
 	spot, err := cometlp.PoolSpot(*rd.state, cometlp.USDCSAC)
 	if err != nil {
 		t.Fatal(err)
 	}
 	qp := lpQuote("1")
-	for _, tc := range []struct {
-		other          *big.Rat
-		method, reason string
-	}{
-		{spot, "marked", ""},
-		{new(big.Rat).Mul(spot, big.NewRat(103, 100)), "implied", cometlp.ReasonPoolOffMarket},
-	} {
+	for _, other := range []*big.Rat{spot, new(big.Rat).Mul(spot, big.NewRat(103, 100))} {
 		pr := lpPrices(qp, true)
-		pr.Other = tc.other
-		v, _ := lpValueView(comet.MainnetBLNTUSDCPool, rd, b, qp, pr)
-		if str(v.Method) != tc.method || str(v.Reason) != str(nonEmptyPtr(tc.reason)) || v.Marked == nil {
-			t.Errorf("other %s: method %s reason %s marked %s", tc.other.FloatString(9), str(v.Method), str(v.Reason), str(v.Marked))
+		pr.Other = other
+		v, usd := lpValueView(comet.MainnetBLNTUSDCPool, rd, b, qp, pr)
+		if str(v.Method) != "floor" || !v.LowerBound || v.Marked == nil || usd == nil || usd.FloatString(2) != "3884.90" {
+			t.Errorf("other %s: method %s lower %v marked %s usd %v", other.FloatString(9), str(v.Method), v.LowerBound, str(v.Marked), usd)
 		}
+	}
+}
+
+// A state outside the formulas' layout serves no pool facts: they would be read from a record the formulas refused.
+func TestLPValueView_InvalidStateServesNoFacts(t *testing.T) {
+	rd, b := lpFixtureRead(t, comet.MainnetBackstopPool, lpTestBlendBackstopV2)
+	bad := *rd.state
+	bad.Records = append([]cometlp.Record(nil), bad.Records...)
+	bad.Records[1].Scalar = big.NewInt(1)
+	rd.state = &bad
+	v, usd := lpValueView(comet.MainnetBackstopPool, rd, b, lpQuote("1"), lpPrices(lpQuote("1"), true))
+	if usd != nil || str(v.Reason) != cometlp.ReasonLPStateInvalid || v.PoolDepleted || v.PoolQuoteBalance != nil || v.PoolTotalShares != nil {
+		t.Errorf("invalid state = %+v", v)
 	}
 }
 

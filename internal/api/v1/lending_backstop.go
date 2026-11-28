@@ -42,11 +42,18 @@ type LendingBackstopView struct {
 	ConfigDecimals    int                       `json:"config_decimals"`
 	Tiers             []LendingBackstopTierView `json:"tiers"`
 	AsOfLedger        uint32                    `json:"as_of_ledger,omitempty"`
-	// TotalUSD sums the valued tiers' tokens_usd; null when none is valued, and LowerBound when a tier is left out or valued at
-	// its floor. Approximate when a tier is valued at an approximate LP value.
-	TotalUSD    *string `json:"total_usd"`
-	LowerBound  bool    `json:"lower_bound"`
-	Approximate bool    `json:"approximate"`
+	// TotalUSD sums the valued tiers' tokens_usd; null when none is valued. LowerBound when it leaves something out, and
+	// Excluded names each: an unvalued tier, or the other leg of a Comet LP tier valued at its floor.
+	TotalUSD   *string                   `json:"total_usd"`
+	LowerBound bool                      `json:"lower_bound"`
+	Excluded   []LendingBackstopExcluded `json:"excluded"`
+}
+
+// LendingBackstopExcluded is what total_usd leaves out of one tier.
+type LendingBackstopExcluded struct {
+	Tier   *string `json:"tier"`
+	Part   string  `json:"part"` // tier | lp_non_quote_leg
+	Reason string  `json:"reason"`
 }
 
 // LendingBackstopTierView is one backstop tier's PoolBalance; the amounts are null when the lake holds no live entry.

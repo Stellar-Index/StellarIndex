@@ -20,10 +20,11 @@ type LendingAuctionUSDView struct {
 	BidUSD           *string                     `json:"bid_usd"`
 	BidUSDLowerBound bool                        `json:"bid_usd_lower_bound"`
 	BidUnvalued      []LendingAuctionUnvaluedLeg `json:"bid_unvalued"`
-	// LotUSDApproximate and BidUSDApproximate: the side sums a Comet LP leg at an approximate value (its lp_value headline).
-	LotUSDApproximate bool   `json:"lot_usd_approximate"`
-	BidUSDApproximate bool   `json:"bid_usd_approximate"`
-	ValuedAt          string `json:"valued_at"` // always "current"
+	// LotPartial and BidPartial name the Comet LP legs summed at their floor, which leaves out the pool's other leg; the side is
+	// then a lower bound.
+	LotPartial []LendingAuctionUnvaluedLeg `json:"lot_partial"`
+	BidPartial []LendingAuctionUnvaluedLeg `json:"bid_partial"`
+	ValuedAt   string                      `json:"valued_at"` // always "current"
 }
 
 // LendingAuctionUnvaluedLeg is one bid or lot entry left out of its side's USD sum.
@@ -117,9 +118,9 @@ func (av auctionValuer) leg(kind, asset string, amount *big.Int) (*big.Rat, stri
 
 // auctionSide is one bid or lot map's USD sum.
 type auctionSide struct {
-	usd                *string
-	lower, approximate bool
-	unvalued           []LendingAuctionUnvaluedLeg
+	usd               *string
+	lower             bool
+	unvalued, partial []LendingAuctionUnvaluedLeg
 }
 
 // side sums one bid or lot map in key order.
@@ -130,8 +131,7 @@ func (av auctionValuer) side(kind string, legs map[string]string) auctionSide {
 	}
 	sort.Strings(assets)
 	sum, valued := new(big.Rat), 0
-	out := auctionSide{unvalued: []LendingAuctionUnvaluedLeg{}}
-	atFloor := false
+	out := auctionSide{unvalued: []LendingAuctionUnvaluedLeg{}, partial: []LendingAuctionUnvaluedLeg{}}
 	for _, a := range assets {
 		amount, ok := parseBig(legs[a])
 		var usd *big.Rat
@@ -151,13 +151,13 @@ func (av auctionValuer) side(kind string, legs map[string]string) auctionSide {
 		sum.Add(sum, usd)
 		valued++
 		if lp != nil {
-			out.approximate, atFloor = out.approximate || lp.Approximate, atFloor || lp.LowerBound
+			out.partial = append(out.partial, LendingAuctionUnvaluedLeg{Asset: a, Kind: kind, Reason: lpReasonQuoteLegOnly})
 		}
 	}
 	if valued == 0 && len(assets) > 0 {
-		return auctionSide{unvalued: out.unvalued}
+		return auctionSide{unvalued: out.unvalued, partial: out.partial}
 	}
-	out.usd, out.lower = strRef(ratString(sum, 2)), len(out.unvalued) > 0 || atFloor
+	out.usd, out.lower = strRef(ratString(sum, 2)), len(out.unvalued)+len(out.partial) > 0
 	return out
 }
 
@@ -165,8 +165,8 @@ func (av auctionValuer) value(v *LendingAuctionView) {
 	bidKind, lotKind := auctionLegKinds(av.protocol, v.AuctionType)
 	lot, bid := av.side(lotKind, v.Lot), av.side(bidKind, v.Bid)
 	v.LendingAuctionUSDView = LendingAuctionUSDView{
-		LotUSD: lot.usd, LotUSDLowerBound: lot.lower, LotUnvalued: lot.unvalued, LotUSDApproximate: lot.approximate,
-		BidUSD: bid.usd, BidUSDLowerBound: bid.lower, BidUnvalued: bid.unvalued, BidUSDApproximate: bid.approximate,
+		LotUSD: lot.usd, LotUSDLowerBound: lot.lower, LotUnvalued: lot.unvalued, LotPartial: lot.partial,
+		BidUSD: bid.usd, BidUSDLowerBound: bid.lower, BidUnvalued: bid.unvalued, BidPartial: bid.partial,
 		ValuedAt: auctionValuedAtCurrent,
 	}
 }

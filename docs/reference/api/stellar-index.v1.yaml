@@ -4656,9 +4656,14 @@ paths:
         is at arbitrage equilibrium); `marked` prices both legs and is
         served only with a price of the other token that excludes these
         pools' trades. No such BLND or BLNT price exists, so `marked` is
-        null (`no_independent_price`) and `tokens_usd` is `implied`,
-        flagged `approximate`; a frozen pool serves `floor` only
-        (`pool_frozen`). An hour-close state can be moved by one swap, so
+        null (`no_independent_price`). `tokens_usd` is always the floor,
+        truncated to cents: a lower bound when its quote price is (USDC at
+        `min(1, P)`), else a floor at the XLM market price
+        (`floor_at_quote_market_price`). `implied` feeds no total. The
+        total is then a `lower_bound`, and `excluded` names each tier left
+        out and each LP tier's uncounted other leg
+        (`floor_counts_quote_leg_only`); a frozen pool serves `floor`
+        only (`pool_frozen`). An hour-close state can be moved by one swap, so
         none of these values is manipulation-proof. A value below 1e-7
         USD is `"0"` with `lp_value_below_precision`. `pool_depleted` is
         true when the pool holds less than one whole quote token against
@@ -4710,9 +4715,8 @@ paths:
                       floor: '0'
                       implied: '0'
                       marked: null
-                      method: implied
-                      approximate: true
-                      lower_bound: false
+                      method: floor
+                      lower_bound: true
                       reason: lp_value_below_precision
                       floor_reason: lp_value_below_precision
                       implied_reason: lp_value_below_precision
@@ -4723,8 +4727,9 @@ paths:
                       pool_total_shares: '186208326131163363413.5993981'
                       pool_depleted: true
                   total_usd: '0.00'
-                  lower_bound: false
-                  approximate: true
+                  lower_bound: true
+                  excluded:
+                  - { tier: null, part: lp_non_quote_leg, reason: floor_counts_quote_leg_only }
                   as_of_ledger: 65716200
                 as_of: '2026-11-28T10:31:00.032774886Z'
                 flags:
@@ -4773,8 +4778,17 @@ paths:
                                 lp_value: { $ref: "#/components/schemas/LendingBackstopLPValue" }
                               required: [tier, tokens, shares, queued_shares, queued_pct, backstop_asset, backstop_token, take_rate_weight]
                           total_usd: { type: [string, "null"], description: "Sum of the tiers' `tokens_usd`; null when no tier is valued." }
-                          lower_bound: { type: boolean, description: "True when `total_usd` leaves out a tier with no `tokens_usd`, or values a tier at its LP floor; the total is then a floor." }
-                          approximate: { type: boolean, description: "True when `total_usd` includes a Comet LP tier valued at an approximate `lp_value` (`implied`)." }
+                          lower_bound: { type: boolean, description: "True when `total_usd` leaves something out, as `excluded` names: a tier with no `tokens_usd`, or the other leg of a Comet LP tier valued at its floor. The total is then a floor (at the XLM market price for an XLM-quoted LP floor, as for a plain XLM tier)." }
+                          excluded:
+                            type: [array, "null"]
+                            description: "What `total_usd` leaves out, per tier; null when the backstop is unavailable."
+                            items:
+                              type: object
+                              properties:
+                                tier: { type: [string, "null"], enum: [FirstLoss, SecondLoss, ThirdLoss, null] }
+                                part: { type: string, enum: [tier, lp_non_quote_leg] }
+                                reason: { type: string, description: "The tier's `usd_reason` for `tier`; `floor_counts_quote_leg_only` for `lp_non_quote_leg`." }
+                              required: [tier, part, reason]
                         required: [pool, protocol, available, backstop, backstop_token, take_rate, config_decimals, tiers]
                     required: [data]
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -5336,16 +5350,16 @@ paths:
         valued at its token price only when its token is a backstop tier's
         plain token (`Xlm` or `Usdc`). A Comet LP share (a BLNT LP-share
         tier's token, a Blend V2 backstop token) is valued exactly as
-        `/backstop` values that tier (its `lp_value` headline, so usually
-        approximate); a share of a pool outside the curated Comet set is
+        `/backstop` values that tier (its `lp_value` floor, truncated to
+        cents, which leaves out the pool's other leg); a share of a pool outside the curated Comet set is
         `lp_share_unvalued`, a Blend V1 pool's backstop leg is
         `blend_v1_unsupported`, and a token no BLNT tier names is
         `leg_kind_unknown`. A protocol_fee or unknown auction type is
         unvalued (`leg_kind_unknown`). Each side sums its valued legs to 2 dp
         (`"0.00"` for an empty side, null when no leg is valued);
         `*_usd_lower_bound` is true when a leg is left out or an LP leg is
-        valued at its floor, `*_usd_approximate` when an LP leg is valued
-        at an approximate value, and `*_unvalued` names each left-out leg
+        valued at its floor, `*_partial` names each such LP leg (reason
+        `floor_counts_quote_leg_only`), and `*_unvalued` names each left-out leg
         (`asset`, `kind`, `reason`: `unpriced`, `reserve_unread`,
         `rate_unread`, `lp_share_unvalued`, `blend_v1_unsupported`, an
         `lp_value.reason`, `leg_kind_unknown`, `decimals_unknown`,
@@ -5392,8 +5406,8 @@ paths:
                     bid_usd: '125.40'
                     bid_usd_lower_bound: false
                     bid_unvalued: []
-                    lot_usd_approximate: false
-                    bid_usd_approximate: false
+                    lot_partial: []
+                    bid_partial: []
                     valued_at: current
                   lifecycle_truncated: false
                 as_of: '2026-07-03T22:58:00.032774886Z'
@@ -5448,8 +5462,8 @@ paths:
                                 bid_usd: { type: [string, "null"], description: "The starting bid at today's price and rates, 2 dp: the sum of its valued legs; null when no leg is valued. Not scaled for the fill block and not what a filler paid." }
                                 bid_usd_lower_bound: { type: boolean }
                                 bid_unvalued: { type: array, items: { $ref: "#/components/schemas/LendingAuctionUnvaluedLeg" } }
-                                lot_usd_approximate: { type: boolean, description: "`lot_usd` includes a Comet LP leg valued at an approximate value." }
-                                bid_usd_approximate: { type: boolean, description: "`bid_usd` includes a Comet LP leg valued at an approximate value." }
+                                lot_partial: { type: array, description: "Comet LP legs `lot_usd` counts at their floor, leaving out the pool's other leg.", items: { $ref: "#/components/schemas/LendingAuctionUnvaluedLeg" } }
+                                bid_partial: { type: array, description: "Comet LP legs `bid_usd` counts at their floor, leaving out the pool's other leg.", items: { $ref: "#/components/schemas/LendingAuctionUnvaluedLeg" } }
                                 valued_at: { type: string, enum: [current], description: "Today's price and reserve rates, not the price at start or fill." }
                               required: [auction_type, auction_type_label, user, start_ledger, start_time, tx_hash, percent, block, bid, lot, fills, deleted, lot_usd, lot_usd_lower_bound, lot_unvalued, bid_usd, bid_usd_lower_bound, bid_unvalued, valued_at]
                         required: [pool, lifecycle_truncated, auctions]
@@ -18052,15 +18066,14 @@ components:
         floor_quote: { type: [string, "null"], description: "Quote tokens `exit_pool` pays for the shares at that state, with the contract's two floors; never above the redemption." }
         implied_quote: { type: [string, "null"], description: "`floor_quote` divided by the quote weight; null for a frozen pool." }
         floor: { type: [string, "null"], description: "`floor_quote` in USD at `quote_price_usd`: a lower bound of the sampled state when `quote_price_lower_bound`, else the floor at the XLM market price." }
-        implied: { type: [string, "null"], description: "`implied_quote` in USD at `quote_price_usd`. Approximate: it assumes the pool is at arbitrage equilibrium." }
-        marked: { type: [string, "null"], description: "Both legs at market prices; served only with a price of the other token that excludes these pools' trades, which no BLND or BLNT price does." }
-        method: { type: [string, "null"], enum: [floor, implied, marked, null], description: "The headline's method; the headline is the tier's `tokens_usd`." }
-        approximate: { type: boolean }
-        lower_bound: { type: boolean, description: "The headline is the floor." }
+        implied: { type: [string, "null"], description: "`implied_quote` in USD at `quote_price_usd`. Approximate, for display only: it assumes the pool is at arbitrage equilibrium, one swap at the sampled hour moves it by 1/w_q times the floor's move, and it feeds no total." }
+        marked: { type: [string, "null"], description: "Both legs at market prices; served only with a price of the other token that excludes these pools' trades, which no BLND or BLNT price does. Feeds no total." }
+        method: { type: [string, "null"], enum: [floor, null], description: "The headline's method: always the floor, whose value truncated to cents is the tier's `tokens_usd`." }
+        lower_bound: { type: boolean, description: "The floor is a lower bound of the sampled state: true when `quote_price_lower_bound`; false for a floor at the XLM market price (`floor_at_quote_market_price`)." }
         reason:
           type: [string, "null"]
-          enum: [no_independent_price, pool_off_market, pool_frozen, lp_value_below_precision, lp_state_invalid, unpriced, withheld, price_read_failed, price_scale_mismatch, lp_history_reader_unavailable, lp_history_not_derived, lp_history_not_walked, lp_history_not_covered, lp_state_unavailable, lp_history_read_failed, lp_history_timed_out, null]
-          description: "Why the headline is approximate, zero or absent. `lp_history_not_walked`: the pool's history was never walked on this host. `lp_history_not_covered`: the hour is past the lending state watermark. `lp_state_unavailable`: an entry was not recorded or was removed at that hour. `lp_state_invalid`: the stored state is outside the audited layout. `lp_history_timed_out` and `lp_history_read_failed` also degrade the response. A quote price reason (`unpriced`, `withheld`, `price_read_failed`, `price_scale_mismatch`) leaves the USD values null and the quote amounts served."
+          enum: [floor_at_quote_market_price, lp_value_below_precision, lp_state_invalid, unpriced, withheld, price_read_failed, price_scale_mismatch, lp_history_reader_unavailable, lp_history_not_derived, lp_history_not_walked, lp_history_not_covered, lp_state_unavailable, lp_history_read_failed, lp_history_timed_out, null]
+          description: "Why the headline (the floor) is not a lower bound, is zero or is absent. `floor_at_quote_market_price`: the floor is at the XLM market price. `lp_history_not_walked`: the pool's history was never walked on this host. `lp_history_not_covered`: the hour is past the lending state watermark. `lp_state_unavailable`: an entry was not recorded or was removed at that hour. `lp_state_invalid`: the stored state is outside the audited layout. `lp_history_timed_out` and `lp_history_read_failed` also degrade the response. A quote price reason (`unpriced`, `withheld`, `price_read_failed`, `price_scale_mismatch`) leaves the USD values null and the quote amounts served."
         floor_reason: { type: [string, "null"] }
         implied_reason: { type: [string, "null"] }
         marked_reason: { type: [string, "null"] }
@@ -18069,7 +18082,7 @@ components:
         pool_quote_balance: { type: [string, "null"], description: "The pool's own quote-leg balance, whole tokens." }
         pool_total_shares: { type: [string, "null"], description: "The pool's LP supply, whole LP tokens." }
         pool_depleted: { type: boolean, description: "True when the pool holds less than one whole quote token while its LP supply is positive." }
-      required: [pool, hour, state_ledger, quote_token, floor_quote, implied_quote, floor, implied, marked, method, approximate, lower_bound, reason, pool_quote_balance, pool_total_shares, pool_depleted]
+      required: [pool, hour, state_ledger, quote_token, floor_quote, implied_quote, floor, implied, marked, method, lower_bound, reason, pool_quote_balance, pool_total_shares, pool_depleted]
     LendingSideYield:
       type: object
       description: "One side of a reserve's yield on `/v1/lending/rates`. Every rate is a fraction (0.05 = 5%) as a decimal string at 4 dp; every null rate carries its reason."

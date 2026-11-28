@@ -91,7 +91,7 @@ func blntLPServer(t *testing.T, read func(context.Context, string, time.Time) (c
 				{Tier: "SecondLoss", Asset: "BlntXlm", Token: comet.MainnetBLNTXLMPool, Balance: &clickhouse.BackstopBalance{Shares: holding, Tokens: holding, Q4W: big.NewInt(0)}},
 			},
 		}},
-		through: time.Date(2026, 11, 28, 10, 30, 0, 0, time.UTC),
+		through: lpTestThrough,
 		read:    read,
 	}
 	lr := &stubBLNTAuctionReader{
@@ -101,33 +101,70 @@ func blntLPServer(t *testing.T, read func(context.Context, string, time.Time) (c
 	return v1.New(v1.Options{Explorer: ex, Lending: lr, Prices: &assetKeyedPriceReader{usd: map[string]string{"native": "0.3"}}}), holding
 }
 
+// lpTestThrough is where the stub's lending state history ends: 30 minutes ago, within the history lag.
+var lpTestThrough = time.Now().UTC().Add(-30 * time.Minute)
+
 func fixtureRead(t *testing.T) func(context.Context, string, time.Time) (clickhouse.CometPoolHour, error) {
 	st, _ := cometFixture(t, comet.MainnetBLNTXLMPool, blntBackstopContract)
 	return func(_ context.Context, pool string, hour time.Time) (clickhouse.CometPoolHour, error) {
-		if pool != comet.MainnetBLNTXLMPool || !hour.Equal(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)) {
+		if pool != comet.MainnetBLNTXLMPool {
 			return clickhouse.CometPoolHour{}, fmt.Errorf("unexpected read %s %s", pool, hour)
 		}
 		return clickhouse.CometPoolHour{Hour: hour, Ledger: 65_714_572, State: &st}, nil
 	}
 }
 
-// TestLendingPoolBackstop_CometLPTierValued values the BLNT/XLM LP tier at its implied value (no independent BLNT price),
-// with the floor and the price-free XLM amounts beside it; the total is approximate, not a lower bound.
+type backstopEnvelope struct {
+	Data  v1.LendingBackstopView
+	Flags struct{ Stale bool }
+}
+
+func getBackstopEnvelope(t *testing.T, srv *v1.Server) backstopEnvelope {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/lending/pools/"+blnt.MainnetFixedPool+"/backstop", nil))
+	var body backstopEnvelope
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	return body
+}
+
+// TestLendingPoolBackstop_CometLPTierValued values the BLNT/XLM LP tier at its floor, the XLM leg at the XLM market price,
+// truncated to cents; implied stays beside it and feeds no total; the total is a lower bound naming the excluded BLNT leg.
 func TestLendingPoolBackstop_CometLPTierValued(t *testing.T) {
 	srv, _ := blntLPServer(t, fixtureRead(t), nil)
-	got := getBackstop(t, srv, blnt.MainnetFixedPool)
+	body := getBackstopEnvelope(t, srv)
+	got := body.Data
 	lp := got.Tiers[1]
-	if strOrNil(lp.TokensUSD) != "78711.08" || lp.USDReason != nil || lp.LPValue == nil {
+	if strOrNil(lp.TokensUSD) != "15742.21" || lp.USDReason != nil || lp.LPValue == nil {
 		t.Fatalf("LP tier = %+v", lp)
 	}
 	v := lp.LPValue
+	wantHour := lpTestThrough.Truncate(time.Hour).Add(-time.Hour)
 	if strOrNil(v.Floor) != "15742.2161107" || strOrNil(v.Implied) != "78711.0805536" || v.Marked != nil ||
-		strOrNil(v.FloorQuote) != "52474.0537024" || strOrNil(v.Method) != "implied" || !v.Approximate ||
-		strOrNil(v.Reason) != "no_independent_price" || v.Hour == nil || !time.Time(*v.Hour).Equal(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)) {
+		strOrNil(v.FloorQuote) != "52474.0537024" || strOrNil(v.Method) != "floor" || v.LowerBound ||
+		strOrNil(v.Reason) != "floor_at_quote_market_price" || v.Hour == nil || !time.Time(*v.Hour).Equal(wantHour) {
 		t.Errorf("lp_value = %+v", v)
 	}
-	if strOrNil(got.TotalUSD) != "78711.38" || got.LowerBound || !got.Approximate {
-		t.Errorf("total %s lower %v approximate %v, want 78711.38 approximate", strOrNil(got.TotalUSD), got.LowerBound, got.Approximate)
+	if strOrNil(got.TotalUSD) != "15742.51" || !got.LowerBound || len(got.Excluded) != 1 ||
+		got.Excluded[0].Part != "lp_non_quote_leg" || got.Excluded[0].Reason != "floor_counts_quote_leg_only" {
+		t.Errorf("total %s lower %v excluded %+v, want 15742.51 as a lower bound naming the BLNT leg", strOrNil(got.TotalUSD), got.LowerBound, got.Excluded)
+	}
+	if body.Flags.Stale {
+		t.Error("stale with the history within its lag")
+	}
+}
+
+// TestLendingPoolBackstop_CometLPStaleWhenHistoryBehind: current tier tokens valued at a pool state from a history that ends
+// past the lag are served stale.
+func TestLendingPoolBackstop_CometLPStaleWhenHistoryBehind(t *testing.T) {
+	prev := lpTestThrough
+	lpTestThrough = time.Now().UTC().Add(-5 * time.Hour)
+	defer func() { lpTestThrough = prev }()
+	srv, _ := blntLPServer(t, fixtureRead(t), nil)
+	if body := getBackstopEnvelope(t, srv); !body.Flags.Stale || body.Data.Tiers[1].TokensUSD == nil {
+		t.Errorf("stale = %v tokens_usd = %v, want a stale valued tier", body.Flags.Stale, strOrNil(body.Data.Tiers[1].TokensUSD))
 	}
 }
 
@@ -143,8 +180,8 @@ func TestLendingPoolBackstop_CometLPNotWalked(t *testing.T) {
 		lp.LPValue.Floor != nil || lp.LPValue.FloorQuote != nil || strOrNil(lp.LPValue.Reason) != "lp_history_not_walked" {
 		t.Errorf("LP tier = %+v lp_value %+v", lp, lp.LPValue)
 	}
-	if strOrNil(got.TotalUSD) != "0.30" || !got.LowerBound || got.Approximate {
-		t.Errorf("total %s lower %v approximate %v", strOrNil(got.TotalUSD), got.LowerBound, got.Approximate)
+	if strOrNil(got.TotalUSD) != "0.30" || !got.LowerBound || len(got.Excluded) != 1 || got.Excluded[0].Reason != "lp_history_not_walked" {
+		t.Errorf("total %s lower %v excluded %+v", strOrNil(got.TotalUSD), got.LowerBound, got.Excluded)
 	}
 }
 
@@ -191,7 +228,8 @@ func TestLendingPoolAuctions_CometLPLegParity(t *testing.T) {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body)
 	}
 	a := body.Data.Auctions[0]
-	if strOrNil(a.BidUSD) != strOrNil(tier.TokensUSD) || strOrNil(a.BidUSD) != "78711.08" || !a.BidUSDApproximate || a.BidUSDLowerBound {
-		t.Errorf("bid_usd %s approximate %v lower %v, want the tier's %s", strOrNil(a.BidUSD), a.BidUSDApproximate, a.BidUSDLowerBound, strOrNil(tier.TokensUSD))
+	if strOrNil(a.BidUSD) != strOrNil(tier.TokensUSD) || strOrNil(a.BidUSD) != "15742.21" || !a.BidUSDLowerBound ||
+		len(a.BidPartial) != 1 || a.BidPartial[0].Reason != "floor_counts_quote_leg_only" {
+		t.Errorf("bid_usd %s lower %v partial %+v, want the tier's %s", strOrNil(a.BidUSD), a.BidUSDLowerBound, a.BidPartial, strOrNil(tier.TokensUSD))
 	}
 }

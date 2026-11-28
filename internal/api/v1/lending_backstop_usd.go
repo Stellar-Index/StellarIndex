@@ -95,17 +95,29 @@ func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopVie
 		vals = append(vals, usd)
 		anyStale, degraded = anyStale || stale, degraded || failed
 	}
-	atFloor := false
-	for _, tv := range view.Tiers {
-		if tv.LPValue != nil && tv.TokensUSD != nil {
-			view.Approximate = view.Approximate || tv.LPValue.Approximate
-			atFloor = atFloor || tv.LPValue.LowerBound
+	view.TotalUSD, _ = reservesTVLUSD(vals)
+	view.Excluded = backstopExcluded(view.Tiers)
+	view.LowerBound = view.TotalUSD != nil && len(view.Excluded) > 0
+	return anyStale || lp.flags.Stale, degraded || lp.flags.Degraded
+}
+
+// backstopExcluded names what a sum of the tiers' tokens_usd leaves out: each unvalued tier, and the other leg of each LP
+// tier valued at its floor (at the quote price the floor names).
+func backstopExcluded(tiers []LendingBackstopTierView) []LendingBackstopExcluded {
+	out := []LendingBackstopExcluded{}
+	for _, tv := range tiers {
+		switch {
+		case tv.TokensUSD == nil:
+			reason := backstopUSDNoBalance
+			if tv.USDReason != nil {
+				reason = *tv.USDReason
+			}
+			out = append(out, LendingBackstopExcluded{Tier: tv.Tier, Part: "tier", Reason: reason})
+		case tv.LPValue != nil:
+			out = append(out, LendingBackstopExcluded{Tier: tv.Tier, Part: "lp_non_quote_leg", Reason: lpReasonQuoteLegOnly})
 		}
 	}
-	var partial bool
-	view.TotalUSD, partial = reservesTVLUSD(vals)
-	view.LowerBound = partial || (view.TotalUSD != nil && atFloor)
-	return anyStale || lp.flags.Stale, degraded || lp.flags.Degraded
+	return out
 }
 
 // valueBackstopTier sets one tier's tokens_usd, or its usd_reason: a plain token at its price, a Comet LP share by its LP value.

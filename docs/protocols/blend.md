@@ -603,14 +603,19 @@ closed (`lp_value.hour`). The tier's tokens are today's `PoolBalance`; the pool 
 - `floor` counts only the quote leg (USDC or XLM). It is what `exit_pool` pays at that state, never more. In USD it
   uses `min(1, P)` for USDC, a lower bound of the price, and the market price for XLM, so an XLM floor is a floor
   at the XLM price. `implied` divides it by the quote weight (×5 at 80/20); it assumes the pool is at arbitrage
-  equilibrium and is always `approximate`.
+  equilibrium, is always approximate, and is display only.
 - `marked` prices both legs and needs a price of BLND or BLNT that excludes these pools' trades. The `comet` source
   is an exchange included in the VWAP (`internal/sources/external/registry.go`), so the BLND and BLNT prices include
   these pools' own trades, and a divergence check against them passes by construction. `marked` is therefore null
-  (`no_independent_price`) and the headline, `tokens_usd`, is `implied`, flagged `approximate`; the total carries
-  `approximate`. With an independent price the headline would be `marked` within 2% of `implied`, else `implied`
-  with `pool_off_market`.
-- A frozen pool serves `floor` only (`pool_frozen`), as a lower bound.
+  (`no_independent_price`).
+- The headline is always the floor: `tokens_usd`, `total_usd` and auction legs use it, truncated to cents, and
+  `implied` feeds no total, because one hour-close sample is movable by a single-sided swap and `implied` scales that
+  move by `1/w_q`. A USDC floor is a lower bound (`lower_bound`); an XLM floor is a floor at the XLM market price
+  (`floor_at_quote_market_price`). A total that sums an LP floor is a `lower_bound` and `excluded` names the other
+  leg it leaves out (`floor_counts_quote_leg_only`), as it names each unvalued tier.
+- A frozen pool serves `floor` only (`pool_frozen`).
+- The response is `stale` when the lending state history ends more than 2 h ago, since the tier's tokens are
+  current and the pool state is the history's newest closed hour.
 - Not manipulation-proof: one swap held across an hour boundary moves that hour's state at a cost of about
   `2·fee·Δ`. The daily lower median of the 24 hour-close values, which raises that cost, belongs to the later
   backstop rollup; this route serves one hour.
@@ -627,7 +632,7 @@ closed (`lp_value.hour`). The tier's tokens are today's `PoolBalance`; the pool 
   v1.0.0 same-asset swap fault, fixed upstream in Comet v1.1.0).
 - The v1.0 Blend pool can hold tokens beyond its records until someone calls `gulp`; the records are what an exit
   pays, so that upside is not counted.
-- Auction backstop-token legs on `/auctions` are valued by the same function (`*_usd_approximate`). The Blend V1
+- Auction backstop-token legs on `/auctions` are valued by the same function (`*_partial` names each LP floor leg). The Blend V1
   backstop stays excluded (`blend_v1_unsupported`), and `/v1/lending/protocols` backstop totals still leave LP
   tiers out (`lp_share_unvalued`).
 
