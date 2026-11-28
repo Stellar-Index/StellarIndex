@@ -8,7 +8,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
 
-func auctionTestValuer(backstop func(string, *big.Int) (*big.Rat, string)) auctionValuer {
+func auctionTestValuer(backstop func(string, *big.Int) (*big.Rat, string, *LendingBackstopLPValue)) auctionValuer {
 	seven := uint32(7)
 	rate := func(s string) *big.Int { n, _ := new(big.Int).SetString(s, 10); return n }
 	return auctionValuer{
@@ -29,7 +29,9 @@ func auctionTestValuer(backstop func(string, *big.Int) (*big.Rat, string)) aucti
 	}
 }
 
-func blendBackstop(string, *big.Int) (*big.Rat, string) { return nil, backstopUSDLPShare }
+func blendBackstop(string, *big.Int) (*big.Rat, string, *LendingBackstopLPValue) {
+	return nil, backstopUSDLPShare, nil
+}
 
 // TestAuctionValuer_LegKindsPerAuctionType values bToken and dToken legs through the reserve's current b_rate / d_rate, an
 // underlying leg directly, and withholds a Blend backstop-token leg and an unknown auction type with a reason.

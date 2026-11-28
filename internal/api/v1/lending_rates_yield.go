@@ -242,7 +242,9 @@ func (in rateYieldInputs) flags() Flags {
 
 // yieldCoverage reads the derived history's extent through its cache; base.statesReason is set when it cannot be.
 func (s *Server) yieldCoverage(ctx context.Context, flags *Flags) (clickhouse.LendingHistoryCoverage, rateYieldInputs) {
-	sr, ok := s.Explorer.(lendingRateStatesReader)
+	sr, ok := s.Explorer.(interface {
+		LendingHistoryCoverage(ctx context.Context) (clickhouse.LendingHistoryCoverage, error)
+	})
 	if !ok {
 		return clickhouse.LendingHistoryCoverage{}, rateYieldInputs{statesReason: yieldReasonNoReader}
 	}
