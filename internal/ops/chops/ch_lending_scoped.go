@@ -56,7 +56,8 @@ func scopeLendingRegistry(reg []clickhouse.LendingContract, ids []string) ([]cli
 
 // scopedPass re-derives only r.contracts' keys over [-from, min(-to, watermark)] into the same table, holding -lock-file
 // exclusive. It never moves the watermark or writes the heartbeat, and arms the interest redo only when an interest
-// pool is in scope: a Comet pool or backstop feeds no interest row.
+// pool is in scope: a Comet pool or backstop feeds no interest row. A Comet pool's progress advances after each window
+// (cometWalk), a re-run resumes after it, and the last step marks walked each pool whose progress reached the watermark.
 func (r lendingRun) scopedPass(ctx context.Context) error {
 	if !r.dryRun {
 		unlock, err := acquireRollupLock(lendingJob, r.lockFile)
@@ -95,15 +96,24 @@ func (r lendingRun) scopedPass(ctx context.Context) error {
 			return err
 		}
 	}
-	runStart := time.Now()
-	err = deriveLendingWindows(lo, hi, os.Stderr,
-		func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
-		func(uint32, uint32, uint64) error { return nil },
-		func(lo, hi uint32) {
-			fmt.Fprintf(os.Stderr, "%s: scoped window [%d,%d] done (elapsed %s)\n", lendingJob, lo, hi, time.Since(runStart).Round(time.Second))
-		})
+	walk, err := loadCometWalk(ctx, r.chAddr, scope, os.Stderr)
 	if err != nil {
-		return fmt.Errorf("%w; the scoped walk keeps no cursor: re-run it from the failed window's start", err)
+		return err
 	}
-	return nil
+	start, mode := scopedStart(walk, lo, r.to != 0, len(walk.pools) == len(scope))
+	fmt.Fprintf(os.Stderr, "%s: scoped walk from %d: %s\n", lendingJob, start, mode)
+	if start <= hi {
+		runStart := time.Now()
+		err = deriveLendingWindows(start, hi, os.Stderr,
+			func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
+			func(lo, hi uint32, _ uint64) error { return walk.advance(lo, hi) },
+			func(lo, hi uint32) {
+				fmt.Fprintf(os.Stderr, "%s: scoped window [%d,%d] done (elapsed %s)\n", lendingJob, lo, hi, time.Since(runStart).Round(time.Second))
+			})
+		if err != nil {
+			return fmt.Errorf("%w; re-run the same scoped walk: a Comet pool resumes after its walk progress "+
+				"(lending_state_walk_progress), any other contract from the failed window's start", err)
+		}
+	}
+	return walk.finish(wm)
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -267,6 +268,17 @@ func scanSACSeedWindow(ctx context.Context, conn driver.Conn, needles []string, 
 func isMemoryLimitExceeded(err error) bool {
 	var chErr *clickhouse.Exception
 	return errors.As(err, &chErr) && chErr.Code == chMemoryLimitExceeded
+}
+
+// IsReadTimeout reports a client read deadline anywhere in err's chain: clickhouse-go sets one deadline of ReadTimeout
+// (default 300 s) over a whole query's processing, so a query the server needs longer for fails with "i/o timeout".
+// A dial timeout (an unreachable lake) or the caller's own deadline is not one: splitting cannot help either.
+func IsReadTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "read" && op.Timeout()
 }
 
 // IsMemoryLimitExceeded reports ClickHouse code 241 (MEMORY_LIMIT_EXCEEDED) anywhere in err's chain.

@@ -619,9 +619,18 @@ func reservesWithoutState(assets []string, states []clickhouse.BlendReserveState
 // reservesTVLUSD sums the priced reserves' supplied USD in reserve order. total is nil when none is priced; lowerBound is true
 // when it excludes a reserve with no USD value (AGENTS.md money invariant: a partial total is a lower bound, never a total).
 func reservesTVLUSD(suppliedUSD []*big.Rat) (total *string, lowerBound bool) {
+	tvl, lowerBound := reservesUSDSum(suppliedUSD)
+	if tvl == nil {
+		return nil, false
+	}
+	return strRef(usdCents(tvl, lowerBound)), lowerBound
+}
+
+// reservesUSDSum is the exact sum of the priced values, nil when none is priced; partial is true when one is not.
+func reservesUSDSum(vals []*big.Rat) (sum *big.Rat, partial bool) {
 	tvl := new(big.Rat)
 	priced := 0
-	for _, v := range suppliedUSD {
+	for _, v := range vals {
 		if v != nil {
 			tvl.Add(tvl, v)
 			priced++
@@ -630,8 +639,17 @@ func reservesTVLUSD(suppliedUSD []*big.Rat) (total *string, lowerBound bool) {
 	if priced == 0 {
 		return nil, false
 	}
-	s := tvl.FloatString(2)
-	return &s, priced < len(suppliedUSD)
+	return tvl, priced < len(vals)
+}
+
+// usdCents renders a USD figure to 2 dp: a lower bound floored, so rounding never lifts it above what it bounds; an exact
+// figure rounded as before.
+func usdCents(r *big.Rat, lowerBound bool) string {
+	if !lowerBound {
+		return ratString(r, 2)
+	}
+	cents := new(big.Int).Div(new(big.Int).Mul(r.Num(), big.NewInt(100)), r.Denom()) // Euclidean: floors for Denom > 0
+	return new(big.Rat).SetFrac(cents, big.NewInt(100)).FloatString(2)
 }
 
 // writeLendingLookupError maps a failed served-tier lookup: nothing for an aborted client, the retryable 503 on the handler

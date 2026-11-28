@@ -20,7 +20,11 @@ type LendingAuctionUSDView struct {
 	BidUSD           *string                     `json:"bid_usd"`
 	BidUSDLowerBound bool                        `json:"bid_usd_lower_bound"`
 	BidUnvalued      []LendingAuctionUnvaluedLeg `json:"bid_unvalued"`
-	ValuedAt         string                      `json:"valued_at"` // always "current"
+	// LotPartial and BidPartial name the Comet LP legs summed at their floor, which leaves out the pool's other leg; the side is
+	// then a lower bound.
+	LotPartial []LendingAuctionUnvaluedLeg `json:"lot_partial"`
+	BidPartial []LendingAuctionUnvaluedLeg `json:"bid_partial"`
+	ValuedAt   string                      `json:"valued_at"` // always "current"
 }
 
 // LendingAuctionUnvaluedLeg is one bid or lot entry left out of its side's USD sum.
@@ -78,77 +82,94 @@ type auctionValuer struct {
 	protocol string
 	states   map[string]clickhouse.BlendReserveState
 	views    map[string]ReserveView
-	backstop func(token string, amount *big.Int) (*big.Rat, string)
+	// backstop values a backstop-token leg; lp is the Comet LP value behind usd, nil for a plain token.
+	backstop func(token string, amount *big.Int) (usd *big.Rat, reason string, lp *LendingBackstopLPValue)
 }
 
-func (av auctionValuer) leg(kind, asset string, amount *big.Int) (*big.Rat, string) {
+func (av auctionValuer) leg(kind, asset string, amount *big.Int) (*big.Rat, string, *LendingBackstopLPValue) {
 	switch kind {
 	case auctionLegBackstop:
 		return av.backstop(asset, amount)
 	case auctionLegUnknown:
-		return nil, auctionUSDKindUnknown
+		return nil, auctionUSDKindUnknown, nil
 	}
 	st, ok := av.states[asset]
 	rv, vok := av.views[asset]
 	if !ok || !vok {
-		return nil, auctionUSDReserveUnread
+		return nil, auctionUSDReserveUnread, nil
 	}
 	underlying := amount
 	switch kind {
 	case auctionLegBToken:
 		if st.Data.BRate == nil {
-			return nil, auctionUSDRateUnread
+			return nil, auctionUSDRateUnread, nil
 		}
 		underlying = st.Data.BTokensToUnderlying(amount) // the contract's own rounding (floor)
 	case auctionLegDToken:
 		if st.Data.DRate == nil {
-			return nil, auctionUSDRateUnread
+			return nil, auctionUSDRateUnread, nil
 		}
 		underlying = st.Data.DTokensToUnderlying(amount) // rounded up, as the contract does
 	}
 	s := underlying.String()
-	return legUSD(&s, rv)
+	usd, reason := legUSD(&s, rv)
+	return usd, reason, nil
+}
+
+// auctionSide is one bid or lot map's USD sum.
+type auctionSide struct {
+	usd               *string
+	lower             bool
+	unvalued, partial []LendingAuctionUnvaluedLeg
 }
 
 // side sums one bid or lot map in key order.
-func (av auctionValuer) side(kind string, legs map[string]string) (*string, bool, []LendingAuctionUnvaluedLeg) {
+func (av auctionValuer) side(kind string, legs map[string]string) auctionSide {
 	assets := make([]string, 0, len(legs))
 	for a := range legs {
 		assets = append(assets, a)
 	}
 	sort.Strings(assets)
 	sum, valued := new(big.Rat), 0
-	unvalued := []LendingAuctionUnvaluedLeg{}
+	out := auctionSide{unvalued: []LendingAuctionUnvaluedLeg{}, partial: []LendingAuctionUnvaluedLeg{}}
 	for _, a := range assets {
 		amount, ok := parseBig(legs[a])
 		var usd *big.Rat
+		var lp *LendingBackstopLPValue
 		reason := earningsUSDWithheld
 		if ok {
 			if amount.Sign() < 0 {
 				reason = backstopUSDNegativeAmount
 			} else {
-				usd, reason = av.leg(kind, a, amount)
+				usd, reason, lp = av.leg(kind, a, amount)
 			}
 		}
 		if usd == nil {
-			unvalued = append(unvalued, LendingAuctionUnvaluedLeg{Asset: a, Kind: kind, Reason: reason})
+			out.unvalued = append(out.unvalued, LendingAuctionUnvaluedLeg{Asset: a, Kind: kind, Reason: reason})
 			continue
 		}
 		sum.Add(sum, usd)
 		valued++
+		if lp != nil {
+			out.partial = append(out.partial, LendingAuctionUnvaluedLeg{Asset: a, Kind: kind, Reason: lpReasonQuoteLegOnly})
+		}
 	}
 	if valued == 0 && len(assets) > 0 {
-		return nil, false, unvalued
+		return auctionSide{unvalued: out.unvalued, partial: out.partial}
 	}
-	return strRef(ratString(sum, 2)), len(unvalued) > 0, unvalued
+	out.lower = len(out.unvalued)+len(out.partial) > 0
+	out.usd = strRef(usdCents(sum, out.lower))
+	return out
 }
 
 func (av auctionValuer) value(v *LendingAuctionView) {
 	bidKind, lotKind := auctionLegKinds(av.protocol, v.AuctionType)
-	u := LendingAuctionUSDView{ValuedAt: auctionValuedAtCurrent}
-	u.LotUSD, u.LotUSDLowerBound, u.LotUnvalued = av.side(lotKind, v.Lot)
-	u.BidUSD, u.BidUSDLowerBound, u.BidUnvalued = av.side(bidKind, v.Bid)
-	v.LendingAuctionUSDView = u
+	lot, bid := av.side(lotKind, v.Lot), av.side(bidKind, v.Bid)
+	v.LendingAuctionUSDView = LendingAuctionUSDView{
+		LotUSD: lot.usd, LotUSDLowerBound: lot.lower, LotUnvalued: lot.unvalued, LotPartial: lot.partial,
+		BidUSD: bid.usd, BidUSDLowerBound: bid.lower, BidUnvalued: bid.unvalued, BidPartial: bid.partial,
+		ValuedAt: auctionValuedAtCurrent,
+	}
 }
 
 // valueAuctions values every auction on the page against the pool's current /reserves state; a failed reserve read leaves
@@ -157,7 +178,7 @@ func (s *Server) valueAuctions(ctx context.Context, pool string, auctions []Lend
 	if len(auctions) == 0 {
 		return
 	}
-	protocol, _, err := s.backstopLineage(ctx, pool)
+	protocol, lineage, err := s.backstopLineage(ctx, pool)
 	if err != nil {
 		s.logger.Warn("lending auctions: lineage read failed", "pool", pool, "err", err)
 		flags.Degraded = true
@@ -174,36 +195,52 @@ func (s *Server) valueAuctions(ctx context.Context, pool string, auctions []Lend
 		flags.Stale = flags.Stale || stale
 		flags.Degraded = flags.Degraded || degraded
 	}
-	av := auctionValuer{protocol: protocol, states: states, views: views, backstop: s.auctionBackstopValuer(ctx, protocol, pool, flags)}
+	av := auctionValuer{protocol: protocol, states: states, views: views, backstop: s.auctionBackstopValuer(ctx, protocol, lineage, pool, flags)}
 	for i := range auctions {
 		av.value(&auctions[i])
 	}
 }
 
-// auctionBackstopValuer values a backstop-token leg only when its token is a BLNT backstop tier's plain token: the key alone
-// does not say whether it is a token or a Comet LP share, so the kind comes from the pool's own backstop configuration.
-func (s *Server) auctionBackstopValuer(ctx context.Context, protocol, pool string, flags *Flags) func(string, *big.Int) (*big.Rat, string) {
-	if protocol != blnt.SourceName {
-		return func(string, *big.Int) (*big.Rat, string) { return nil, backstopUSDLPShare }
+// auctionBackstopValuer values a backstop-token leg as /backstop values the tier: a BLNT plain-token tier at the token's
+// price, and a Comet LP share (a Blend V2 backstop token, a BLNT LP tier's token) by its LP value. The key alone does not say
+// whether a BLNT leg is a token or a share, so the kind comes from the pool's own backstop configuration.
+func (s *Server) auctionBackstopValuer(ctx context.Context, protocol, lineage, pool string, flags *Flags) func(string, *big.Int) (*big.Rat, string, *LendingBackstopLPValue) {
+	lp := s.newLPValuer(ctx)
+	lpLeg := func(token string, amount *big.Int) (*big.Rat, string, *LendingBackstopLPValue) {
+		lv, usd, ok := lp.value(token, amount)
+		flags.Stale, flags.Degraded = flags.Stale || lp.flags.Stale, flags.Degraded || lp.flags.Degraded
+		if !ok {
+			return nil, backstopUSDLPShare, nil
+		}
+		return usd, lpHeadlineReason(lv, usd), lv
+	}
+	switch {
+	case lineage == backstopReasonV1:
+		return func(string, *big.Int) (*big.Rat, string, *LendingBackstopLPValue) { return nil, backstopReasonV1, nil }
+	case protocol != blnt.SourceName:
+		return lpLeg
 	}
 	var tiers []clickhouse.BackstopTierState
 	read := false
-	return func(token string, amount *big.Int) (*big.Rat, string) {
+	return func(token string, amount *big.Int) (*big.Rat, string, *LendingBackstopLPValue) {
 		if !read {
 			read = true
 			tiers = s.auctionBackstopTiers(ctx, pool, flags)
 		}
 		asset, ok := backstopTierAsset(tiers, token)
 		if !ok {
-			return nil, auctionUSDKindUnknown
+			return nil, auctionUSDKindUnknown, nil
 		}
 		usd, _, st, reason := s.backstopUnitUSD(ctx, protocol, asset, token, amount)
-		if reason == backstopUSDTokenUnknown {
+		switch reason {
+		case backstopUSDLPShare:
+			return lpLeg(token, amount)
+		case backstopUSDTokenUnknown:
 			reason = auctionUSDKindUnknown
 		}
 		flags.Stale = flags.Stale || (usd != nil && st)
 		flags.Degraded = flags.Degraded || reason == backstopUSDPriceReadFailed
-		return usd, reason
+		return usd, reason, nil
 	}
 }
 
