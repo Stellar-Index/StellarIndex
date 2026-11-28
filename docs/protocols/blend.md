@@ -509,6 +509,11 @@ below was confirmed in the lake.
   Backstop v2.1. The indexer reads it from the pool instance's `Backstop`; nothing maps a pool to a backstop by name
   or version. v2.1 pools are V2 pools for decoding (`PoolVersionForFactory`), protocol `blend`, lending-state
   protocol `blend_v2`.
+- **The v2.1 factory is permissionless**, like the V2 factory: anyone can `deploy` a pool from it, and every child its
+  `deploy` event announces is admitted exactly as a V2-factory child is. That is safe for the same reason: the factory
+  deploys only its pinned pool WASM `a41fc53d…` (the audited v2.0.0 pool, `PoolMeta.pool_hash`) with its fixed backstop,
+  and it has no `Owner` and no upgrade entry point, so neither can change. A child is trusted for its code and its
+  backstop, never for its name.
 - **Backstop V2 today:** its LP pool was drained in the exploit, its reward zone is empty (six `rw_zone_remove` on
   2026-08-26), and it is not withdraw-only on chain (deposits are blocked only in Blend's UI).
 - **Emitter:** still points at Backstop V2 (`Backstop = CAQQR5SW…`, `BToken = CAS3FL6T…`); its last `distribute` was
@@ -516,30 +521,46 @@ below was confirmed in the lake.
 - **Unfunded credit.** The emitter does not know Backstop v2.1, so it runs in backfill (`Backfill = true`, written at
   ledger 64,793,964): `distribute` credits 1 BLND/s, up to 10,000,000 BLND, with no BLND behind it. 2,586,297 BLND was
   credited 2026-10-06 → 2026-11-05 and the backstop holds 0 BLND. While a pool's backstop has `Backfill = true`, the API
-  serves its emission streams' token rates but never their USD, APR or net-yield share: each names `unfunded_credit`
-  (`/emissions` `usd_reason` and `emissions_apr_reason`, `/rates` `emissions_apr_reason` with `net_lower_bound`, the
-  emissions history and its rollup `usd_reason`). This covers the pool-side reserve streams too: they are paid from
-  the same credit.
+  serves its emission streams' token rates (and `/rates`' tokens per $1,000) but never their USD, APR or net-yield
+  share: each names `unfunded_credit` (`/emissions` `usd_reason` and `emissions_apr_reason`, `/rates`
+  `emissions_apr_reason` with `net_lower_bound`, the emissions history and its rollup `usd_reason`). This covers the
+  pool-side reserve streams too: they are paid from the same credit. A flag that is not read is never taken as
+  cleared: the streams name `backfill_unread` instead. `/lending/protocols` keeps credited tokens out of each stream's
+  `amount` and serves them as `credited_unfunded`, named in `excluded`.
+- **Each past day takes the flag in force that day.** `lending_state_hourly` captures each Blend backstop's `Backfill`
+  key; the history and the rollup read its seed and changes over the day: cleared throughout is funded, set at any hour
+  is `unfunded_credit`, and an hour with no readable flag is `backfill_unread`. V2's entry was last written `false` at
+  ledger 57,467,326, so its days before then are judged by the flag they had.
 - **Backstop value:** the backstop holds 8,955.2686249 of 9,013.6276529 LP (99.35%); the LP floor is 7,338.4185711 USDC
   (`internal/cometlp/valuation_test.go`).
 - **Catch-up** (the [replay decision rule](../architecture/ingest-pipeline.md#the-replay-decision-rule); every source
   here is projected):
   1. `stellarindex-ops projector-replay -config PATH -source comet -from 64698888 -write` (trades and liquidity of
-     `CASYAKK3…`; the command refreshes the price aggregates over the range).
+     `CASYAKK3…`; the command refreshes the price aggregates over the range). This changes the served BLND price
+     buckets from 30 Sep 2026 on, and so the stored USD valued against them, which the rollups' daily sweeps re-value.
   2. `stellarindex-ops projector-replay -config PATH -source blend -from 64698890 -write` (the v2.1 `deploy`, then
      `CBAKAZUE…`'s ~20k events from 64,698,892).
   3. `blend_backstop` from 64,698,891 is **refused today**, by design: the WASM replay gate checks every backstop the
      decoder claims, and Backstop V1's WASM `62f61b32…` is unaudited and live across any range after ledger 51,499,492
      (`TestGate_BlendBackstopV1Refused`). The v2.1 backstop runs the audited V2 WASM whose event shapes were checked
      against `blend-contracts-v2`, so its events would decode correctly, but the gate cannot replay one backstop alone.
-     Until the V1 WASM is audited, Backstop v2.1 events from before the deploy of this change stay missing; live capture
-     covers them from the deploy on. Served backstop size, Q4W and emission streams come from contract storage, not
-     these events, so they are complete regardless.
+     Until the V1 WASM is audited and this replay runs, Backstop v2.1 events from before the deploy of this change stay
+     missing (live capture covers them from the deploy on), so the `blend_backstop` projection does not reconcile
+     genesis to tip and its history is unverified. That bounds the `backstop_alloc` and `backstop_claims` history (and
+     their rollup rows) of every Blend pool as `history_unverified`, and v2.1's allocation history lacks the credit
+     issued before the deploy. Live backstop size, Q4W and current emission streams come from contract storage and are
+     not affected. Once the V1 WASM is audited, run `stellarindex-ops projector-replay -config PATH -source
+     blend_backstop -from 64698891 -write` here, before step 4.
   4. `stellarindex-ops ch-entry-history -lending-only -from 64698888 -lending-contract CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO,CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ,CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE -write`,
      then `ch-entry-history -lending-only -prove -from 64698888` (reads only). The scoped walk names an interest pool,
      so it arms the interest redo: `ch-entry-history -lending-only -interest-only -from 64698888 -write` through the tip.
-  5. The emissions and revenue rollups need no command: their daily sweeps value the new pool's days once its writers
-     and the lake have passed them. No stored day changes value (V2 and BLNT backstops are not in backfill).
+  5. Walk the Blend backstops' `Backfill` history (a key this change starts capturing):
+     `stellarindex-ops ch-entry-history -lending-only -from 51499546 -lending-contract
+     CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7 -write` with the timer stopped, as step 4 (v2.1's backstop
+     is already in step 4's list). Until it has run, a Blend day the rollup re-values is stored as `backfill_unread`.
+  6. The emissions and revenue rollups need no command: their daily sweeps value the new pool's days once its writers
+     and the lake have passed them, and re-value the refused `backfill_unread` days after step 5. A V2 day on which the
+     flag was set becomes `unfunded_credit`.
 - **Seen and excluded:** a trial stack seven days earlier with the same WASMs — Comet factory `CCCBCZXK…`, LP
   `CCNDNFA7…`, factory `CB3JTV6G…`, backstop `CDLMDZH2…`, pool `CDW2364C…` (also named "Fixed v2.1"). No public
   source calls it Blend and it holds a few dollars; it is gated out by contract id, never by name. Also excluded: the
