@@ -329,15 +329,14 @@ func (s *Server) readYieldEmissions(ctx context.Context, pr ratePoolRead, asOf t
 		}
 		return
 	}
-	if view.unfunded {
-		in.emisReason = emissionUnfundedCredit
-		return
-	}
 	token := ""
 	if view.EmissionToken != nil {
 		token = *view.EmissionToken
 	}
 	in.price, in.emisDecimals = s.emissionTokenPrice(ctx, pr.protocol, token, view.EmissionTokenDecimals), view.EmissionTokenDecimals
+	if view.fundingReason != "" { // the price-free token rate stands; no APR is drawn from credit not known to be funded
+		in.price = kpiTokenPrice{reason: view.fundingReason}
+	}
 	in.resList = view.reserveList != nil
 	in.streams = make(map[string]LendingReserveEmissionView, len(view.Reserves))
 	in.undecodable = map[string]bool{}

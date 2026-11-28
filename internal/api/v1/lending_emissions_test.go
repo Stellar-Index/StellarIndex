@@ -66,8 +66,9 @@ func getEmissions(t *testing.T, srv *v1.Server, pool string, want int) v1.Lendin
 
 func emissionStreams(t *testing.T, future uint64) clickhouse.LendingEmissionsState {
 	asset := mkCStrkey(t, 3)
+	funded := false // a Blend backstop out of backfill, as V2's Backfill entry reads
 	return clickhouse.LendingEmissionsState{
-		Instance: &clickhouse.PoolInstance{Backstop: blnt.MainnetBackstop}, EmissionToken: mkCStrkey(t, 9),
+		Instance: &clickhouse.PoolInstance{Backstop: blnt.MainnetBackstop}, EmissionToken: mkCStrkey(t, 9), BackstopBackfill: &funded,
 		ReserveList: []string{asset},
 		Reserves: []clickhouse.ReserveEmission{
 			{TokenID: 0, Asset: asset, Side: clickhouse.EmissionSideBorrow, Data: clickhouse.EmissionData{EPS: 1, Expiration: 1_000, LastTime: 900}},

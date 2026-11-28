@@ -34,6 +34,7 @@ const REASON_TEXT: Record<Reason, string> = {
   emission_token_unread: 'the pool’s emission token is not read',
   emission_token_unverified: 'the emission token is not the verified one',
   unfunded_credit: 'credited, not funded: the backstop holds no BLND for it',
+  backfill_unread: 'not valued: whether the backstop funds it is unread',
   no_price_within_bound: 'no price close enough in time',
   amount_unread: 'some amounts could not be decoded',
   reads_disagree: 'the daily and hourly reads disagree',

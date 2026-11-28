@@ -34,6 +34,21 @@ func TestLendingPoolEmissions_UnfundedCreditIsNeverValued(t *testing.T) {
 	}
 }
 
+// TestLendingPoolEmissions_UnreadBackfillIsNeverValued: a Blend backstop whose Backfill flag is not read is not assumed
+// funded; its streams name backfill_unread.
+func TestLendingPoolEmissions_UnreadBackfillIsNeverValued(t *testing.T) {
+	future := uint64(time.Now().Add(time.Hour).Unix()) //nolint:gosec // test clock
+	st := emissionStreams(t, future)
+	st.Instance = &clickhouse.PoolInstance{Backstop: blend.MainnetBackstop}
+	st.BackstopBackfill = nil
+	ex := &stubEmissionsExplorer{stubExplorerReader: &stubExplorerReader{}, state: st}
+	got := getEmissions(t, v1.New(v1.Options{Explorer: ex, Lending: &stubEmissionClaimReader{}}), blend.MainnetPoolV21Fixed, http.StatusOK)
+	if live := got.Reserves[1]; live.USDPerDay != nil || strOrNil(live.USDReason) != "backfill_unread" ||
+		strOrNil(live.EmissionsAPRReason) != "backfill_unread" {
+		t.Errorf("reserve stream = %+v", live)
+	}
+}
+
 // TestLendingEmissionsHistoryUSD_UnfundedCreditIsNeverValued: the same pool's history (and so the emissions rollup, which
 // stores exactly this body) values none of its streams, even with BLND priced every hour.
 func TestLendingEmissionsHistoryUSD_UnfundedCreditIsNeverValued(t *testing.T) {
