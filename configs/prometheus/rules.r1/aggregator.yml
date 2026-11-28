@@ -822,7 +822,7 @@ groups:
       # The detector's own reads failing leaves assets unobserved; informational like the detector it covers.
       - alert: stellarindex_lending_collateral_price_jump_read_errors
         expr: |
-          sum by (instance, stage) (increase(stellarindex_lending_collateral_price_jump_read_errors_total[30m])) > 0
+          sum by (instance, stage) (increase(stellarindex_lending_collateral_price_jump_read_errors_total[10m])) > 0
         for: 15m
         labels:
           severity: informational
@@ -833,6 +833,7 @@ groups:
           summary: "Collateral price-jump detector {{ $labels.stage }} reads failing on {{ $labels.instance }}"
           description: |
             The shadow collateral price-jump detector failed {{ $labels.stage }}
-            reads for 15 minutes, so some collateral assets have no
+            reads in every 10-minute span for 15 minutes (one failed read
+            does not fire), so some collateral assets have no
             observation. Nothing served depends on it. The aggregator's
             collateral-jump component logs the cause.

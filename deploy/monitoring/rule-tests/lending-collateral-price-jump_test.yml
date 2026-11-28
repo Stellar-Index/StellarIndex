@@ -117,7 +117,24 @@ tests:
         alertname: stellarindex_lending_collateral_price_jump_read_errors
         exp_alerts: []
 
-  # A failed read every 5-minute window from 10m: pending at 15m, fires 15 minutes later.
+  # One failed read (a single window's blip, several reserves at once) stays in the 10m increase for under 15 minutes.
+  - interval: 1m
+    name: collateral_price_jump_read_errors — one failed window stays quiet
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump_read_errors_total{job="stellarindex-aggregator",instance="r1:9465",stage="vwap"}'
+        values: '0x10 7x50'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+
+  # A failed read every 5-minute window from 15m: pending at 15m, fires 15 minutes later.
   - interval: 5m
     name: collateral_price_jump_read_errors — sustained failures fire per stage
     input_series:
@@ -141,7 +158,8 @@ tests:
               summary: "Collateral price-jump detector vwap reads failing on r1:9465"
               description: |
                 The shadow collateral price-jump detector failed vwap
-                reads for 15 minutes, so some collateral assets have no
+                reads in every 10-minute span for 15 minutes (one failed read
+                does not fire), so some collateral assets have no
                 observation. Nothing served depends on it. The aggregator's
                 collateral-jump component logs the cause.
           - exp_labels: *err_labels

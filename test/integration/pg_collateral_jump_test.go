@@ -5,10 +5,10 @@ package integration_test
 import (
 	"context"
 	"database/sql"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/collateraljump"
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -31,12 +32,11 @@ const (
 // jumpLending is the USTRY reserve of one pool, as collateral.
 type jumpLending struct{}
 
-func (jumpLending) ListBlendPools(context.Context) ([]timescale.BlendPoolSummary, error) {
-	return []timescale.BlendPoolSummary{{Pool: jumpPool}}, nil
-}
-
-func (jumpLending) ListBLNTPools(context.Context) ([]timescale.BlendPoolSummary, error) {
-	return nil, nil
+func (jumpLending) ListProtocolContracts(_ context.Context, source string) ([]timescale.ProtocolContract, error) {
+	if source != blend.SourceName {
+		return nil, nil
+	}
+	return []timescale.ProtocolContract{{Source: source, ContractID: jumpPool, FactoryID: blend.MainnetPoolFactory}}, nil
 }
 
 func (jumpLending) BlendReserveConfigs(context.Context, string) (map[string]blend.ReserveConfig, error) {
@@ -124,7 +124,41 @@ func TestCollateralJump_Feb22OnTheServedTier(t *testing.T) {
 		}
 	}
 
+	checkBoundedOracleRead(t, ctx, store, end)
 	runBacktest(t, ctx, db)
+}
+
+// The bounded round read returns the unbounded read's row when it lies inside the bound, and nothing when it is older.
+func checkBoundedOracleRead(t *testing.T, ctx context.Context, store *timescale.Store, end time.Time) {
+	t.Helper()
+	base, quote := []string{jumpUSTRYSAC, jumpUSTRY}, []string{"CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75", jumpUSDC}
+	asset, err := canonical.ParseAsset(jumpUSTRYSAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usdcSAC, err := canonical.ParseAsset(quote[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	round := canonical.OracleUpdate{
+		Source: "reflector-dex", ContractID: quote[0], Ledger: 61_340_315, TxHash: strings.Repeat("f", 64),
+		Timestamp: end.Add(-time.Minute), Asset: asset, Quote: usdcSAC, Price: canonical.NewAmount(big.NewInt(10_674_000_000_000_000)), Decimals: 14,
+	}
+	if err := store.InsertOracleUpdate(ctx, round); err != nil {
+		t.Fatalf("seed round: %v", err)
+	}
+	all, err := store.LatestOracleObservation(ctx, "reflector-dex", base, quote)
+	if err != nil || all == nil {
+		t.Fatalf("unbounded read = (%v, %v)", all, err)
+	}
+	inside, err := store.LatestOracleObservationSince(ctx, "reflector-dex", base, quote, end.Add(-30*time.Minute))
+	if err != nil || inside == nil || !inside.Timestamp.Equal(all.Timestamp) || inside.Price.Cmp(all.Price) != 0 || inside.Ledger != all.Ledger {
+		t.Fatalf("bounded read inside the bound = (%+v, %v), want the unbounded row %+v", inside, err, all)
+	}
+	older, err := store.LatestOracleObservationSince(ctx, "reflector-dex", base, quote, end)
+	if err != nil || older != nil {
+		t.Fatalf("bounded read past the only round = (%+v, %v), want (nil, nil)", older, err)
+	}
 }
 
 // runBacktest runs the operator backtest's query, read-only, with USTRY's SAC recorded as collateral.
@@ -144,42 +178,65 @@ func runBacktest(t *testing.T, ctx context.Context, db *sql.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(raw)
-	from, to := strings.Index(text, "\nWITH sac_map"), strings.LastIndex(text, ";\n\nCOMMIT;")
-	if from < 0 || to < from {
-		t.Fatal("backtest file: query not found between WITH sac_map and COMMIT")
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "SET LOCAL timezone = 'UTC'"); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := tx.QueryContext(ctx, text[from:to])
-	if err != nil {
-		t.Fatalf("backtest query: %v", err)
-	}
-	defer func() { _ = rows.Close() }()
+	defer func() { _, _ = conn.ExecContext(context.Background(), "DISCARD ALL"); _ = conn.Close() }()
 	var got []string
-	for rows.Next() {
-		var section, asset, month, maxMove, first string
-		var firing, observed int64
-		if err := rows.Scan(&section, &asset, &month, &firing, &observed, &maxMove, &first); err != nil {
-			t.Fatal(err)
+	for _, stmt := range strings.Split(string(raw), ";\n") {
+		if strings.TrimSpace(stmt) == "" {
+			continue
 		}
-		got = append(got, strings.Join([]string{section, asset, month, strconv.FormatInt(firing, 10), strconv.FormatInt(observed, 10), first}, "|"))
+		got = append(got, backtestStatement(t, ctx, conn, stmt)...)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	// 23 hourly windows have a baseline and move 0; the print's window fires, ending 00:15.
+	// 23 hourly windows have a baseline and move 0; the print's window fires, ending 00:15. No other month has a row.
 	want := []string{
-		"feb22|" + jumpUSTRY + "|2026-02|0|0|2026-02-22T00:15:00Z",
-		"monthly|" + jumpUSTRY + "|2026-02|1|24|",
+		"coverage|2026-02-21T00:30:00Z|2026-02-22T00:10:00Z",
+		"month|" + jumpUSTRY + "|2026-02|1|24|2026-02-22T00:15:00Z",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("backtest rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// backtestStatement runs one statement of the file and renders its rows pipe-joined, dropping a month row's max-move column
+// (the CAGG's rounded vwap makes it inexact); a write fails here, since the file's first statement makes the session read-only.
+func backtestStatement(t *testing.T, ctx context.Context, conn *sql.Conn, stmt string) []string {
+	t.Helper()
+	rows, err := conn.QueryContext(ctx, stmt)
+	if err != nil {
+		t.Fatalf("backtest statement %.80q: %v", strings.TrimSpace(stmt), err)
+	}
+	defer func() { _ = rows.Close() }()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for rows.Next() {
+		vals := make([]sql.NullString, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		var cells []string
+		for i, v := range vals {
+			if len(vals) == 7 && i == 5 {
+				continue
+			}
+			if ts, err := time.Parse(time.RFC3339Nano, v.String); err == nil {
+				v.String = ts.UTC().Format(time.RFC3339)
+			}
+			cells = append(cells, v.String)
+		}
+		out = append(out, strings.Join(cells, "|"))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

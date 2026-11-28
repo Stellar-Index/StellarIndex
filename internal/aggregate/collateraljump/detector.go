@@ -44,10 +44,9 @@ const (
 	usdcSAC     = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
 )
 
-// LendingReader lists the tracked pools and their applied reserve configs (*timescale.Store).
+// LendingReader lists the registered lending pools and their applied reserve configs (*timescale.Store).
 type LendingReader interface {
-	ListBlendPools(ctx context.Context) ([]timescale.BlendPoolSummary, error)
-	ListBLNTPools(ctx context.Context) ([]timescale.BlendPoolSummary, error)
+	ListProtocolContracts(ctx context.Context, source string) ([]timescale.ProtocolContract, error)
 	BlendReserveConfigs(ctx context.Context, pool string) (map[string]blend.ReserveConfig, error)
 	BLNTReserveConfigMetadata(ctx context.Context, pool string) (map[string][]byte, error)
 }
@@ -55,7 +54,7 @@ type LendingReader interface {
 // PriceReader is the served-tier price seam (*timescale.Store).
 type PriceReader interface {
 	PairWindowSums(ctx context.Context, baseKeys, quoteKeys []string, baselineStart, windowStart, windowEnd time.Time) (window, baseline timescale.PairWindowSums, err error)
-	LatestOracleObservation(ctx context.Context, source string, baseKeys, quoteKeys []string) (*canonical.OracleUpdate, error)
+	LatestOracleObservationSince(ctx context.Context, source string, baseKeys, quoteKeys []string, since time.Time) (*canonical.OracleUpdate, error)
 }
 
 // Reserve is one collateral reserve: its token contract and decimals from the reserve config.
@@ -151,7 +150,7 @@ func (d *Detector) refreshReserves(ctx context.Context) {
 	if d.reserves != nil && d.now().Sub(d.reservesAt) < collateralRefresh {
 		return
 	}
-	rs, err := CollateralReserves(ctx, d.lending)
+	rs, dropped, err := CollateralReserves(ctx, d.lending)
 	if err != nil {
 		obs.LendingCollateralPriceJumpReadErrorsTotal.WithLabelValues(obs.CollateralJumpStageCollateral).Inc()
 		if !errors.Is(err, context.Canceled) {
@@ -159,50 +158,87 @@ func (d *Detector) refreshReserves(ctx context.Context) {
 		}
 		return
 	}
+	if dropped > 0 {
+		d.logger.Warn("collateral jump: collateral set over its cap; the rest are not observed",
+			"observed", len(rs), "dropped", dropped, "cap", MaxCollateralAssets)
+	}
 	d.reserves, d.reservesAt = rs, d.now()
 }
 
-// CollateralReserves is every reserve with a collateral factor above zero in any Blend or BLNT pool /v1/lending lists, sorted.
-func CollateralReserves(ctx context.Context, l LendingReader) ([]Reserve, error) {
+// MaxCollateralAssets caps the observed set and so the gauge's asset labels: pool deployment through a factory is
+// permissionless, so the set is not bounded by the pools alone.
+const MaxCollateralAssets = 64
+
+// CollateralReserves is every reserve with a collateral factor above zero in a pool whose reserves /v1/lending serves (a
+// Blend pool deployed by a known Blend factory, or a pool of the BLNT factory), sorted by id and cut at MaxCollateralAssets;
+// dropped counts the reserves past the cap.
+func CollateralReserves(ctx context.Context, l LendingReader) (out []Reserve, dropped int, err error) {
 	byID := map[string]Reserve{}
-	add := func(asset string, cfg blend.ReserveConfig) {
-		if _, seen := byID[asset]; !seen && cfg.CFactor > 0 {
-			byID[asset] = Reserve{ID: asset, Decimals: cfg.Decimals}
-		}
+	if err := addBlendCollateral(ctx, l, byID); err != nil {
+		return nil, 0, err
 	}
-	pools, err := l.ListBlendPools(ctx)
-	if err != nil {
-		return nil, err
+	if err := addBLNTCollateral(ctx, l, byID); err != nil {
+		return nil, 0, err
 	}
-	for _, p := range pools {
-		cfgs, err := l.BlendReserveConfigs(ctx, p.Pool)
-		if err != nil {
-			return nil, err
-		}
-		for a, c := range cfgs {
-			add(a, c)
-		}
-	}
-	if pools, err = l.ListBLNTPools(ctx); err != nil {
-		return nil, err
-	}
-	for _, p := range pools {
-		meta, err := l.BLNTReserveConfigMetadata(ctx, p.Pool)
-		if err != nil {
-			return nil, err
-		}
-		for a, b := range meta {
-			if c, err := blnt.ParseReserveConfigMetadata(b); err == nil {
-				add(a, c)
-			}
-		}
-	}
-	out := make([]Reserve, 0, len(byID))
+	out = make([]Reserve, 0, len(byID))
 	for _, r := range byID {
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b Reserve) int { return strings.Compare(a.ID, b.ID) })
-	return out, nil
+	if len(out) > MaxCollateralAssets {
+		return out[:MaxCollateralAssets], len(out) - MaxCollateralAssets, nil
+	}
+	return out, 0, nil
+}
+
+func addCollateral(byID map[string]Reserve, asset string, cfg blend.ReserveConfig) {
+	if _, seen := byID[asset]; !seen && cfg.CFactor > 0 {
+		byID[asset] = Reserve{ID: asset, Decimals: cfg.Decimals}
+	}
+}
+
+// addBlendCollateral reads the registry's Blend pools with a known factory lineage, the pools BlendPoolVersion serves.
+func addBlendCollateral(ctx context.Context, l LendingReader, byID map[string]Reserve) error {
+	pools, err := l.ListProtocolContracts(ctx, blend.SourceName)
+	if err != nil {
+		return err
+	}
+	for _, p := range pools {
+		if blend.PoolVersionForFactory(p.FactoryID) == blend.PoolVersionUnknown {
+			continue
+		}
+		cfgs, err := l.BlendReserveConfigs(ctx, p.ContractID)
+		if err != nil {
+			return err
+		}
+		for a, c := range cfgs {
+			addCollateral(byID, a, c)
+		}
+	}
+	return nil
+}
+
+// addBLNTCollateral reads the registry's pools deployed by the BLNT pool factory.
+func addBLNTCollateral(ctx context.Context, l LendingReader, byID map[string]Reserve) error {
+	pools, err := l.ListProtocolContracts(ctx, blnt.SourceName)
+	if err != nil {
+		return err
+	}
+	for _, p := range pools {
+		if p.FactoryID != blnt.MainnetPoolFactory {
+			continue
+		}
+		meta, err := l.BLNTReserveConfigMetadata(ctx, p.ContractID)
+		if err != nil {
+			return err
+		}
+		for a, b := range meta {
+			if c, err := blnt.ParseReserveConfigMetadata(b); err == nil {
+				addCollateral(byID, a, c)
+			}
+		}
+	}
+	return nil
 }
 
 // observe records the reserve's Rule 1 and Rule 2 moves into got; a read error is counted and leaves that rule unobserved.
@@ -307,12 +343,12 @@ func (d *Detector) oracleMove(ctx context.Context, keys []string, routes [][]leg
 	if !ok || decimals == 0 {
 		return nil, false, nil
 	}
-	u, err := d.prices.LatestOracleObservation(ctx, divergence.OracleSourceReflectorDEX, keys, onChainKeys(mustAsset(usdcClassic), usdcSAC))
+	since := end.Add(-divergence.DefaultOracleMaxAgeReflector)
+	u, err := d.prices.LatestOracleObservationSince(ctx, divergence.OracleSourceReflectorDEX, keys, onChainKeys(mustAsset(usdcClassic), usdcSAC), since)
 	if err != nil {
 		return nil, false, err
 	}
-	if u == nil || !u.Asset.IsMapped() || !u.Quote.IsMapped() || u.Price.Sign() <= 0 ||
-		end.Sub(u.Timestamp) > divergence.DefaultOracleMaxAgeReflector {
+	if u == nil || !u.Asset.IsMapped() || !u.Quote.IsMapped() || u.Price.Sign() <= 0 || u.Timestamp.Before(since) {
 		return nil, false, nil
 	}
 	round := new(big.Rat).SetFrac(u.Price.BigInt(), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(u.Decimals)), nil))

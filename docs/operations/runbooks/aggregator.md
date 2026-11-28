@@ -565,11 +565,13 @@ sudo -u postgres psql stellarindex -c 'SELECT source, events_24h FROM protocol_e
 
 ## stellarindex_lending_collateral_price_jump
 
-Informational, no `for:`. Expr: `stellarindex_lending_collateral_price_jump > 0.10 or ... < -0.10`. A lending collateral asset's price moved more than 10% in 5 minutes against the 24h average: rule `vwap_5m_vs_24h` is the closed 5-minute on-chain VWAP against the 24h VWAP before it (window volume at least $1), rule `oracle_round_vs_24h` the latest Reflector DEX round against that 24h VWAP. Collateral is every reserve with `c_factor` > 0 in a pool `/v1/lending/pools` lists; prices are in USDC, directly or through XLM with XLM's own move divided out. This is a shadow detector: nothing is frozen, excluded or changed in what we serve.
+Informational, no `for:`. Expr: `stellarindex_lending_collateral_price_jump > 0.10 or ... < -0.10`. A lending collateral asset's price moved more than 10% in 5 minutes against the 24h average: rule `vwap_5m_vs_24h` is the closed 5-minute on-chain VWAP against the 24h VWAP before it (window volume at least $1), rule `oracle_round_vs_24h` the latest Reflector DEX round against that 24h VWAP. Collateral is every reserve with `c_factor` > 0 in a pool whose reserves `/v1/lending` serves (a `protocol_contracts` Blend pool from a known Blend factory, or a pool of the BLNT factory), re-read hourly and capped at 64 assets in id order; past the cap the aggregator logs `collateral set over its cap` at WARN once per refresh with the dropped count. Prices are in USDC, directly or through XLM with XLM's own move divided out. This is a shadow detector: nothing is frozen, excluded or changed in what we serve.
 
 Evidence for the 10% and $1: on USTRY from 2026-02-08 to 02-21, 0 of 1,201 windows passed 10% (largest 5.09%, a $0.00 trade); on 2026-02-22 the 00:10-00:15 window read about +9,987% (one 0.0501 USTRY trade at 106.74 against about 1.057), and the first borrow followed at about 00:21. The detector reads a window about 2 minutes after it closes, once `prices_1m` has materialised it, so live it would have fired at about 00:17: about 4 minutes before the first borrow.
 
 Known property of this shadow signal: `prices_1m` aggregates every stored trade, including trades from sources we exclude when serving a price (`source_exclusions`, `[aggregate].excluded_sources`), so a move made only on an excluded source can fire here while the served price does not move.
+
+Each window is read once, about 2 minutes after it closes; a trade ingested after that read never reaches the window, so a lagging ingest under-counts firings (shadow false negatives are understated, and the backtest, read after the fact, can show firings the live detector missed). If the detector's goroutine dies it stops updating and its last gauge values stay set until the aggregator restarts; `stellarindex_worker_panicked` (page) covers that.
 
 ### Check
 
@@ -592,7 +594,7 @@ Nothing to fix in our system. Record the firing with its counts for the 30-day s
 
 ## stellarindex_lending_collateral_price_jump_read_errors
 
-Informational, `for: 15m`. Expr: `sum by (instance, stage) (increase(stellarindex_lending_collateral_price_jump_read_errors_total[30m])) > 0`. The shadow detector's reads failed: `collateral` (pool and reserve-config reads; the last good set is kept), `vwap` (`prices_1m`) or `oracle` (`oracle_updates`). Affected assets have no observation for those windows. Nothing served depends on it.
+Informational, `for: 15m`. Expr: `sum by (instance, stage) (increase(stellarindex_lending_collateral_price_jump_read_errors_total[10m])) > 0`. It fires only when reads fail in every 10-minute span for 15 minutes, which at one evaluation per 5-minute window means three or more failing windows in a row; one bad window (which can count one error per reserve) clears after 10 minutes without firing. The shadow detector's reads failed: `collateral` (pool and reserve-config reads; the last good set is kept), `vwap` (`prices_1m`) or `oracle` (`oracle_updates`). Affected assets have no observation for those windows. Nothing served depends on it.
 
 ### Check
 
