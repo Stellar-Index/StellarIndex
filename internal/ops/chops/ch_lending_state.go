@@ -244,13 +244,10 @@ func (r lendingRun) exec(ctx context.Context, hb *opsutil.JobHeartbeat) error {
 	var windows uint64
 	err = deriveLendingWindows(start, last, os.Stderr,
 		func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
-		func(lo, hi uint32, txLedgers uint64) error {
-			if err := clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers); err != nil {
-				return err
-			}
-			// Every registered Comet pool is in ps, so a window continuing a pool's progress continues its walk.
-			return walk.advance(lo, hi)
-		},
+		// Every registered Comet pool is in ps, so a window continuing a pool's progress continues its walk.
+		walk.mainPassMark(func(lo, hi uint32, txLedgers uint64) error {
+			return clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers)
+		}),
 		func(lo, hi uint32) {
 			windows++
 			hb.Progress(windows, uint64(hi))

@@ -50,15 +50,30 @@ func loadCometWalk(ctx context.Context, addr string, reg []clickhouse.LendingCon
 	return w, nil
 }
 
-// resume is where a run asked to start at lo continues: past every pool's progress when each has some and lo is at or
-// below its progress+1 (the lowest such point), else lo itself.
+// scopedStart is where a scoped run asked to start at lo begins, and why. Only an unfinished walk resumes: with -to given,
+// another contract in scope, or a pool already walked, the run is a re-derive of [lo, hi] and starts at lo.
+func scopedStart(w *cometWalk, lo uint32, toGiven, allComet bool) (uint32, string) {
+	switch {
+	case toGiven:
+		return lo, "re-derive (-to given; no resume)"
+	case !allComet:
+		return lo, "re-derive (a contract in scope is not a Comet pool; no resume)"
+	}
+	if s := w.resume(lo); s > lo {
+		return s, "resuming an unfinished walk after every scoped pool's walk progress"
+	}
+	return lo, "from -from (a pool is walked already, or there is no progress to resume after)"
+}
+
+// resume is where an unfinished walk asked to start at lo continues: past every pool's progress when none is marked
+// walked, each has progress and lo is at or below its progress+1 (the lowest such point); else lo itself.
 func (w *cometWalk) resume(lo uint32) uint32 {
 	if len(w.pools) == 0 {
 		return lo
 	}
 	start := uint32(math.MaxUint32)
 	for _, p := range w.pools {
-		if p.progress == 0 || lo > p.progress+1 {
+		if p.done >= p.deployed || p.progress == 0 || lo > p.progress+1 {
 			return lo
 		}
 		start = min(start, p.progress+1)
@@ -82,6 +97,18 @@ func (w *cometWalk) advance(a, b uint32) error {
 		p.progress = b
 	}
 	return nil
+}
+
+// mainPassMark is the main pass's per-window step: progress first, then the watermark. A failed progress write then
+// leaves the watermark short too, so the next run re-derives the window and progress catches up; the reverse order would
+// leave progress behind a watermark no later run re-derives below.
+func (w *cometWalk) mainPassMark(setWM func(lo, hi uint32, txLedgers uint64) error) func(lo, hi uint32, txLedgers uint64) error {
+	return func(lo, hi uint32, txLedgers uint64) error {
+		if err := w.advance(lo, hi); err != nil {
+			return err
+		}
+		return setWM(lo, hi, txLedgers)
+	}
 }
 
 // finish is the last step of a run that derived every window without error: it marks walked each unmarked pool created

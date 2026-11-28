@@ -100,13 +100,8 @@ func (r lendingRun) scopedPass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	start := lo
-	if len(walk.pools) == len(scope) { // another contract in scope has no progress to resume after
-		start = walk.resume(lo)
-	}
-	if start > lo {
-		fmt.Fprintf(os.Stderr, "%s: resuming the scoped walk at %d, after every scoped pool's walk progress\n", lendingJob, start)
-	}
+	start, mode := scopedStart(walk, lo, r.to != 0, len(walk.pools) == len(scope))
+	fmt.Fprintf(os.Stderr, "%s: scoped walk from %d: %s\n", lendingJob, start, mode)
 	if start <= hi {
 		runStart := time.Now()
 		err = deriveLendingWindows(start, hi, os.Stderr,

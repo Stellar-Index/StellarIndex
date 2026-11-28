@@ -148,6 +148,43 @@ func TestCometWalk_RunAboveProgressDoesNotAdvance(t *testing.T) {
 	}
 }
 
+// Only an unfinished walk resumes: a walked pool or a -to re-derives from -from.
+func TestScopedStart_ResumesOnlyAnUnfinishedWalk(t *testing.T) {
+	w, _, _ := testWalk(1299)
+	if s, mode := scopedStart(w, 1000, false, true); s != 1300 || !strings.Contains(mode, "resuming") {
+		t.Errorf("unfinished walk: start %d (%s), want 1300", s, mode)
+	}
+	if s, mode := scopedStart(w, 1000, true, true); s != 1000 || !strings.Contains(mode, "-to given") {
+		t.Errorf("-to given: start %d (%s), want 1000", s, mode)
+	}
+	if s, _ := scopedStart(w, 1000, false, false); s != 1000 {
+		t.Errorf("mixed scope: start %d, want 1000", s)
+	}
+	walked, _, _ := testWalk(2099)
+	walked.pools[0].done = 2099
+	if s, mode := scopedStart(walked, 1000, false, true); s != 1000 {
+		t.Errorf("walked pool: start %d (%s), want the re-derive from 1000", s, mode)
+	}
+}
+
+// The main pass writes progress before the watermark: a failed progress write leaves the watermark unmoved.
+func TestCometWalk_MainPassWritesProgressFirst(t *testing.T) {
+	w, _, _ := testWalk(1299)
+	w.set = func(string, uint32) error { return errStop }
+	moved := false
+	mark := w.mainPassMark(func(uint32, uint32, uint64) error { moved = true; return nil })
+	if err := mark(1300, 1399, 1); !errors.Is(err, errStop) || moved {
+		t.Errorf("err %v, watermark moved %v: want the progress error with the watermark unmoved", err, moved)
+	}
+	var order []string
+	w2, _, _ := testWalk(1299)
+	w2.set = func(string, uint32) error { order = append(order, "progress"); return nil }
+	if err := w2.mainPassMark(func(uint32, uint32, uint64) error { order = append(order, "watermark"); return nil })(1300, 1399, 1); err != nil ||
+		!reflect.DeepEqual(order, []string{"progress", "watermark"}) {
+		t.Errorf("order %v (%v), want progress then watermark", order, err)
+	}
+}
+
 // The prover reports the marker and the progress against the watermark.
 func TestCometWalkNote(t *testing.T) {
 	for _, tc := range []struct {

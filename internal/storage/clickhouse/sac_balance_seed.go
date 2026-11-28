@@ -272,9 +272,13 @@ func isMemoryLimitExceeded(err error) bool {
 
 // IsReadTimeout reports a client read deadline anywhere in err's chain: clickhouse-go sets one deadline of ReadTimeout
 // (default 300 s) over a whole query's processing, so a query the server needs longer for fails with "i/o timeout".
+// A dial timeout (an unreachable lake) or the caller's own deadline is not one: splitting cannot help either.
 func IsReadTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "read" && op.Timeout()
 }
 
 // IsMemoryLimitExceeded reports ClickHouse code 241 (MEMORY_LIMIT_EXCEEDED) anywhere in err's chain.

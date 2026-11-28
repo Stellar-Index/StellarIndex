@@ -56,9 +56,12 @@
 --      contiguously from the pool's creation. Progress starts only in a walk
 --      that begins at or below the creation ledger and only ever continues
 --      from progress+1, so it never covers a gap. If the walk stops, re-run
---      the SAME command (same -from): it logs "resuming the scoped walk at
---      N" and continues from progress+1. A -from above progress+1 neither
---      advances progress nor marks. The last step of a run whose progress
+--      the SAME command (same -from, no -to): it logs "scoped walk from N:
+--      resuming an unfinished walk" and continues from progress+1. A -from
+--      above progress+1 neither
+--      advances progress nor marks. Only an unfinished walk resumes: with
+--      -to, another contract in scope, or a pool already marked walked,
+--      the run re-derives from -from (it logs which). The last step of a run whose progress
 --      reaches the watermark read at its start marks the pool walked:
 --      row 'lending_state_walked:v1:<pool>'. Neither row is the shared
 --      cursor. The history reader refuses a pool created at or below the

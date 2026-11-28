@@ -229,6 +229,14 @@ func cometScopedWalk(t *testing.T, ctx context.Context, conn driver.Conn, reader
 	if m, p := cometWalkedAt(t, ctx, conn, pool), cometRowAt(t, ctx, conn, cometProgressName(pool)); m != base+3 || p != base+3 {
 		t.Errorf("walked marker %d, progress %d, want both at the watermark %d", m, p, base+3)
 	}
+	// A walked pool does not resume: the same command is a re-derive from -from and rewrites the range.
+	walked := cometPhysicalRows(t, ctx, conn, pool, base+2)
+	if err := scoped(); err != nil {
+		t.Fatalf("re-derive of a walked pool: %v", err)
+	}
+	if again := cometPhysicalRows(t, ctx, conn, pool, base+2); again <= walked {
+		t.Errorf("re-derive of a walked pool wrote nothing at or below %d (%d physical rows, had %d)", base+2, again, walked)
+	}
 	if after := lendingSnapshot(t, ctx, conn, pool); after != before {
 		t.Errorf("scoped walk moved shared state:\n before %s\n after  %s", before, after)
 	}
