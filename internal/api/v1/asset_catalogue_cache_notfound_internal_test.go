@@ -71,6 +71,15 @@ func nativeSACID(t *testing.T) string {
 	return ""
 }
 
+// newCoinsCache settles the cache's refresh flights when the test ends: a stale read starts a detached refresh, and one left
+// running settles inside the next test, bumping the process-global counter that test measures.
+func newCoinsCache(t *testing.T, up AssetsReader) *CachedAssetsReader {
+	t.Helper()
+	c := NewCachedAssetsReader(up, time.Minute)
+	t.Cleanup(func() { settleSWRFlights(c) })
+	return c
+}
+
 // refreshCoinByAsset expires every entry, reads assetID once (served stale) and waits for the refresh it starts to settle.
 func refreshCoinByAsset(t *testing.T, ctx context.Context, c *CachedAssetsReader, assetID string) (timescale.AssetRow, error) {
 	t.Helper()
@@ -86,7 +95,7 @@ func refreshCoinByAsset(t *testing.T, ctx context.Context, c *CachedAssetsReader
 func TestCoinsSWR_RefreshNotFoundIsAResultNotARefreshError(t *testing.T) {
 	sac := nativeSACID(t)
 	up := &goneAssetUpstream{fakeAssetsUpstream: &fakeAssetsUpstream{}}
-	c := NewCachedAssetsReader(up, time.Minute)
+	c := newCoinsCache(t, up)
 	s := &Server{AssetsReader: c}
 	base := "1000"
 	merged := func() AssetDetail {
@@ -132,7 +141,7 @@ func TestCoinsSWR_RefreshNotFoundIsAResultNotARefreshError(t *testing.T) {
 // reported stale and degraded (so the twin's total is not served clean), and the failure is counted and logged.
 func TestCoinsSWR_FailedRefreshOfCachedNotFoundIsDegraded(t *testing.T) {
 	up := &goneAssetUpstream{fakeAssetsUpstream: &fakeAssetsUpstream{}}
-	c := NewCachedAssetsReader(up, time.Minute)
+	c := newCoinsCache(t, up)
 	logs := &lockedBuffer{}
 	c.single.logger = slog.New(slog.NewTextHandler(logs, nil))
 	if _, err := c.GetAssetByAssetID(context.Background(), "CZ"); err != nil {
@@ -171,7 +180,7 @@ func TestCoinsSWR_FailedRefreshOfCachedNotFoundIsDegraded(t *testing.T) {
 func TestCoinsSWR_ColdNotFoundIsNotCached(t *testing.T) {
 	up := &goneAssetUpstream{fakeAssetsUpstream: &fakeAssetsUpstream{}}
 	up.gone.Store(true)
-	c := NewCachedAssetsReader(up, time.Minute)
+	c := newCoinsCache(t, up)
 	for i := 0; i < 2; i++ {
 		if _, err := c.GetAssetByAssetID(context.Background(), "CNEVER"); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("read %d: err=%v, want sql.ErrNoRows", i, err)
@@ -188,7 +197,7 @@ func TestCoinsSWR_ColdNotFoundIsNotCached(t *testing.T) {
 // A failing dependency on refresh is counted and logged at WARN with cache, op and error, and the last-good row is served.
 func TestCoinsSWR_RefreshDependencyErrorIsCountedAndLogged(t *testing.T) {
 	up := &goneAssetUpstream{fakeAssetsUpstream: &fakeAssetsUpstream{}}
-	c := NewCachedAssetsReader(up, time.Minute)
+	c := newCoinsCache(t, up)
 	logs := &lockedBuffer{}
 	c.single.logger = slog.New(slog.NewTextHandler(logs, nil))
 	if _, err := c.GetAssetByAssetID(context.Background(), "CX"); err != nil {
@@ -218,7 +227,7 @@ func TestCoinsSWR_RefreshDependencyErrorIsCountedAndLogged(t *testing.T) {
 // cancellation is neither inherited nor counted.
 func TestCoinsSWR_CancelledCallerRefreshIsNotCounted(t *testing.T) {
 	up := &goneAssetUpstream{fakeAssetsUpstream: &fakeAssetsUpstream{}}
-	c := NewCachedAssetsReader(up, time.Minute)
+	c := newCoinsCache(t, up)
 	if _, err := c.GetAssetByAssetID(context.Background(), "CY"); err != nil {
 		t.Fatal(err)
 	}
