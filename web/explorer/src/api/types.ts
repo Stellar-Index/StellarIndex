@@ -7907,6 +7907,7 @@ export interface components {
          *           "amount": "941484000000.0000000",
          *           "amount_lower_bound": false,
          *           "amount_reason": null,
+         *           "credited_unfunded": "0",
          *           "approximate": false
          *         },
          *         "pool_claims": {
@@ -7916,6 +7917,7 @@ export interface components {
          *           "amount": "219406000000",
          *           "amount_lower_bound": false,
          *           "amount_reason": null,
+         *           "credited_unfunded": "0",
          *           "approximate": false
          *         },
          *         "backstop_alloc_backstop": {
@@ -7925,6 +7927,7 @@ export interface components {
          *           "amount": "0",
          *           "amount_lower_bound": false,
          *           "amount_reason": null,
+         *           "credited_unfunded": "0",
          *           "approximate": false
          *         },
          *         "backstop_alloc_pool": {
@@ -7934,6 +7937,7 @@ export interface components {
          *           "amount": "0",
          *           "amount_lower_bound": false,
          *           "amount_reason": null,
+         *           "credited_unfunded": "0",
          *           "approximate": false
          *         },
          *         "backstop_claims": {
@@ -7943,6 +7947,7 @@ export interface components {
          *           "amount": null,
          *           "amount_lower_bound": true,
          *           "amount_reason": "stream_unavailable",
+         *           "credited_unfunded": null,
          *           "approximate": false
          *         }
          *       },
@@ -8004,6 +8009,8 @@ export interface components {
              * @enum {string|null}
              */
             amount_reason: "not_valued" | "stream_unavailable" | "all_excluded" | "emission_token_mixed" | "emission_token_not_stored" | "emission_token_decimals_unknown" | "emissions_read_failed" | null;
+            /** @description Base units credited while the pool's backstop was in backfill (`unfunded_credit` rows, named in `excluded`): credit with no emitter BLND behind it, never in `amount` or `amount_usd`. Rows whose flag was unread (`backfill_unread`) are in neither and bound `amount`. Null when `amount` cannot name one token or no pool serves the stream. */
+            credited_unfunded: string | null;
             /** @description True when some tokens summed are an approximate schedule's (BLNT's, rebuilt from events to dust); not a lower bound. */
             approximate: boolean;
         };

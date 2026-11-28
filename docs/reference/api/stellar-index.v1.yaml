@@ -18613,18 +18613,18 @@ components:
         from_day: '2026-11-14'
         through_day: '2026-11-20'
         streams:
-          reserve_schedule: { amount_usd: '412.37', lower_bound: false, usd_reason: null, amount: '941484000000.0000000', amount_lower_bound: false, amount_reason: null, approximate: false }
-          pool_claims: { amount_usd: '96.10', lower_bound: true, usd_reason: null, amount: '219406000000', amount_lower_bound: false, amount_reason: null, approximate: false }
-          backstop_alloc_backstop: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, approximate: false }
-          backstop_alloc_pool: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, approximate: false }
-          backstop_claims: { amount_usd: null, lower_bound: true, usd_reason: stream_unavailable, amount: null, amount_lower_bound: true, amount_reason: stream_unavailable, approximate: false }
+          reserve_schedule: { amount_usd: '412.37', lower_bound: false, usd_reason: null, amount: '941484000000.0000000', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          pool_claims: { amount_usd: '96.10', lower_bound: true, usd_reason: null, amount: '219406000000', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          backstop_alloc_backstop: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          backstop_alloc_pool: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          backstop_claims: { amount_usd: null, lower_bound: true, usd_reason: stream_unavailable, amount: null, amount_lower_bound: true, amount_reason: stream_unavailable, credited_unfunded: null, approximate: false }
         excluded:
           - { pool: CDVQVKOY2YSXS2IC7KN6MNASSHPAO7UN2UR2ON4OI2SKMFJNVAILDX7G, stream: pool_claims, reason: no_price_within_bound, count: 1 }
           - { pool: CDVQVKOY2YSXS2IC7KN6MNASSHPAO7UN2UR2ON4OI2SKMFJNVAILDX7G, stream: backstop_claims, reason: backstop_claim_names_no_pool, count: null }
     LendingProtocolEmissionAmounts:
       type: object
       description: "One stream's window: `amount_usd` is the exact USD sum of the stored days rounded once to cents, `amount` the exact base-unit sum. Each is null with its reason when nothing of it can be summed; never `\"0.00\"` for days that were not valued. A covered day with no stored row had nothing, so a window of such days is an exact zero."
-      required: [amount_usd, lower_bound, usd_reason, amount, amount_lower_bound, amount_reason, approximate]
+      required: [amount_usd, lower_bound, usd_reason, amount, amount_lower_bound, amount_reason, credited_unfunded, approximate]
       properties:
         amount_usd:  { type: [string, "null"], description: "USD of the stream's tokens, each hour at that hour's emission-token price." }
         lower_bound: { type: boolean, description: "True when `excluded` names anything of this stream or of a pool as a whole: `amount_usd` is a floor." }
@@ -18638,6 +18638,7 @@ components:
           type: [string, "null"]
           enum: [not_valued, stream_unavailable, all_excluded, emission_token_mixed, emission_token_not_stored, emission_token_decimals_unknown, emissions_read_failed, null]
           description: "Why `amount` is null: as `usd_reason`, or the block cannot name one emission token for its rows (`emission_token` is then null), which nulls every stream's `amount` while the USD is summed as usual: `emission_token_mixed` the rows are in different tokens, `emission_token_not_stored` a row names no token, `emission_token_decimals_unknown` a row names its token but not its decimals."
+        credited_unfunded: { type: [string, "null"], description: "Base units credited while the pool's backstop was in backfill (`unfunded_credit` rows, named in `excluded`): credit with no emitter BLND behind it, never in `amount` or `amount_usd`. Rows whose flag was unread (`backfill_unread`) are in neither and bound `amount`. Null when `amount` cannot name one token or no pool serves the stream." }
         approximate: { type: boolean, description: "True when some tokens summed are an approximate schedule's (BLNT's, rebuilt from events to dust); not a lower bound." }
     LendingProtocolEmissionsExclusion:
       type: object

@@ -239,6 +239,30 @@ func TestLendingProtocols_EmissionsReasonedRowsNamed(t *testing.T) {
 	}
 }
 
+// Credit a backstop in backfill issued is not emission: its tokens stay out of amount and are served as
+// credited_unfunded, named; tokens whose flag was unread are left out of both, amount a lower bound.
+func TestLendingProtocols_EmissionsUnfundedCreditKeptApart(t *testing.T) {
+	f0 := newProtocolsServer(t, protocolsCase{clean: true})
+	a, b := f0.activePool, f0.frozenPool
+	store := &emissionsStore{
+		covs: map[string]timescale.LendingEmissionsUSDCoverage{a: emisCov(a, 100), b: emisCov(b, 100)},
+		sums: []timescale.LendingEmissionsUSDBucketSum{
+			reasoned(emisGroup(a, "reserve_schedule", 0, "40", ""), "unfunded_credit"), emisGroup(b, "reserve_schedule", 0, "2", "2"),
+			reasoned(emisGroup(a, "pool_claims", 0, "9", ""), "backfill_unread"), emisGroup(b, "pool_claims", 0, "3", "3"),
+		},
+	}
+	em := blendEmissions(t, store)
+	s := em.Day.Streams
+	if rs := s.ReserveSchedule; strOr(rs.Amount) != "2" || rs.AmountLowerBound || strOr(rs.CreditedUnfunded) != "40" ||
+		strOr(rs.AmountUSD) != "2.00" || !rs.LowerBound || excludedAs(em.Day, a, "unfunded_credit") == nil {
+		t.Fatalf("reserve_schedule = %+v excluded %+v; want 2 emitted, 40 credited apart and named", rs, em.Day.Excluded)
+	}
+	if pc := s.PoolClaims; strOr(pc.Amount) != "3" || !pc.AmountLowerBound || strOr(pc.CreditedUnfunded) != "0" ||
+		excludedAs(em.Day, a, "backfill_unread") == nil {
+		t.Fatalf("pool_claims = %+v; want 3 emitted as a lower bound, the unread flag's 9 in neither figure", pc)
+	}
+}
+
 // A failed sums read names every pool and degrades the block, and the response is not cached as good.
 func TestLendingProtocols_EmissionsReadFailureDegrades(t *testing.T) {
 	f0 := newProtocolsServer(t, protocolsCase{clean: true})
