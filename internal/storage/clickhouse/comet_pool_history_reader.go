@@ -128,12 +128,42 @@ func MarkCometPoolWalked(ctx context.Context, addr, pool string, thru uint32) er
 
 // CometPoolWalked returns the ledger pool's walk from creation reached (0 = never walked on this host).
 func CometPoolWalked(ctx context.Context, addr, pool string) (uint32, error) {
+	return cometWalkRow(ctx, addr, cometWalkedName(pool))
+}
+
+// cometProgressName is pool's walk-progress row: the last ledger its history is derived through contiguously from its
+// creation ledger, at the current cometWalkedVersion. Like the marker, it is no cursor of the shared watermark.
+func cometProgressName(pool string) string {
+	return "lending_state_walk_progress:" + cometWalkedVersion + ":" + pool
+}
+
+// CometWalkProgress returns pool's walk progress (0 = none on this host).
+func CometWalkProgress(ctx context.Context, addr, pool string) (uint32, error) {
+	return cometWalkRow(ctx, addr, cometProgressName(pool))
+}
+
+// SetCometWalkProgress records pool's history derived contiguously from its creation through thru. Call it only after a
+// window that starts at or below the creation ledger, or at or below the current progress + 1, finished.
+func SetCometWalkProgress(ctx context.Context, addr, pool string, thru uint32) error {
+	conn, err := openRead(ctx, addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	const q = `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`
+	if err := conn.Exec(ctx, q, cometProgressName(pool), thru); err != nil {
+		return fmt.Errorf("clickhouse: comet %s walk progress at %d: %w", pool, thru, err)
+	}
+	return nil
+}
+
+func cometWalkRow(ctx context.Context, addr, name string) (uint32, error) {
 	conn, err := openRead(ctx, addr)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = conn.Close() }()
-	return entryWatermarkRow(ctx, conn, cometWalkedName(pool))
+	return entryWatermarkRow(ctx, conn, name)
 }
 
 // requireCometWalked refuses a pool created at or below the watermark that has no walked marker: rows from a walk

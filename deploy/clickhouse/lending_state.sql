@@ -46,30 +46,42 @@
 --      so expect up to one row per key per active hour: about 20,000
 --      AllRecordData and 20,000 TotalShares rows for the Blend pool and
 --      under 1,000 per key for each BLNT pool; steady state is at most 48
---      rows per pool-day. A failed walk keeps no cursor: re-run it from the
---      failed window's start.
---      Its last step marks each named pool walked: entry_history_watermark
---      row 'lending_state_walked:v1:<pool>', written only when the walk
---      started at or below the pool's creation ledger and reached the
---      watermark read before it, with no error. It is not a cursor; nothing
---      resumes from it. The main pass applies the same rule once its whole
---      run succeeds, so a repair replay with -to below the watermark marks
---      nothing, and a main run that fails after a pool's creation leaves it
---      unmarked until this scoped walk. v1 names the captured key set
+--      rows per pool-day.
+--      A window the client times out on (one 300 s ReadTimeout covers a
+--      whole query) or that hits the memory limit is derived as halves,
+--      logged, down to 3,125 ledgers; any other error stops the walk.
+--      The walk is resumable. After each finished window it records each
+--      pool's progress, entry_history_watermark row
+--      'lending_state_walk_progress:v1:<pool>': the last ledger derived
+--      contiguously from the pool's creation. Progress starts only in a walk
+--      that begins at or below the creation ledger and only ever continues
+--      from progress+1, so it never covers a gap. If the walk stops, re-run
+--      the SAME command (same -from): it logs "resuming the scoped walk at
+--      N" and continues from progress+1. A -from above progress+1 neither
+--      advances progress nor marks. The last step of a run whose progress
+--      reaches the watermark read at its start marks the pool walked:
+--      row 'lending_state_walked:v1:<pool>'. Neither row is the shared
+--      cursor. The history reader refuses a pool created at or below the
+--      watermark that has no marker, so a partial walk is never served.
+--      If the timer ran between two attempts, it derived these pools'
+--      keys above its own watermark (every curated Comet pool is in the
+--      registry), but the resumed walk does not rely on that: it runs from
+--      progress+1 to the watermark at its own start, rewriting that range.
+--      The main pass keeps the same progress per window while it is in step,
+--      so after the marker it extends both. v1 names the captured key set
 --      (instance, AllRecordData, TotalShares); a release that changes it
 --      bumps the version, and every pool then needs this walk again.
---      The history reader refuses a pool created at or below the watermark
---      that has no marker, so rows from a walk that stopped partway are
---      never served.
 --   4. systemctl start lending-state.timer
 --   5. ch-entry-history -lending-only -prove exits 0; it prints each Comet
---      pool's walked marker, and until a pool is walked it says "not walked
---      yet", and the history reader refuses it.
+--      pool's walked marker and its walk progress against the watermark,
+--      and until a pool is walked it says "not walked yet", and the history
+--      reader refuses it.
 --
--- Hosts that ran the scoped walk before the walked marker existed have the
--- rows but no marker, so the reader refuses all three pools until step 3 is
--- re-run once, in full, for each of them (steps 2-5). The interest pass needs
--- no step: no Comet pool feeds lending_interest_hourly.
+-- Hosts that ran the scoped walk before this release have the rows but no
+-- marker and no progress row. Nothing trusts those rows: step 3 must start at
+-- each pool's creation ledger once (steps 2-5), resuming as above if it
+-- stops. The interest pass needs no step: no Comet pool feeds
+-- lending_interest_hourly.
 --
 -- The same run then extends lending_interest_hourly once that pass has been
 -- initialised (see lending_interest.sql's runbook); it is keyed, seeded and

@@ -3,12 +3,10 @@ package chops
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"time"
 
-	"github.com/Stellar-Index/StellarIndex/internal/cometlp"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
 
@@ -58,8 +56,8 @@ func scopeLendingRegistry(reg []clickhouse.LendingContract, ids []string) ([]cli
 
 // scopedPass re-derives only r.contracts' keys over [-from, min(-to, watermark)] into the same table, holding -lock-file
 // exclusive. It never moves the watermark or writes the heartbeat, and arms the interest redo only when an interest
-// pool is in scope: a Comet pool or backstop feeds no interest row. Its last step, once it reaches the watermark, marks
-// each scoped Comet pool created in its range walked.
+// pool is in scope: a Comet pool or backstop feeds no interest row. A Comet pool's progress advances after each window
+// (cometWalk), a re-run resumes after it, and the last step marks walked each pool whose progress reached the watermark.
 func (r lendingRun) scopedPass(ctx context.Context) error {
 	if !r.dryRun {
 		unlock, err := acquireRollupLock(lendingJob, r.lockFile)
@@ -98,60 +96,29 @@ func (r lendingRun) scopedPass(ctx context.Context) error {
 			return err
 		}
 	}
-	runStart := time.Now()
-	err = deriveLendingWindows(lo, hi, os.Stderr,
-		func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
-		func(uint32, uint32, uint64) error { return nil },
-		func(lo, hi uint32) {
-			fmt.Fprintf(os.Stderr, "%s: scoped window [%d,%d] done (elapsed %s)\n", lendingJob, lo, hi, time.Since(runStart).Round(time.Second))
-		})
+	walk, err := loadCometWalk(ctx, r.chAddr, scope, os.Stderr)
 	if err != nil {
-		return fmt.Errorf("%w; the scoped walk keeps no cursor: re-run it from the failed window's start", err)
+		return err
 	}
-	return markCometWalked(ctx, r.chAddr, scope, lo, hi, wm)
-}
-
-// markCometWalked is the last step of a walk that derived every window of [lo, hi] without error: when hi reached wm, the
-// watermark read before the walk, it records walked through hi each Comet pool of reg created in [lo, hi]. A walk ending
-// below wm marks nothing, since (hi, wm] still holds whatever an earlier walk left.
-func markCometWalked(ctx context.Context, addr string, reg []clickhouse.LendingContract, lo, hi, wm uint32) error {
-	if hi < wm {
-		fmt.Fprintf(os.Stderr, "%s: walk stopped at %d, short of the watermark %d: no pool recorded as walked\n", lendingJob, hi, wm)
-		return nil
+	start := lo
+	if len(walk.pools) == len(scope) { // another contract in scope has no progress to resume after
+		start = walk.resume(lo)
 	}
-	for _, c := range reg {
-		deployed, ok := cometlp.PoolDeployed(c.ID)
-		if c.Protocol != clickhouse.LendingComet || !ok || deployed < lo || deployed > hi {
-			continue
+	if start > lo {
+		fmt.Fprintf(os.Stderr, "%s: resuming the scoped walk at %d, after every scoped pool's walk progress\n", lendingJob, start)
+	}
+	if start <= hi {
+		runStart := time.Now()
+		err = deriveLendingWindows(start, hi, os.Stderr,
+			func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
+			func(lo, hi uint32, _ uint64) error { return walk.advance(lo, hi) },
+			func(lo, hi uint32) {
+				fmt.Fprintf(os.Stderr, "%s: scoped window [%d,%d] done (elapsed %s)\n", lendingJob, lo, hi, time.Since(runStart).Round(time.Second))
+			})
+		if err != nil {
+			return fmt.Errorf("%w; re-run the same scoped walk: a Comet pool resumes after its walk progress "+
+				"(lending_state_walk_progress), any other contract from the failed window's start", err)
 		}
-		if err := clickhouse.MarkCometPoolWalked(ctx, addr, c.ID, hi); err != nil {
-			return fmt.Errorf("%w: the pool reads as not walked until a scoped walk from its creation completes", err)
-		}
-		fmt.Fprintf(os.Stderr, "%s: comet %s walked from its creation (%d) through %d\n", lendingJob, c.ID, deployed, hi)
 	}
-	return nil
-}
-
-// cometWalked prints a Comet pool's walked marker and reports whether its history below wm is walked (true for any
-// other contract, and for a pool created after wm).
-func cometWalked(ctx context.Context, addr string, c clickhouse.LendingContract, wm uint32, out io.Writer) (bool, error) {
-	deployed, ok := cometlp.PoolDeployed(c.ID)
-	if c.Protocol != clickhouse.LendingComet || !ok {
-		return true, nil
-	}
-	walked, err := clickhouse.CometPoolWalked(ctx, addr, c.ID)
-	if err != nil {
-		return false, err
-	}
-	var state string
-	switch {
-	case deployed > wm:
-		state = fmt.Sprintf("created at %d, after the watermark", deployed)
-	case walked < deployed:
-		state = "none"
-	default:
-		state = fmt.Sprintf("walked from its creation (%d) through %d", deployed, walked)
-	}
-	_, err = fmt.Fprintf(out, "lending_state: comet %s walked marker: %s\n", c.ID, state)
-	return deployed > wm || walked >= deployed, err
+	return walk.finish(wm)
 }

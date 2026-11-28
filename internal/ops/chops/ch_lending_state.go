@@ -236,12 +236,20 @@ func (r lendingRun) exec(ctx context.Context, hb *opsutil.JobHeartbeat) error {
 	if err != nil {
 		return err
 	}
+	walk, err := loadCometWalk(ctx, r.chAddr, reg, os.Stderr)
+	if err != nil {
+		return err
+	}
 	runStart := time.Now()
 	var windows uint64
 	err = deriveLendingWindows(start, last, os.Stderr,
 		func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
 		func(lo, hi uint32, txLedgers uint64) error {
-			return clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers)
+			if err := clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers); err != nil {
+				return err
+			}
+			// Every registered Comet pool is in ps, so a window continuing a pool's progress continues its walk.
+			return walk.advance(lo, hi)
 		},
 		func(lo, hi uint32) {
 			windows++
@@ -251,7 +259,8 @@ func (r lendingRun) exec(ctx context.Context, hb *opsutil.JobHeartbeat) error {
 	if err != nil {
 		return err
 	}
-	return markCometWalked(ctx, r.chAddr, reg, start, last, wm)
+	// The run moved the watermark to last when it passed it; a replay below it must still reach the old one.
+	return walk.finish(max(wm, last))
 }
 
 // deriveLendingWindows derives [start, last] window by window, advancing the watermark (mark) after each range is
@@ -282,23 +291,38 @@ func deriveLendingWindows(start, last uint32, log io.Writer, derive func(lo, hi 
 	}
 }
 
-// lendingSplitFloor is the narrowest range a memory-limit split retries: a 100k-ledger window halved five times.
+// lendingSplitFloor is the narrowest range a split retries: a 100k-ledger window halved five times.
 const lendingSplitFloor = lendingWindow / 32
 
-// splitOnMemoryLimit runs [lo, hi]; on ClickHouse's memory-limit error it runs the two halves in order instead,
-// recursively down to lendingSplitFloor ledgers. Halves stay inside the window, so inside its partition.
+// splitCause names why a range is retried as halves: ClickHouse's memory limit, or the client's read deadline (one
+// ReadTimeout over the whole query, so a dense range the server needs longer for times out). "" for any other error,
+// which fails at once. A derive rewrites the same rows on retry (lending_state.sql: the version is (ledger_seq, insert
+// time) and a later ledger wins), so a timed-out query the server still finished leaves no difference.
+func splitCause(err error) string {
+	switch {
+	case clickhouse.IsMemoryLimitExceeded(err):
+		return "exceeded the ClickHouse memory limit"
+	case clickhouse.IsReadTimeout(err):
+		return "timed out reading from ClickHouse"
+	}
+	return ""
+}
+
+// splitOnMemoryLimit runs [lo, hi]; on a splitCause error it runs the two halves in order instead, recursively down to
+// lendingSplitFloor ledgers, so at most 32 ranges per window. Halves stay inside the window, so inside its partition.
 func splitOnMemoryLimit(lo, hi uint32, what string, log io.Writer, run func(lo, hi uint32) error) error {
 	err := run(lo, hi)
-	if err == nil || !clickhouse.IsMemoryLimitExceeded(err) {
+	cause := splitCause(err)
+	if err == nil || cause == "" {
 		return err
 	}
 	if hi-lo+1 <= lendingSplitFloor {
-		return fmt.Errorf("%s [%d,%d] exceeds the ClickHouse memory limit at the %d-ledger split floor: %w", what, lo, hi, lendingSplitFloor, err)
+		return fmt.Errorf("%s [%d,%d] %s at the %d-ledger split floor: %w", what, lo, hi, cause, lendingSplitFloor, err)
 	}
 	mid := lo + (hi-lo)/2
 	// A lost progress line must not stop the fill.
-	_, _ = fmt.Fprintf(log, "%s: %s [%d,%d] exceeded the ClickHouse memory limit; splitting into [%d,%d] and [%d,%d]\n",
-		lendingJob, what, lo, hi, lo, mid, mid+1, hi)
+	_, _ = fmt.Fprintf(log, "%s: %s [%d,%d] %s; splitting into [%d,%d] and [%d,%d]\n",
+		lendingJob, what, lo, hi, cause, lo, mid, mid+1, hi)
 	if err := splitOnMemoryLimit(lo, mid, what, log, run); err != nil {
 		return err
 	}
