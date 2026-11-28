@@ -327,6 +327,10 @@ func (s *Server) readYieldEmissions(ctx context.Context, pr ratePoolRead, asOf t
 		}
 		return
 	}
+	if view.unfunded {
+		in.emisReason = emissionUnfundedCredit
+		return
+	}
 	token := ""
 	if view.EmissionToken != nil {
 		token = *view.EmissionToken

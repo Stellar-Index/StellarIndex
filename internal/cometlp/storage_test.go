@@ -106,6 +106,12 @@ func TestNewPoolState_RealEntries(t *testing.T) {
 			[2]string{blntSAC, xlmSAC},
 			[2]string{"66148438226880", "525560728083"},
 		},
+		{
+			comet.MainnetBlendV21Pool, cometlp.WASMV110, "GCDCMUEJDUWPXXXKYN6CMUCFRTNYJJEHKZUYE6SRSIMN7BERASCHDREB",
+			"90136276529",
+			[2]string{blndSAC, usdcSAC},
+			[2]string{"75912505488960", "73862410311"},
+		},
 	} {
 		s := fixtureState(t, tc.pool)
 		inst := s.Instance

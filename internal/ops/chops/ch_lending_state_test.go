@@ -15,20 +15,26 @@ import (
 func TestCheckLendingRegistry_RefusesAMissingKnownPool(t *testing.T) {
 	fixed := clickhouse.LendingContract{ID: blnt.MainnetFixedPool, Protocol: clickhouse.LendingBLNT}
 	yield := clickhouse.LendingContract{ID: blnt.MainnetYieldBlentPool, Protocol: clickhouse.LendingBLNT}
-	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, yield}, 70_000_000); err != nil {
+	v21 := clickhouse.LendingContract{ID: blend.MainnetPoolV21Fixed, Protocol: clickhouse.LendingBlendV2}
+	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, yield, v21}, 70_000_000); err != nil {
 		t.Fatalf("complete registry refused: %v", err)
 	}
-	err := checkLendingRegistry([]clickhouse.LendingContract{fixed}, 70_000_000)
+	err := checkLendingRegistry([]clickhouse.LendingContract{fixed, v21}, 70_000_000)
 	if err == nil || !strings.Contains(err.Error(), blnt.MainnetYieldBlentPool) {
 		t.Fatalf("registry without the yield pool: err = %v, want it named", err)
 	}
+	// The v2.1 factory's pool is required once deployed, and only as a V2 pool.
+	err = checkLendingRegistry([]clickhouse.LendingContract{fixed, yield}, 70_000_000)
+	if err == nil || !strings.Contains(err.Error(), blend.MainnetPoolV21Fixed) {
+		t.Fatalf("registry without the v2.1 pool: err = %v, want it named", err)
+	}
 	// A pool deployed after the registry's ledger is not required yet.
-	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed}, 65_200_000); err != nil {
+	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, v21}, 65_200_000); err != nil {
 		t.Fatalf("registry before the yield pool's deploy refused: %v", err)
 	}
 	// Listed under the wrong protocol, or only as a backstop, is still missing.
 	wrong := clickhouse.LendingContract{ID: blnt.MainnetYieldBlentPool, Protocol: clickhouse.LendingBlendV2}
-	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, wrong}, 70_000_000); err == nil {
+	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, wrong, v21}, 70_000_000); err == nil {
 		t.Fatal("yield pool under blend_v2 accepted")
 	}
 }

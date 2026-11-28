@@ -459,9 +459,8 @@ func buildReconciliationCatalogue(cfg config.Config) ([]reconSource, *soroswap.D
 		},
 		{
 			name: blend_backstop.SourceName, genesis: blend_backstop.BackstopGenesisLedger, dec: blend_backstop.NewDecoder(),
-			// Both V2 and the V1 it replaced are pinned because the decoder claims both;
-			// TestCatalogue_RecognitionPinsMatchDecoderIdentity keeps the two in step.
-			contractIDs: []string{blend_backstop.MainnetBackstopV2, blend_backstop.MainnetBackstopV1},
+			// Every backstop the decoder claims is pinned; TestCatalogue_RecognitionPinsMatchDecoderIdentity keeps them in step.
+			contractIDs: blend_backstop.MainnetBackstops(),
 			targets: []reconTarget{
 				{"blend_backstop_events", "", []string{"blend_backstop.event"}},
 			},

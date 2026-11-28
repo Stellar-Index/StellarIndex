@@ -389,8 +389,9 @@ func TestGate_BlendBackstopV1Refused(t *testing.T) {
 		t.Fatalf("MainnetBackstopV1 = %s", blend_backstop.MainnetBackstopV1)
 	}
 	h := &fakeHistory{byContract: map[string][]clickhouse.ContractCodeVersion{
-		blend_backstop.MainnetBackstopV2: {v(blend_backstop.BackstopGenesisLedger, hashFor(t, m, "blend"))}, // blend_backstop's audit subject
-		blend_backstop.MainnetBackstopV1: {v(v1Ledger, v1Hash)},
+		blend_backstop.MainnetBackstopV2:  {v(blend_backstop.BackstopGenesisLedger, hashFor(t, m, "blend"))}, // blend_backstop's audit subject
+		blend_backstop.MainnetBackstopV21: {v(64_698_891, hashFor(t, m, "blend"))},
+		blend_backstop.MainnetBackstopV1:  {v(v1Ledger, v1Hash)},
 	}}
 	err := Gate(context.Background(), Deps{}, h, m, []string{"blend_backstop"}, v1Ledger, v1Ledger+1_000)
 	if err == nil || !strings.Contains(err.Error(), "62f61b32") || !strings.Contains(err.Error(), blend_backstop.MainnetBackstopV1) {

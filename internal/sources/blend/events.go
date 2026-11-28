@@ -76,12 +76,20 @@ const (
 	// MainnetBackstopV1 is the V1-era backstop, identified from the lake by its backstop event
 	// profile (queue_withdrawal/gulp_emissions/...).
 	MainnetBackstopV1 = "CAO3AGAMZVRMHITL36EJ2VZQWKYRPWMQAPDQD5YEOF3GIF7T44U4JAL3"
+	// MainnetPoolFactoryV21 and MainnetBackstopV21 are the v2.1 deployment: the audited v2.0.0 factory and backstop
+	// WASMs redeployed with their own backstop (PoolMeta.backstop = MainnetBackstopV21). Its pools are V2 pools.
+	MainnetPoolFactoryV21 = "CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL"
+	MainnetBackstopV21    = "CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ"
+	// MainnetPoolV21Fixed is the v2.1 factory's pool ("Fixed v2.1", deployed at ledger 64_698_892). It is admitted by the
+	// factory's `deploy`, never by name: a trial pool from another factory carries the same name.
+	MainnetPoolV21Fixed = "CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO"
 )
 
-// MainnetPoolFactories is the complete set of Blend pool factories on mainnet (ADR-0035); gating `deploy` on one factory silently drops the other's pools, so re-derive from the lake if a third appears.
+// MainnetPoolFactories is the complete set of Blend pool factories on mainnet (ADR-0035); gating `deploy` on one factory silently drops the other's pools, so re-derive from the lake if another appears.
 var MainnetPoolFactories = []string{
 	MainnetPoolFactoryV1,
 	MainnetPoolFactory,
+	MainnetPoolFactoryV21,
 }
 
 // FactoryGenesisLedger is a lower bound on any Blend factory `deploy`; the pool-registry genesis seed, the ADR-0033 reconcile genesis and documented replays all start here.

@@ -58,6 +58,7 @@ type LendingEmissionsView struct {
 
 	reserveList []string // the pool's ResList; nil when unread
 	undecodable []uint32 // reserve token ids whose stream entry failed to decode
+	unfunded    bool     // the backstop is in backfill: every stream is unfunded credit
 }
 
 // LendingEmissionStreamView is one emission stream's storage entry.
@@ -214,6 +215,7 @@ func (s *Server) fillEmissionStreams(ctx context.Context, view *LendingEmissions
 		}
 	}
 	view.reserveList, view.undecodable = st.ReserveList, st.UndecodableTokenIDs
+	view.unfunded = backstopInBackfill(st)
 	switch {
 	case st.ReserveList == nil:
 		view.StreamsIncompleteReason = strRef(emissionResListUnread)
@@ -231,6 +233,12 @@ func (s *Server) fillEmissionStreams(ctx context.Context, view *LendingEmissions
 		})
 	}
 	return nil
+}
+
+// backstopInBackfill reports a pool whose backstop's Backfill flag is set: it credits the pool's and its own emissions
+// without emitter BLND, so they are unfunded credit. An unread flag is not a set one.
+func backstopInBackfill(st clickhouse.LendingEmissionsState) bool {
+	return st.BackstopBackfill != nil && *st.BackstopBackfill
 }
 
 func emissionStreamView(d clickhouse.EmissionData, archived bool, asOf time.Time) LendingEmissionStreamView {

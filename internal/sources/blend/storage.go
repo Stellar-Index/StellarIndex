@@ -29,7 +29,7 @@ const (
 	PoolVersionUnknown PoolVersion = iota
 	// PoolV1 — deployed by MainnetPoolFactoryV1; rates in 9 decimals.
 	PoolV1
-	// PoolV2 — deployed by MainnetPoolFactory; b/d_rate in 12 decimals,
+	// PoolV2 — deployed by MainnetPoolFactory or MainnetPoolFactoryV21; b/d_rate in 12 decimals,
 	// ir_mod in 7.
 	PoolV2
 )
@@ -39,7 +39,7 @@ func PoolVersionForFactory(factoryID string) PoolVersion {
 	switch factoryID {
 	case MainnetPoolFactoryV1:
 		return PoolV1
-	case MainnetPoolFactory:
+	case MainnetPoolFactory, MainnetPoolFactoryV21: // the same audited pool WASM a41fc53d…
 		return PoolV2
 	}
 	return PoolVersionUnknown

@@ -297,6 +297,9 @@ func (s *Server) emissionsHistory(ctx context.Context, hr lendingEmissionsHistor
 		token = *view.EmissionToken
 	}
 	_, usdReason := s.emissionTokenIdentity(protocol, token)
+	if usdReason == "" && backstopInBackfill(st.state) {
+		usdReason = emissionUnfundedCredit
+	}
 	if st.decimalsUnread && usdReason == "" {
 		usdReason = exclusionPriceReadFailed // the scale is unread, not unknown: decimals_unknown would read as settled
 	}

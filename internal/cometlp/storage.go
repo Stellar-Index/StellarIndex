@@ -43,6 +43,7 @@ var curatedPools = map[string]curatedPool{
 	comet.MainnetBackstopPool: {WASMV100, 51_499_546},
 	comet.MainnetBLNTUSDCPool: {WASMV110, 65_134_030},
 	comet.MainnetBLNTXLMPool:  {WASMV110, 65_134_032},
+	comet.MainnetBlendV21Pool: {WASMV110, 64_698_888},
 }
 
 // Pools is the curated pools in strkey order.
