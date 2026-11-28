@@ -215,6 +215,12 @@ func TestChEntryHistoryLending_CometPoolRoundTrip(t *testing.T) {
 				t.Errorf("clean %s: %v", tbl, err)
 			}
 		}
+		// The deploy sits below every other lending test's range: left in place, their registry reads it and their
+		// proof cannot reach it.
+		if err := conn.Exec(context.Background(), `ALTER TABLE stellar.contract_events DELETE WHERE ledger_seq = ? SETTINGS mutations_sync = 2`,
+			base); err != nil {
+			t.Errorf("clean contract_events: %v", err)
+		}
 	})
 
 	entryHistorySeedLedgers(t, ctx, addr, []uint32{base, base + 1, base + 2, base + 3}, 1, false)
