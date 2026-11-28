@@ -237,7 +237,11 @@ func (r lendingRun) exec(ctx context.Context, hb *opsutil.JobHeartbeat) error {
 	return deriveLendingWindows(start, last, os.Stderr,
 		func(lo, hi uint32) (uint64, error) { return clickhouse.DeriveLendingWindow(ctx, r.chAddr, lo, hi, ps) },
 		func(lo, hi uint32, txLedgers uint64) error {
-			return clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers)
+			if err := clickhouse.SetLendingStateWatermark(ctx, r.chAddr, lo, hi, txLedgers); err != nil {
+				return err
+			}
+			// Windows run in order from the watermark, so a window holding a pool's creation completes its walk.
+			return markCometWalked(ctx, r.chAddr, reg, lo, hi)
 		},
 		func(lo, hi uint32) {
 			windows++
@@ -361,7 +365,7 @@ func (r lendingRun) proveLendingState(ctx context.Context, out io.Writer) error 
 		return err
 	}
 	// Missing keys first: an unwalked contract also disagrees with the lake, and the key check names the remedy.
-	if err := proveLendingKeys(ctx, r.chAddr, reg, ps, out); err != nil {
+	if err := proveLendingKeys(ctx, r.chAddr, reg, ps, wm, out); err != nil {
 		return err
 	}
 	if p.mismatched > 0 {
@@ -556,7 +560,7 @@ func (r lendingRun) foldLendingChanges(ctx context.Context, pend []lendingPendin
 // proveLendingKeys fails a registered pool missing a ResData, ResConfig or instance key in the table, a Comet LP pool
 // missing an AllRecordData, TotalShares or instance key, or a backstop with no balance key, unless the current table
 // holds no reserve (records, balance) for it either: that contract is empty.
-func proveLendingKeys(ctx context.Context, chAddr string, reg []clickhouse.LendingContract, ps []clickhouse.LendingPrefix, out io.Writer) error {
+func proveLendingKeys(ctx context.Context, chAddr string, reg []clickhouse.LendingContract, ps []clickhouse.LendingPrefix, wm uint32, out io.Writer) error {
 	counts, err := clickhouse.LendingKeyCounts(ctx, chAddr, ps)
 	if err != nil {
 		return err
@@ -567,7 +571,11 @@ func proveLendingKeys(ctx context.Context, chAddr string, reg []clickhouse.Lendi
 	}
 	var failed []string
 	for _, c := range reg {
-		note, fails := lendingContractKeys(c, by)
+		walked, err := cometWalked(ctx, chAddr, c, wm, out)
+		if err != nil {
+			return err
+		}
+		note, fails := lendingContractKeys(c, by, walked)
 		if note != "" {
 			if _, err := fmt.Fprintf(out, "lending_state: %s %s %s\n", c.Protocol, c.ID, note); err != nil {
 				return err
@@ -583,10 +591,10 @@ func proveLendingKeys(ctx context.Context, chAddr string, reg []clickhouse.Lendi
 
 type lendingKeyCount struct{ table, current uint64 }
 
-const lendingUnwalked = "is not walked yet (no Instance row): run the scoped walk in deploy/clickhouse/lending_state.sql"
+const lendingUnwalked = "is not walked yet (no walk from its creation recorded): run the scoped walk in deploy/clickhouse/lending_state.sql"
 
 // lendingContractKeys is one contract's key check: a note to print for an empty or unwalked contract, and its failures.
-func lendingContractKeys(c clickhouse.LendingContract, by map[string]lendingKeyCount) (string, []string) {
+func lendingContractKeys(c clickhouse.LendingContract, by map[string]lendingKeyCount, walked bool) (string, []string) {
 	need, live := []string{"ResData", "ResConfig", "Instance"}, by[c.ID+"/ResData"].current
 	switch {
 	case c.Backstop:
@@ -594,8 +602,8 @@ func lendingContractKeys(c clickhouse.LendingContract, by map[string]lendingKeyC
 	case c.Protocol == clickhouse.LendingComet:
 		need, live = []string{cometlp.KeyAllRecordData, cometlp.KeyTotalShares, "Instance"}, by[c.ID+"/"+cometlp.KeyAllRecordData].current
 	}
-	// Every Comet pool writes its instance at creation, so no instance row means the history never walked it.
-	unwalked := c.Protocol == clickhouse.LendingComet && by[c.ID+"/Instance"].table == 0
+	// A Comet pool needs its walked marker; every pool also writes its instance at creation.
+	unwalked := c.Protocol == clickhouse.LendingComet && (!walked || by[c.ID+"/Instance"].table == 0)
 	switch {
 	case live == 0 && unwalked:
 		return lendingUnwalked, nil

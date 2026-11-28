@@ -3,10 +3,12 @@ package chops
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/cometlp"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
 
@@ -56,7 +58,8 @@ func scopeLendingRegistry(reg []clickhouse.LendingContract, ids []string) ([]cli
 
 // scopedPass re-derives only r.contracts' keys over [-from, min(-to, watermark)] into the same table, holding -lock-file
 // exclusive. It never moves the watermark or writes the heartbeat, and arms the interest redo only when an interest
-// pool is in scope: a Comet pool or backstop feeds no interest row.
+// pool is in scope: a Comet pool or backstop feeds no interest row. Its last step, once it reaches the watermark, marks
+// each scoped Comet pool created in its range walked.
 func (r lendingRun) scopedPass(ctx context.Context) error {
 	if !r.dryRun {
 		unlock, err := acquireRollupLock(lendingJob, r.lockFile)
@@ -105,5 +108,49 @@ func (r lendingRun) scopedPass(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w; the scoped walk keeps no cursor: re-run it from the failed window's start", err)
 	}
+	if hi != wm {
+		fmt.Fprintf(os.Stderr, "%s: scoped walk stopped at %d, short of the watermark %d: no pool recorded as walked\n", lendingJob, hi, wm)
+		return nil
+	}
+	return markCometWalked(ctx, r.chAddr, scope, lo, hi)
+}
+
+// markCometWalked records walked through hi each Comet pool of reg created in [lo, hi]: the caller has derived every
+// window from lo through hi.
+func markCometWalked(ctx context.Context, addr string, reg []clickhouse.LendingContract, lo, hi uint32) error {
+	for _, c := range reg {
+		deployed, ok := cometlp.PoolDeployed(c.ID)
+		if c.Protocol != clickhouse.LendingComet || !ok || deployed < lo || deployed > hi {
+			continue
+		}
+		if err := clickhouse.MarkCometPoolWalked(ctx, addr, c.ID, hi); err != nil {
+			return fmt.Errorf("%w: the pool reads as not walked until a scoped walk from its creation completes", err)
+		}
+		fmt.Fprintf(os.Stderr, "%s: comet %s walked from its creation (%d) through %d\n", lendingJob, c.ID, deployed, hi)
+	}
 	return nil
+}
+
+// cometWalked prints a Comet pool's walked marker and reports whether its history below wm is walked (true for any
+// other contract, and for a pool created after wm).
+func cometWalked(ctx context.Context, addr string, c clickhouse.LendingContract, wm uint32, out io.Writer) (bool, error) {
+	deployed, ok := cometlp.PoolDeployed(c.ID)
+	if c.Protocol != clickhouse.LendingComet || !ok {
+		return true, nil
+	}
+	walked, err := clickhouse.CometPoolWalked(ctx, addr, c.ID)
+	if err != nil {
+		return false, err
+	}
+	var state string
+	switch {
+	case deployed > wm:
+		state = fmt.Sprintf("created at %d, after the watermark", deployed)
+	case walked < deployed:
+		state = "none"
+	default:
+		state = fmt.Sprintf("walked from its creation (%d) through %d", deployed, walked)
+	}
+	_, err = fmt.Fprintf(out, "lending_state: comet %s walked marker: %s\n", c.ID, state)
+	return deployed > wm || walked >= deployed, err
 }

@@ -48,9 +48,23 @@
 --      under 1,000 per key for each BLNT pool; steady state is at most 48
 --      rows per pool-day. A failed walk keeps no cursor: re-run it from the
 --      failed window's start.
+--      Its last step marks each named pool walked: entry_history_watermark
+--      row 'lending_state_walked:<pool>', written only when the walk started
+--      at or below the pool's creation ledger and reached the watermark with
+--      no error. It is not a cursor; nothing resumes from it. The main pass
+--      writes it too when one of its windows holds a pool's creation ledger.
+--      The history reader refuses a pool created at or below the watermark
+--      that has no marker, so rows from a walk that stopped partway are
+--      never served.
 --   4. systemctl start lending-state.timer
---   5. ch-entry-history -lending-only -prove exits 0; until a pool is
---      walked it says "not walked yet", and the history reader refuses it.
+--   5. ch-entry-history -lending-only -prove exits 0; it prints each Comet
+--      pool's walked marker, and until a pool is walked it says "not walked
+--      yet", and the history reader refuses it.
+--
+-- Hosts that ran the scoped walk before the walked marker existed have the
+-- rows but no marker, so the reader refuses all three pools until step 3 is
+-- re-run once, in full, for each of them (steps 2-5). The interest pass needs
+-- no step: no Comet pool feeds lending_interest_hourly.
 --
 -- The same run then extends lending_interest_hourly once that pass has been
 -- initialised (see lending_interest.sql's runbook); it is keyed, seeded and
