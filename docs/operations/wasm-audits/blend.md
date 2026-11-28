@@ -58,6 +58,15 @@ Verified 2026-04-22 via stellar.expert + the `blend-contracts-v2` deploy manifes
 | --- | --- | --- |
 | Pool Factory V2 | `CDSYOAVXFY7SM5S64IZPPPYB4GVGGLMQVFREPSQQEZVIWXX5R23G4QSU` | `31328050548831f63d2b72e37bcfd0bb7371b7907135755dbe09ed434d755ca9` |
 | Backstop V2 | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` | `c1f4502a757e25c611f5a159bc1ab0eef64085adac6c68123dca66e87faffbc2` |
+| Pool Factory v2.1 | `CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL` | `31328050548831f63d2b72e37bcfd0bb7371b7907135755dbe09ed434d755ca9` |
+| Backstop v2.1 | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` | `c1f4502a757e25c611f5a159bc1ab0eef64085adac6c68123dca66e87faffbc2` |
+| Pool "Fixed v2.1" | `CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO` | `a41fc53d6753b6c04eb15b021c55052366a4c8e0e21bc72700f461264ec1350e` |
+
+The v2.1 rows are new instances of the hashes already audited here, so they need no new audit. Instance → hash
+evidence, from each contract's `LEDGER_KEY_CONTRACT_INSTANCE` entry in `stellar.ledger_entries_current` (read
+2026-11-28): factory `executable = wasm:31328050…` at ledger 64,698,890 with `PoolMeta{backstop: CCS4AZ5O…,
+pool_hash: a41fc53d…}` and no `Owner` key (so not the upgradeable fork on `zenith-protocols/blend-contracts-v2`);
+backstop `wasm:c1f4502a…` at 64,698,891; pool `wasm:a41fc53d…` from 64,698,892. None has an upgrade entry point.
 
 Pools are deployed at runtime by the factory's `deploy()`, whose only event is:
 

@@ -54,6 +54,13 @@ correctly.
 | Blend BLND/USDC backstop | `CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM` | `8abc28913035c07411ed5d134e6bfeab4723d97ddd4d1a22a0605d35c94d1a36` |
 | BLNT/USDC Comet V1.1 pool | `CDQMIKIHKA5UY3FQJ2UDTLNX3GOPD3GPNZWSPTOBVOHEUMQJQXOPC7Y3` | `d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687` |
 | BLNT/XLM Comet V1.1 pool | `CA5HX3D47PQZWC2E7VWXCKH4534P2NOJEOIXAWU47MI4QV2FQUYY3FLC` | `d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687` |
+| Blend v2.1 BLND/USDC Comet V1.1 pool | `CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE` | `d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687` |
+
+The Blend v2.1 pool is a new instance of the audited v1.1.0 hash: its `LEDGER_KEY_CONTRACT_INSTANCE` entry in
+`stellar.ledger_entries_current` holds `executable = wasm:d735c339…` (created at ledger 64,698,888; Controller
+`GCDCMUEJ…`, SwapFee 30000, no Freeze key), and it is the `BToken` of Backstop v2.1 `CCS4AZ5O…`. Comet v1.1.0 pools
+`CCNDNFA7…` (a Blend trial stack no public source names), `CBGQHIZU…` and `CBFKHCZD…` (a non-Blend `BLNT:GBRDT5KN…`
+token) run the same hash and stay out of the curated set.
 
 For the historical Blend pool:
 

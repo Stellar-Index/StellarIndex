@@ -102,6 +102,9 @@ the repo SHA is how the source that produced that hash was verified):
 | Aquarius Router | `CBQDHNBF…WC6QUK` | `8844a760…1096fd` |
 | Blend Pool Factory V2 | `CDSYOAVX…3G4QSU` | `31328050…d755ca9` |
 | Blend Backstop V2 | `CAQQR5SW…PJKRG3IM7` | `c1f4502a…faffbc2` |
+| Blend Pool Factory v2.1 | `CACUXRNB…RM6C63AL` | `31328050…d755ca9` |
+| Blend Backstop v2.1 | `CCS4AZ5O…ZDMQFHOQMJ` | `c1f4502a…faffbc2` |
+| Comet v2.1 BLND/USDC pool | `CASYAKK3…QMW4UMIHE` | `d735c339…2b3e687` |
 | Redstone Adapter | `CA526Y2N…HDXUSG` | (adapter hash) |
 | Redstone per-feed (×19, identical hash) | (see oracles/redstone.md) | `3e464b6d…df5c` |
 | Band (StandardReference) | `CCQXWMZV…3NFBGG5M` | (band hash) |

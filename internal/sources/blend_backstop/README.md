@@ -10,12 +10,13 @@ this package into that one.
 
 ## Scope
 
-Two backstop contracts (gate on **both** — a backfill range replays
-either):
+Three backstop contracts (gate on **all** — a backfill range replays
+any; `MainnetBackstops()` is the one list every enumeration reads):
 
 | Contract | Address |
 |---|---|
-| Backstop V2 (current) | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` |
+| Backstop v2.1 | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` (V2 WASM; backstops the v2.1 factory's pools) |
+| Backstop V2 | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` (backstops the V2 factory's pools, permanently) |
 | Backstop V1 | `blend.MainnetBackstopV1` (re-exported) |
 
 Twelve event types (`topic[0]` = Symbol). V1 and V2 diverge on three of

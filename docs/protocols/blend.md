@@ -443,11 +443,70 @@ these factories or a pool one of them deployed. Both emit only `deploy`
 | Factory | `deploy` count | first → last ledger | Notes |
 |---|---:|---|---|
 | `CCZD6ESMOGMPWH2KRO4O7RGTAPGTUPFWFQBELQSS7ZUK63V3TZWETGAG` | 17 | 51,499,915 → 55,857,910 | **Earlier factory — not in our discovery docs; found via lake verification.** |
-| `CDSYOAVXFY7SM5S64IZPPPYB4GVGGLMQVFREPSQQEZVIWXX5R23G4QSU` | 10 | 56,615,475 → 62,967,177 | Pool Factory V2 (documented). |
+| `CDSYOAVXFY7SM5S64IZPPPYB4GVGGLMQVFREPSQQEZVIWXX5R23G4QSU` | 12 | 56,615,475 → 64,139,127 | Pool Factory V2 (documented). |
+| `CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL` | 1 | 64,698,892 | Pool Factory **v2.1** (see [Blend v2.1](#blend-v21)). |
 
-Also tracked: **Backstop V2** `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7`.
+Also tracked: **Backstop V2** `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` and **Backstop v2.1**
+`CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ`.
 
-## Pools (27 — every contract the factories deployed)
+## Blend v2.1
+
+v2.1 is not new contract code. It is the audited v2.0.0 pool factory, backstop and pool WASMs redeployed on
+2026-09-30, after the Comet pool exploit of 25 August 2026 drained the V2 backstop's BLND:USDC Comet pool
+`CAS3FL6T…`. It has its own backstop, its own factory and a new Comet v1.1.0 BLND:USDC pool, and shares the Emitter.
+Sources: Blend's `mainnet-deployments.md` ("v2.1 Mainnet Smart Contract Addresses") and blend-ui PR #238; every row
+below was confirmed in the lake.
+
+| Contract | Id | First ledger | WASM | Instance |
+|---|---|---:|---|---|
+| Comet v1.1 LP | `CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE` | 64,698,888 | `d735c339…` | BLND 0.8 / USDC 0.2, fee 0.3% |
+| Pool factory | `CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL` | 64,698,890 | `31328050…` | `PoolMeta{backstop: CCS4AZ5O…, pool_hash: a41fc53d…}`, no `Owner` |
+| Backstop | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` | 64,698,891 | `c1f4502a…` | `BToken = CASYAKK3…`, `PoolFact = CACUXRNB…`, Emitter `CCOQM6S7…` |
+| Pool "Fixed v2.1" | `CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO` | 64,698,892 | `a41fc53d…` | `Backstop = CCS4AZ5O…` |
+
+- **A pool's backstop is the one its factory fixed at creation.** v2.0.0 sets it only in the pool's constructor from
+  the factory's `PoolMeta`, so every V2-factory pool keeps Backstop V2 permanently and the v2.1 pool is backstopped by
+  Backstop v2.1. The indexer reads it from the pool instance's `Backstop`; nothing maps a pool to a backstop by name
+  or version. v2.1 pools are V2 pools for decoding (`PoolVersionForFactory`), protocol `blend`, lending-state
+  protocol `blend_v2`.
+- **Backstop V2 today:** its LP pool was drained in the exploit, its reward zone is empty (six `rw_zone_remove` on
+  2026-08-26), and it is not withdraw-only on chain (deposits are blocked only in Blend's UI).
+- **Emitter:** still points at Backstop V2 (`Backstop = CAQQR5SW…`, `BToken = CAS3FL6T…`); its last `distribute` was
+  2026-08-26 and no backstop swap is queued. No BLND has been emitted to any backstop since.
+- **Unfunded credit.** The emitter does not know Backstop v2.1, so it runs in backfill (`Backfill = true`, written at
+  ledger 64,793,964): `distribute` credits 1 BLND/s, up to 10,000,000 BLND, with no BLND behind it. 2,586,297 BLND was
+  credited 2026-10-06 → 2026-11-05 and the backstop holds 0 BLND. While a pool's backstop has `Backfill = true`, the API
+  serves its emission streams' token rates but never their USD, APR or net-yield share: each names `unfunded_credit`
+  (`/emissions` `usd_reason` and `emissions_apr_reason`, `/rates` `emissions_apr_reason` with `net_lower_bound`, the
+  emissions history and its rollup `usd_reason`). This covers the pool-side reserve streams too: they are paid from
+  the same credit.
+- **Backstop value:** the backstop holds 8,955.2686249 of 9,013.6276529 LP (99.35%); the LP floor is 7,338.4185711 USDC
+  (`internal/cometlp/valuation_test.go`).
+- **Catch-up** (the [replay decision rule](../architecture/ingest-pipeline.md#the-replay-decision-rule); every source
+  here is projected):
+  1. `stellarindex-ops projector-replay -config PATH -source comet -from 64698888 -write` (trades and liquidity of
+     `CASYAKK3…`; the command refreshes the price aggregates over the range).
+  2. `stellarindex-ops projector-replay -config PATH -source blend -from 64698890 -write` (the v2.1 `deploy`, then
+     `CBAKAZUE…`'s ~20k events from 64,698,892).
+  3. `blend_backstop` from 64,698,891 is **refused today**, by design: the WASM replay gate checks every backstop the
+     decoder claims, and Backstop V1's WASM `62f61b32…` is unaudited and live across any range after ledger 51,499,492
+     (`TestGate_BlendBackstopV1Refused`). The v2.1 backstop runs the audited V2 WASM whose event shapes were checked
+     against `blend-contracts-v2`, so its events would decode correctly, but the gate cannot replay one backstop alone.
+     Until the V1 WASM is audited, Backstop v2.1 events from before the deploy of this change stay missing; live capture
+     covers them from the deploy on. Served backstop size, Q4W and emission streams come from contract storage, not
+     these events, so they are complete regardless.
+  4. `stellarindex-ops ch-entry-history -lending-only -from 64698888 -lending-contract CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO,CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ,CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE -write`,
+     then `ch-entry-history -lending-only -prove -from 64698888` (reads only). The scoped walk names an interest pool,
+     so it arms the interest redo: `ch-entry-history -lending-only -interest-only -from 64698888 -write` through the tip.
+  5. The emissions and revenue rollups need no command: their daily sweeps value the new pool's days once its writers
+     and the lake have passed them. No stored day changes value (V2 and BLNT backstops are not in backfill).
+- **Seen and excluded:** a trial stack seven days earlier with the same WASMs — Comet factory `CCCBCZXK…`, LP
+  `CCNDNFA7…`, factory `CB3JTV6G…`, backstop `CDLMDZH2…`, pool `CDW2364C…` (also named "Fixed v2.1"). No public
+  source calls it Blend and it holds a few dollars; it is gated out by contract id, never by name. Also excluded: the
+  Comet v1.1 pools `CBGQHIZU…` and `CBFKHCZD…`, whose "BLNT" is `BLNT:GBRDT5KN…`, not the real BLNT
+  (`BLNT:GAP2ACGH…`).
+
+## Pools (30 — every contract the factories deployed)
 
 The 9 pools that have emitted liquidation auctions (`new_auction` /
 `fill_auction`) are marked **active**; the rest were deployed but have no
@@ -475,9 +534,14 @@ CDU4RTOYFZERUD727WW6VRXH5IK35GLCXCPK5ILUYRLLYYMTYSCJXUEA
 CDVQVKOY2YSXS2IC7KN6MNASSHPAO7UN2UR2ON4OI2SKMFJNVAMDX6DP   active
 ```
 
-### Deployed by `CDSYOAVX…` (10)
+### Deployed by `CDSYOAVX…` (12)
+
+`CC4HHXPK…` (2026-07-28) and `CAIYBZSB…` (2026-08-26) are genuine V2-factory pools; `CAIYBZSB…` was never configured
+or used after its deploy.
 
 ```
+CAIYBZSBI6XXI3W7EDXDRWLUBK3RCAPHTK4DNX74DZGWE53KYWBHE236   never configured
+CC4HHXPKR3FIXUQEC53MAK2IVWD6APAEBBXP5XCIW5FISN6PQOAC6UXG
 CADR6Q2UOCDJAGXMAB2E6SRT35STLZ2IGLZUCXJQG7TC2LNKCU5RTQVY
 CAE7QVOMBLZ53CDRGK3UNRRHG5EZ5NQA7HHTFASEMYBWHG6MDFZTYHXC   active
 CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD   active
@@ -488,6 +552,12 @@ CBYOBT7ZCCLQCBUYYIABZLSEGDPEUWXCUXQTZYOG3YBDR7U357D5ZIRF   active
 CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS   active
 CDMAVJPFXPADND3YRL4BSM3AKZWCTFMX27GLLXCML3PD62HEQS5FPVAI   active
 CDZVHCO7LDUJZSME3PJPJXAKT7F6W5IXSOXTJ2QEK3Y2X2CDUREBUMUY
+```
+
+### Deployed by `CACUXRNB…` (1, v2.1)
+
+```
+CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO   Fixed v2.1; backstop CCS4AZ5O…
 ```
 
 ## Events decoded (from pool contracts)
@@ -534,13 +604,14 @@ Historical replay from the source genesis (`blend.FactoryGenesisLedger`,
 pass reports `blend` `complete=true` with substrate verified over
 [51,499,546, 64,688,438] (r1, 2026-09-30).
 
-## Backstop singletons (2 — decoded by the `blend_backstop` source)
+## Backstops (3 — decoded by the `blend_backstop` source)
 
-Like the pool factories, the Backstop was redeployed — V1 + V2 both have
+Like the pool factories, the Backstop was redeployed — V1, V2 and v2.1 all have
 on-chain activity. Their event surface (different from the pools) is
 decoded by the dedicated **`blend_backstop`** source (migration 0063 +
-0095; 12 event kinds), gated on the two contract addresses below. Both
-contracts now fold into this protocol page (roster **module** rows +
+0095; 12 event kinds), gated on the contract addresses below
+(`blend_backstop.MainnetBackstops`). They
+now fold into this protocol page (roster **module** rows +
 the lake event breakdown + `events_24h`) and back the "Backstop volume
 / events" KPIs in the lending analytics block. Lake-verified
 2026-06-12; independently corroborated by the community Dune dashboards
@@ -549,6 +620,7 @@ the lake event breakdown + `events_24h`) and back the "Backstop volume
 | Backstop | Address | Lake events (top kinds) |
 |---|---|---|
 | V1 (**previously undocumented**) | `CAO3AGAMZVRMHITL36EJ2VZQWKYRPWMQAPDQD5YEOF3GIF7T44U4JAL3` | queue_withdrawal ×1,374 · gulp_emissions ×209 · dequeue_withdrawal ×143 · claim ×6 · rw_zone ×5 (51.49M→62.08M) |
+| v2.1 | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` | distribute ×357 · deposit ×77 · gulp_emissions ×25 · queue_withdrawal ×21 · withdraw ×9 · dequeue_withdrawal ×7 (from 2026-10-06; lake census 2026-11-28) |
 | V2 (documented) | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` | queue_withdrawal ×1,312 · deposit ×634 · claim ×570 · distribute ×247 · dequeue_withdrawal ×163 · donate ×132 · withdraw ×30 · gulp_emissions ×11 · rw_zone_add ×5 |
 
 > **Why they're a separate source, not the pool gate:** backstop event

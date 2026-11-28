@@ -70,7 +70,7 @@ const (
 	// MainnetPoolFactoryV1 is the earlier pool factory; it deployed pools a V2-only gate would
 	// silently drop. Its first deploy is at ledger 51_499_915.
 	MainnetPoolFactoryV1 = "CCZD6ESMOGMPWH2KRO4O7RGTAPGTUPFWFQBELQSS7ZUK63V3TZWETGAG"
-	// MainnetBackstop is the Backstop V2 singleton, decoded by internal/sources/blend_backstop. Do
+	// MainnetBackstop is Backstop V2, the V2 factory's pools' backstop, decoded by internal/sources/blend_backstop. Do
 	// NOT add backstops to the pool gate registry: pool decode paths would mis-decode their bodies.
 	MainnetBackstop = "CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7"
 	// MainnetBackstopV1 is the V1-era backstop, identified from the lake by its backstop event
