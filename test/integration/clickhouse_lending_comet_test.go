@@ -156,7 +156,7 @@ func cometScopedWalk(t *testing.T, ctx context.Context, conn driver.Conn, reader
 		t.Fatalf("scoped walk to %d: %v", base+1, err)
 	}
 	var partial uint64
-	if err := conn.QueryRow(ctx, `SELECT count() FROM stellar.lending_state_hourly WHERE contract_id = ?`, pool).Scan(&partial); err != nil || partial == 0 {
+	if err := conn.QueryRow(ctx, `SELECT count() FROM stellar.lending_state_hourly FINAL WHERE contract_id = ?`, pool).Scan(&partial); err != nil || partial == 0 {
 		t.Fatalf("mid-walk rows = %d (%v), want the first window's", partial, err)
 	}
 	if m := cometWalkedAt(t, ctx, conn, pool); m != 0 {
