@@ -297,7 +297,11 @@ func (s *Server) emissionsHistory(ctx context.Context, hr lendingEmissionsHistor
 		token = *view.EmissionToken
 	}
 	_, usdReason := s.emissionTokenIdentity(protocol, token)
-	if why := backstopFundingReason(st.state, isBLNT); usdReason == "" && why != "" {
+	if usdReason == "" {
+		why, err := s.backfillWindowReason(ctx, st.state, isBLNT, win.from, win.end)
+		if err != nil {
+			return view, flags, true, err
+		}
 		usdReason = why
 	}
 	if st.decimalsUnread && usdReason == "" {

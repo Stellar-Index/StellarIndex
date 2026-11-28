@@ -51,3 +51,39 @@ func TestEmissions_ReadsTheBackstopBackfillFlag(t *testing.T) {
 		t.Errorf("unread Backfill = %v, want nil", *st.BackstopBackfill)
 	}
 }
+
+// TestLendingPrefixes_CaptureBlendBackfillFlag pins that lending_state_hourly captures each Blend backstop's real Backfill
+// key exactly, so a past day's funding is read from the flag in force then; BLNT's backstop has no such flag.
+func TestLendingPrefixes_CaptureBlendBackfillFlag(t *testing.T) {
+	ps, err := LendingPrefixes([]LendingContract{
+		{ID: blend.MainnetBackstop, Protocol: LendingBlendV2, Backstop: true},
+		{ID: blend.MainnetBackstopV21, Protocol: LendingBlendV2, Backstop: true},
+		{ID: "CAHCUKBPTW5DR5RNXOHCTJD5U76A6EEZXYZAQFRQEEQRXQ3CRUZ6Z3MO", Protocol: LendingBLNT, Backstop: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{backfillKeyV2: blend.MainnetBackstop, backfillKeyV21: blend.MainnetBackstopV21} {
+		if got := matchingKeys(ps, key); len(got) != 1 || got[0] != want+"/"+emisKindBackfill {
+			t.Errorf("%s Backfill key matched %v", want, got)
+		}
+	}
+	n := 0
+	for _, p := range ps {
+		if p.Key == emisKindBackfill {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d Backfill prefixes, want one per Blend backstop", n)
+	}
+	if v := backfillFlag(backfillEntryV21); v == nil || !*v {
+		t.Errorf("v2.1 entry = %v, want true", v)
+	}
+	if v := backfillFlag(backfillEntryV2); v == nil || *v {
+		t.Errorf("V2 entry = %v, want false", v)
+	}
+	if v := backfillFlag(""); v != nil {
+		t.Errorf("a removal = %v, want unknown", *v)
+	}
+}

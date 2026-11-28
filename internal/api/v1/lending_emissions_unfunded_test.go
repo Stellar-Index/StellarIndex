@@ -78,3 +78,37 @@ func TestLendingEmissionsHistoryUSD_UnfundedCreditIsNeverValued(t *testing.T) {
 		t.Errorf("alloc usd = %+v", ba)
 	}
 }
+
+// TestLendingEmissionsRollup_BackfillJudgedPerDay: each stored day takes the backstop's Backfill flag in force that day,
+// never today's. The flag is set through day 0 and cleared during day 1 (so day 1 holds credit too), and reads cleared
+// now: day 0's and day 1's tokens are stored as unfunded credit with no USD, day 2's are priced, and a re-run over the
+// cleared flag rewrites none of the days before the flip.
+func TestLendingEmissionsRollup_BackfillJudgedPerDay(t *testing.T) {
+	srv, store, pool := blendV2RollupServer(t)
+	set, cleared := true, false
+	st := emissionStreams(t, 1)
+	st.EmissionToken, st.BackstopBackfill = emisSAC(t, blndAssetID), &cleared
+	st.Instance = &clickhouse.PoolInstance{Backstop: blend.MainnetBackstopV21}
+	srv.Explorer = emisHistExplorer{
+		stubEmissionsExplorer: &stubEmissionsExplorer{stubExplorerReader: &stubExplorerReader{}, state: st, flips: []clickhouse.BackstopBackfillChange{
+			{CloseTime: emisAt(-30, 0), Value: &set}, {CloseTime: emisAt(1, 12), Value: &cleared},
+		}},
+		closed: map[uint32]time.Time{emisAtTip: time.Now().UTC()},
+	}
+	rollOnce(t, srv, store)
+	for _, day := range []int{0, 1} {
+		if d := store.row(t, pool, emisDay(day), "pool_claims", ""); d.AmountUSD != nil || strOrNil(d.USDReason) != "unfunded_credit" || d.Amount == "0" {
+			t.Errorf("day %d before the flip: %+v, want its tokens stored with no USD, unfunded_credit", day, d)
+		}
+	}
+	if d := store.row(t, pool, emisDay(2), "pool_claims", ""); d.AmountUSD == nil || d.USDReason != nil {
+		t.Errorf("day 2 after the flip: %+v, want priced", d)
+	}
+	before := store.row(t, pool, emisDay(0), "pool_claims", "")
+	if again := rollOnce(t, srv, store); again.Written != 0 {
+		t.Errorf("re-run wrote %d rows", again.Written)
+	}
+	if d := store.row(t, pool, emisDay(0), "pool_claims", ""); strOrNil(d.USDReason) != "unfunded_credit" || d.Amount != before.Amount {
+		t.Errorf("day 0 after a re-run: %+v", d)
+	}
+}

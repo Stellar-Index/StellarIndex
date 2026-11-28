@@ -42,8 +42,8 @@ type LendingPrefix struct {
 }
 
 // LendingPrefixes builds the key_xdr prefixes for a registry: per pool ResData, ResConfig and the instance (exact
-// keys), plus ProtocolFees (exact) on BLNT pools; per backstop PoolBalance, plus TierPoolBalance on the BLNT backstop;
-// per Comet LP pool AllRecordData, TotalShares and the instance, all exact.
+// keys), plus ProtocolFees (exact) on BLNT pools; per backstop PoolBalance, plus TierPoolBalance on the BLNT backstop and
+// the exact Backfill flag on a Blend one; per Comet LP pool AllRecordData, TotalShares and the instance, all exact.
 func LendingPrefixes(reg []LendingContract) ([]LendingPrefix, error) {
 	var out []LendingPrefix
 	for _, c := range reg {
@@ -86,6 +86,13 @@ func lendingContractPrefixes(c LendingContract) ([]LendingPrefix, error) {
 			return nil, err
 		}
 		out = append(out, LendingPrefix{Prefix: p, Contract: c.ID, Protocol: c.Protocol, Key: k.sym})
+	}
+	if c.Backstop && c.Protocol != LendingBLNT {
+		k, err := contractDataScKeyXDR(id, symbolScVal(emisKindBackfill)) // whether its emissions were funded, per day
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, LendingPrefix{Prefix: k, Contract: c.ID, Protocol: c.Protocol, Key: emisKindBackfill})
 	}
 	if c.Backstop {
 		return out, nil

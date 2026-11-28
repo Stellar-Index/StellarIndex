@@ -58,3 +58,29 @@ func TestRateYield_UnfundedCreditIsNotYield(t *testing.T) {
 		}
 	}
 }
+
+// TestBackfillWindowVerdict: a window is funded only when the flag is known cleared throughout; an unknown seed or
+// change is backfill_unread, any set hour is unfunded_credit, and hours past the history's coverage take today's flag.
+func TestBackfillWindowVerdict(t *testing.T) {
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	to, covered, stale := from.Add(24*time.Hour), clickhouse.LendingHistoryCoverage{ThroughTime: from.Add(48 * time.Hour)}, clickhouse.LendingHistoryCoverage{ThroughTime: from.Add(time.Hour)}
+	on, off := boolRef(true), boolRef(false)
+	for _, tc := range []struct {
+		name string
+		h    clickhouse.BackstopBackfillHistory
+		now  *bool
+		want string
+	}{
+		{"cleared throughout", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: off}, on, ""},
+		{"set throughout", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: on}, off, emissionUnfundedCredit},
+		{"cleared during", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: on, Changes: []clickhouse.BackstopBackfillChange{{Value: off}}}, off, emissionUnfundedCredit},
+		{"no seed", clickhouse.BackstopBackfillHistory{Coverage: covered, Changes: []clickhouse.BackstopBackfillChange{{Value: off}}}, off, emissionBackfillUnread},
+		{"undecodable change", clickhouse.BackstopBackfillHistory{Coverage: covered, Seed: off, Changes: []clickhouse.BackstopBackfillChange{{}}}, off, emissionBackfillUnread},
+		{"tail past coverage set now", clickhouse.BackstopBackfillHistory{Coverage: stale, Seed: off}, on, emissionUnfundedCredit},
+		{"tail past coverage unread now", clickhouse.BackstopBackfillHistory{Coverage: stale, Seed: off}, nil, emissionBackfillUnread},
+	} {
+		if got := backfillWindowVerdict(tc.h, tc.now, to); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

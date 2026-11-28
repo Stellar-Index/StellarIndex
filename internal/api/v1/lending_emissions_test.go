@@ -21,6 +21,24 @@ type stubEmissionsExplorer struct {
 	*stubExplorerReader
 	state  clickhouse.LendingEmissionsState
 	tiered *bool
+	// flips is the backstop's Backfill history, ascending; nil serves the state's flag as in force before any window.
+	flips []clickhouse.BackstopBackfillChange
+}
+
+func (e *stubEmissionsExplorer) BackstopBackfillHistory(_ context.Context, _ string, from, to time.Time) (clickhouse.BackstopBackfillHistory, error) {
+	h := clickhouse.BackstopBackfillHistory{Coverage: clickhouse.LendingHistoryCoverage{ThroughTime: time.Now()}, Seed: e.state.BackstopBackfill}
+	if e.flips != nil {
+		h.Seed = nil
+	}
+	for _, f := range e.flips {
+		switch {
+		case !f.CloseTime.After(from):
+			h.Seed = f.Value
+		case !f.CloseTime.After(to):
+			h.Changes = append(h.Changes, f)
+		}
+	}
+	return h, nil
 }
 
 func (e *stubEmissionsExplorer) LendingEmissions(_ context.Context, _ string, tiered bool) (clickhouse.LendingEmissionsState, error) {

@@ -250,6 +250,53 @@ func backstopFundingReason(st clickhouse.LendingEmissionsState, isBLNT bool) str
 	return ""
 }
 
+// backstopBackfillReader reads a Blend backstop's Backfill flag history; the ClickHouse explorer reader is one.
+type backstopBackfillReader interface {
+	BackstopBackfillHistory(ctx context.Context, backstop string, from, to time.Time) (clickhouse.BackstopBackfillHistory, error)
+}
+
+// backfillWindowReason is backstopFundingReason over [from, to) from the flag's history, so a past day is judged by the
+// flag in force that day, never today's.
+func (s *Server) backfillWindowReason(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool, from, to time.Time) (string, error) {
+	if isBLNT || st.Instance == nil || st.Instance.Backstop == "" {
+		return "", nil
+	}
+	br, ok := s.Explorer.(backstopBackfillReader)
+	if !ok {
+		return emissionBackfillUnread, nil
+	}
+	h, err := br.BackstopBackfillHistory(ctx, st.Instance.Backstop, from, to)
+	switch {
+	case errors.Is(err, clickhouse.ErrLendingHistoryNotReady):
+		return emissionBackfillUnread, nil
+	case err != nil:
+		return "", err
+	}
+	return backfillWindowVerdict(h, st.BackstopBackfill, to), nil
+}
+
+// backfillWindowVerdict: backfill_unread when the flag is unknown at any time in the window, unfunded_credit when it
+// is set at any time in it, "" when cleared throughout. Hours past the history's coverage take the flag read now.
+func backfillWindowVerdict(h clickhouse.BackstopBackfillHistory, now *bool, to time.Time) string {
+	flags := []*bool{h.Seed}
+	for _, c := range h.Changes {
+		flags = append(flags, c.Value)
+	}
+	if to.After(h.Coverage.ThroughTime.Truncate(time.Hour)) {
+		flags = append(flags, now)
+	}
+	reason := ""
+	for _, f := range flags {
+		switch {
+		case f == nil:
+			return emissionBackfillUnread
+		case *f:
+			reason = emissionUnfundedCredit
+		}
+	}
+	return reason
+}
+
 func emissionStreamView(d clickhouse.EmissionData, archived bool, asOf time.Time) LendingEmissionStreamView {
 	exp := unixSeconds(d.Expiration)
 	return LendingEmissionStreamView{
