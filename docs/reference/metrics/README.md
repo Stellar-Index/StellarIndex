@@ -1905,7 +1905,7 @@ Per-run latency; healthy is sub-second. Chart `ok` apart from `scan_error`.
 
 ## Collateral price-jump detector (aggregator binary, shadow)
 
-Every closed 5-minute window, each asset that is collateral (`c_factor` > 0) in a pool whose reserves `/v1/lending` serves (at most 64 assets) is priced in USDC on its on-chain books from `prices_1m` and compared with its trailing 24h VWAP. Metric only: nothing is written or served.
+Every closed 5-minute window, each asset that is collateral (`c_factor` > 0) in a pool whose reserves `/v1/lending` serves (at most 64 assets, filled in pool deployment order) is priced in USDC on its on-chain books from `prices_1m` and compared with its trailing 24h VWAP. Metric only: nothing is written or served.
 
 ### `stellarindex_lending_collateral_price_jump`
 

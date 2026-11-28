@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -150,7 +151,7 @@ func (d *Detector) refreshReserves(ctx context.Context) {
 	if d.reserves != nil && d.now().Sub(d.reservesAt) < collateralRefresh {
 		return
 	}
-	rs, dropped, err := CollateralReserves(ctx, d.lending)
+	rs, truncated, err := CollateralReserves(ctx, d.lending)
 	if err != nil {
 		obs.LendingCollateralPriceJumpReadErrorsTotal.WithLabelValues(obs.CollateralJumpStageCollateral).Inc()
 		if !errors.Is(err, context.Canceled) {
@@ -158,87 +159,136 @@ func (d *Detector) refreshReserves(ctx context.Context) {
 		}
 		return
 	}
-	if dropped > 0 {
-		d.logger.Warn("collateral jump: collateral set over its cap; the rest are not observed",
-			"observed", len(rs), "dropped", dropped, "cap", MaxCollateralAssets)
+	if truncated > 0 {
+		d.logger.Warn("collateral jump: collateral set over its cap; later pools are not observed",
+			"observed", len(rs), "pools_not_read_in_full", truncated, "asset_cap", MaxCollateralAssets, "pool_cap", MaxPoolsPerRefresh)
 	}
 	d.reserves, d.reservesAt = rs, d.now()
 }
 
-// MaxCollateralAssets caps the observed set and so the gauge's asset labels: pool deployment through a factory is
-// permissionless, so the set is not bounded by the pools alone.
-const MaxCollateralAssets = 64
+// Pool deployment through a factory is permissionless, so neither the pools nor their reserves are bounded by themselves:
+// MaxCollateralAssets caps the gauge's asset labels, and MaxPoolsPerRefresh the reserve-config reads (one per pool) a
+// refresh makes inside runTimeout.
+const (
+	MaxCollateralAssets = 64
+	MaxPoolsPerRefresh  = 64
+)
 
-// CollateralReserves is every reserve with a collateral factor above zero in a pool whose reserves /v1/lending serves (a
-// Blend pool deployed by a known Blend factory, or a pool of the BLNT factory), sorted by id and cut at MaxCollateralAssets;
-// dropped counts the reserves past the cap.
-func CollateralReserves(ctx context.Context, l LendingReader) (out []Reserve, dropped int, err error) {
-	byID := map[string]Reserve{}
-	if err := addBlendCollateral(ctx, l, byID); err != nil {
+// lendingPool is one pool whose reserves /v1/lending serves.
+type lendingPool struct {
+	timescale.ProtocolContract
+	curated bool // an in-code BLNT pool, read before any registry-discovered pool
+}
+
+// CollateralReserves is every reserve with a collateral factor above zero in a pool whose reserves /v1/lending serves, read
+// pool by pool in trust-then-deployment order (curated pools, then first_ledger) so a later pool cannot evict an earlier
+// pool's assets; reading stops at MaxCollateralAssets or MaxPoolsPerRefresh. out is sorted by id; truncated counts the
+// served pools not read in full.
+func CollateralReserves(ctx context.Context, l LendingReader) (out []Reserve, truncated int, err error) {
+	pools, err := servedPools(ctx, l)
+	if err != nil {
 		return nil, 0, err
 	}
-	if err := addBLNTCollateral(ctx, l, byID); err != nil {
-		return nil, 0, err
+	byID := map[string]Reserve{}
+	for i, p := range pools {
+		if i == MaxPoolsPerRefresh || len(byID) == MaxCollateralAssets {
+			truncated += len(pools) - i
+			break
+		}
+		cfgs, err := poolCollateral(ctx, l, p)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !addCollateral(byID, cfgs) {
+			truncated++
+		}
 	}
 	out = make([]Reserve, 0, len(byID))
 	for _, r := range byID {
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b Reserve) int { return strings.Compare(a.ID, b.ID) })
-	if len(out) > MaxCollateralAssets {
-		return out[:MaxCollateralAssets], len(out) - MaxCollateralAssets, nil
-	}
-	return out, 0, nil
+	return out, truncated, nil
 }
 
-func addCollateral(byID map[string]Reserve, asset string, cfg blend.ReserveConfig) {
-	if _, seen := byID[asset]; !seen && cfg.CFactor > 0 {
-		byID[asset] = Reserve{ID: asset, Decimals: cfg.Decimals}
-	}
-}
-
-// addBlendCollateral reads the registry's Blend pools with a known factory lineage, the pools BlendPoolVersion serves.
-func addBlendCollateral(ctx context.Context, l LendingReader, byID map[string]Reserve) error {
-	pools, err := l.ListProtocolContracts(ctx, blend.SourceName)
-	if err != nil {
-		return err
-	}
-	for _, p := range pools {
-		if blend.PoolVersionForFactory(p.FactoryID) == blend.PoolVersionUnknown {
+// addCollateral adds a pool's collateral reserves in id order up to MaxCollateralAssets; false when some did not fit.
+func addCollateral(byID map[string]Reserve, cfgs map[string]blend.ReserveConfig) bool {
+	for _, a := range slices.Sorted(maps.Keys(cfgs)) {
+		c := cfgs[a]
+		if _, seen := byID[a]; seen || c.CFactor <= 0 {
 			continue
 		}
-		cfgs, err := l.BlendReserveConfigs(ctx, p.ContractID)
-		if err != nil {
-			return err
+		if len(byID) == MaxCollateralAssets {
+			return false
 		}
-		for a, c := range cfgs {
-			addCollateral(byID, a, c)
-		}
+		byID[a] = Reserve{ID: a, Decimals: c.Decimals}
 	}
-	return nil
+	return true
 }
 
-// addBLNTCollateral reads the registry's pools deployed by the BLNT pool factory.
-func addBLNTCollateral(ctx context.Context, l LendingReader, byID map[string]Reserve) error {
-	pools, err := l.ListProtocolContracts(ctx, blnt.SourceName)
-	if err != nil {
-		return err
-	}
-	for _, p := range pools {
-		if p.FactoryID != blnt.MainnetPoolFactory {
-			continue
-		}
-		meta, err := l.BLNTReserveConfigMetadata(ctx, p.ContractID)
+// servedPools lists the registry's lending pools in read order: Blend pools with a known factory lineage (the pools
+// BlendPoolVersion serves) and BLNT pools, curated first, then by first_ledger (unknown last), then id.
+func servedPools(ctx context.Context, l LendingReader) ([]lendingPool, error) {
+	var out []lendingPool
+	for _, source := range []string{blend.SourceName, blnt.SourceName} {
+		rows, err := l.ListProtocolContracts(ctx, source)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for a, b := range meta {
-			if c, err := blnt.ParseReserveConfigMetadata(b); err == nil {
-				addCollateral(byID, a, c)
+		for _, p := range rows {
+			p.Source = source
+			if source == blend.SourceName && blend.PoolVersionForFactory(p.FactoryID) != blend.PoolVersionUnknown {
+				out = append(out, lendingPool{ProtocolContract: p})
+			} else if source == blnt.SourceName && isBLNTPool(p) {
+				out = append(out, lendingPool{ProtocolContract: p, curated: slices.Contains(blnt.MainnetGatedSet(), p.ContractID)})
 			}
 		}
 	}
-	return nil
+	slices.SortStableFunc(out, func(a, b lendingPool) int {
+		if a.curated != b.curated {
+			if a.curated {
+				return -1
+			}
+			return 1
+		}
+		if a.FirstLedger != b.FirstLedger {
+			if a.FirstLedger == 0 || (b.FirstLedger != 0 && a.FirstLedger > b.FirstLedger) {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.ContractID, b.ContractID)
+	})
+	return out, nil
+}
+
+// isBLNTPool mirrors the BLNT decoder's role assignment (the source of blnt_events contract_role='pool', which /v1/lending
+// lists): a registry member that is not one of the named module contracts, admitted either by the BLNT pool factory or as
+// part of the in-code curated set (factory_id 'curated'). A row from any other factory is not trusted as a pool.
+func isBLNTPool(p timescale.ProtocolContract) bool {
+	switch p.ContractID {
+	case blnt.MainnetPoolFactory, blnt.MainnetEmitter, blnt.MainnetBackfill, blnt.MainnetBackstop, blnt.MainnetLockupBackfill:
+		return false
+	}
+	return p.FactoryID == blnt.MainnetPoolFactory || slices.Contains(blnt.MainnetGatedSet(), p.ContractID)
+}
+
+// poolCollateral is a pool's applied reserve configs.
+func poolCollateral(ctx context.Context, l LendingReader, p lendingPool) (map[string]blend.ReserveConfig, error) {
+	if p.Source != blnt.SourceName {
+		return l.BlendReserveConfigs(ctx, p.ContractID)
+	}
+	meta, err := l.BLNTReserveConfigMetadata(ctx, p.ContractID)
+	if err != nil {
+		return nil, err
+	}
+	cfgs := make(map[string]blend.ReserveConfig, len(meta))
+	for a, b := range meta {
+		if c, err := blnt.ParseReserveConfigMetadata(b); err == nil {
+			cfgs[a] = c
+		}
+	}
+	return cfgs, nil
 }
 
 // observe records the reserve's Rule 1 and Rule 2 moves into got; a read error is counted and leaves that rule unobserved.

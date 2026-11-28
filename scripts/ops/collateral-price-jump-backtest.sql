@@ -18,8 +18,8 @@
 -- priced in USDC directly or through XLM (asset/XLM times XLM/USDC over the same windows, so XLM's own
 -- move cancels), largest move of the two routes, strict > 10%, no observation for a window under $1 or
 -- without a baseline. Differences: collateral is any reserve whose applied config ever had c_factor > 0
--- in any pool (the detector reads the current config of registry pools with a known factory, capped at
--- 64 assets), and every window is read after the fact, so buckets materialised late count here but were
+-- in any pool (the detector reads the current config of the pools /v1/lending serves, in deployment
+-- order, capped at 64 pools and 64 assets), and every window is read after the fact, so buckets materialised late count here but were
 -- missed live.
 --
 -- Read-only and bounded: the session is READ ONLY, every EXECUTE is its own transaction, and each reads

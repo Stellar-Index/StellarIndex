@@ -18,6 +18,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -373,12 +374,12 @@ func TestCollateralReserves_TrackedPoolsAndCap(t *testing.T) {
 	for i := range MaxCollateralAssets + 6 {
 		cfgs[fmt.Sprintf("CRESERVE%03d", i)] = blend.ReserveConfig{CFactor: 9_000_000, Decimals: 7}
 	}
-	got, dropped, err := CollateralReserves(context.Background(), fakeLending{cfgs: cfgs})
+	got, truncated, err := CollateralReserves(context.Background(), fakeLending{cfgs: cfgs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != MaxCollateralAssets || dropped != 6 {
-		t.Fatalf("got %d reserves, %d dropped; want %d and 6", len(got), dropped, MaxCollateralAssets)
+	if len(got) != MaxCollateralAssets || truncated != 1 {
+		t.Fatalf("got %d reserves, %d pools truncated; want %d and the one pool", len(got), truncated, MaxCollateralAssets)
 	}
 	if got[0].ID != "CRESERVE000" || got[len(got)-1].ID != fmt.Sprintf("CRESERVE%03d", MaxCollateralAssets-1) {
 		t.Fatalf("kept %s..%s, want the first %d ids in order", got[0].ID, got[len(got)-1].ID, MaxCollateralAssets)
@@ -390,5 +391,147 @@ func TestCollateralReserves_TrackedPoolsAndCap(t *testing.T) {
 	}
 	if small, _, _ := CollateralReserves(context.Background(), fakeLending{cfgs: map[string]blend.ReserveConfig{}}); len(small) != 0 {
 		t.Fatalf("an unknown-factory pool's collateral was read: %v", small)
+	}
+}
+
+// poolsFake is a registry of pools, each with its own collateral; it records which pools had their configs read.
+type poolsFake struct {
+	blend, blnt []timescale.ProtocolContract
+	collateral  map[string][]string // pool -> reserve ids with c_factor > 0
+	err         error
+	read        []string
+}
+
+func (f *poolsFake) ListProtocolContracts(_ context.Context, source string) ([]timescale.ProtocolContract, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if source == blend.SourceName {
+		return f.blend, nil
+	}
+	return f.blnt, nil
+}
+
+func (f *poolsFake) BlendReserveConfigs(_ context.Context, pool string) (map[string]blend.ReserveConfig, error) {
+	f.read = append(f.read, pool)
+	out := map[string]blend.ReserveConfig{}
+	for _, a := range f.collateral[pool] {
+		out[a] = blend.ReserveConfig{CFactor: 9_000_000, Decimals: 7}
+	}
+	return out, nil
+}
+
+func (f *poolsFake) BLNTReserveConfigMetadata(_ context.Context, pool string) (map[string][]byte, error) {
+	f.read = append(f.read, pool)
+	out := map[string][]byte{}
+	for _, a := range f.collateral[pool] {
+		out[a] = []byte(`{"c_factor":9000000,"decimals":7}`)
+	}
+	return out, nil
+}
+
+func reserveIDs(rs []Reserve) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.ID
+	}
+	return out
+}
+
+// A BLNT pool is one the BLNT decoder gives the pool role: admitted by the BLNT factory or the in-code curated set (which
+// the curated reconcile writes with factory_id 'curated'), and not a named module contract.
+func TestCollateralReserves_BLNTPoolAdmission(t *testing.T) {
+	f := &poolsFake{
+		blnt: []timescale.ProtocolContract{
+			{ContractID: blnt.MainnetFixedPool, FactoryID: "curated", FirstLedger: 65_134_362},
+			{ContractID: "CFACTORYPOOL", FactoryID: blnt.MainnetPoolFactory, FirstLedger: 66_000_000},
+			{ContractID: blnt.MainnetEmitter, FactoryID: "curated"},
+			{ContractID: blnt.MainnetBackstop, FactoryID: "curated"},
+			{ContractID: "CFOREIGN", FactoryID: "CSOMEOTHERFACTORY", FirstLedger: 65_000_000},
+			{ContractID: "CNOTINTHESET", FactoryID: "curated", FirstLedger: 65_000_000},
+		},
+		collateral: map[string][]string{
+			blnt.MainnetFixedPool: {"CCURATEDASSET"}, "CFACTORYPOOL": {"CFACTORYASSET"},
+			"CFOREIGN": {"CFOREIGNASSET"}, "CNOTINTHESET": {"CNOTINSETASSET"},
+		},
+	}
+	got, truncated, err := CollateralReserves(context.Background(), f)
+	if err != nil || truncated != 0 {
+		t.Fatalf("err %v, truncated %d", err, truncated)
+	}
+	if want := []string{"CCURATEDASSET", "CFACTORYASSET"}; !slices.Equal(reserveIDs(got), want) {
+		t.Fatalf("collateral %v, want %v", reserveIDs(got), want)
+	}
+	if want := []string{blnt.MainnetFixedPool, "CFACTORYPOOL"}; !slices.Equal(f.read, want) {
+		t.Fatalf("read pools %v, want only the two BLNT pools %v", f.read, want)
+	}
+}
+
+// Pools are read in deployment order, so a later pool's ids, however they sort, cannot evict an earlier pool's collateral.
+func TestCollateralReserves_LaterPoolCannotEvict(t *testing.T) {
+	spam := make([]string, MaxCollateralAssets)
+	for i := range spam {
+		spam[i] = fmt.Sprintf("CAAAASPAM%03d", i)
+	}
+	f := &poolsFake{
+		blend: []timescale.ProtocolContract{
+			{ContractID: "CEARLYPOOL", FactoryID: blend.MainnetPoolFactory, FirstLedger: 50_000_000},
+			{ContractID: "CAAASPAMPOOL", FactoryID: blend.MainnetPoolFactory, FirstLedger: 60_000_000},
+		},
+		collateral: map[string][]string{"CEARLYPOOL": {canonical.XLMSacContractID, ustrySAC}, "CAAASPAMPOOL": spam},
+	}
+	got, truncated, err := CollateralReserves(context.Background(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := reserveIDs(got)
+	if len(ids) != MaxCollateralAssets || truncated != 1 || !slices.Contains(ids, canonical.XLMSacContractID) || !slices.Contains(ids, ustrySAC) {
+		t.Fatalf("kept %d (XLM %v, USTRY %v), truncated %d; want the earlier pool's assets kept and the spam pool cut",
+			len(ids), slices.Contains(ids, canonical.XLMSacContractID), slices.Contains(ids, ustrySAC), truncated)
+	}
+	if !slices.IsSorted(ids) {
+		t.Fatal("the kept set is not sorted by id")
+	}
+}
+
+// One refresh reads at most MaxPoolsPerRefresh pools, however many the registry lists.
+func TestCollateralReserves_PoolReadsBounded(t *testing.T) {
+	f := &poolsFake{collateral: map[string][]string{}}
+	for i := range MaxPoolsPerRefresh + 10 {
+		f.blend = append(f.blend, timescale.ProtocolContract{ContractID: fmt.Sprintf("CPOOL%03d", i), FactoryID: blend.MainnetPoolFactory, FirstLedger: uint32(1 + i)})
+	}
+	_, truncated, err := CollateralReserves(context.Background(), f)
+	if err != nil || len(f.read) != MaxPoolsPerRefresh || truncated != 10 || f.read[0] != "CPOOL000" {
+		t.Fatalf("err %v, read %d pools (first %v), truncated %d; want %d read in deployment order and 10 truncated",
+			err, len(f.read), f.read[:1], truncated, MaxPoolsPerRefresh)
+	}
+}
+
+// A failed refresh keeps the last good set: the next window still observes it, and the failure is counted.
+func TestEvaluateWindow_FailedRefreshKeepsTheSet(t *testing.T) {
+	obs.LendingCollateralPriceJump.Reset()
+	f := &poolsFake{
+		blend:      []timescale.ProtocolContract{{ContractID: "CPOOL", FactoryID: blend.MainnetPoolFactory, FirstLedger: 1}},
+		collateral: map[string][]string{"CPOOL": {canonical.XLMSacContractID}},
+	}
+	prices := &fakePrices{t: t, legs: map[string]legSums{"native|" + usdcClassic: {sums("0.24", "1000", "240"), sums("0.2", "100000", "20000")}}}
+	d := New(f, prices, Options{})
+	clock := windowEnd
+	d.now = func() time.Time { return clock }
+	d.EvaluateWindow(context.Background(), windowEnd)
+
+	f.err = errors.New("pg down")
+	clock = windowEnd.Add(2 * collateralRefresh)
+	prices.end = windowEnd.Add(Window)
+	before := testutil.ToFloat64(obs.LendingCollateralPriceJumpReadErrorsTotal.WithLabelValues(obs.CollateralJumpStageCollateral))
+	d.EvaluateWindow(context.Background(), prices.end)
+	if after := testutil.ToFloat64(obs.LendingCollateralPriceJumpReadErrorsTotal.WithLabelValues(obs.CollateralJumpStageCollateral)); after-before != 1 {
+		t.Fatalf("collateral read errors +%v, want +1", after-before)
+	}
+	if !slices.Equal(reserveIDs(d.reserves), []string{canonical.XLMSacContractID}) {
+		t.Fatalf("watched set after a failed refresh = %v, want the last good set", reserveIDs(d.reserves))
+	}
+	if _, ok := gauge(t, "native", RuleVWAP); !ok {
+		t.Fatal("the kept set was not observed on the window after the failed refresh")
 	}
 }
