@@ -40,8 +40,8 @@ func (o *Orchestrator) refreshDivergenceAll(ctx context.Context, now time.Time) 
 	// input; New sorts Windows ascending, so it is Windows[0].
 	shortest := o.cfg.Windows[0]
 
-	// Configured spellings whose VWAP read lands on the same key are one market: compared once, recorded under the canonical
-	// spelling (one fan-out, one observation row, one webhook), and mirrored to the others. Keyed by the VWAP's own pair.
+	// Configured spellings whose VWAP read lands on the same key are one market: compared once (one fan-out, one observation
+	// row, one webhook) under the key's own spelling and mirrored to the others. Spellings with their own keys stay apart.
 	recorded := make(map[string]canonical.Pair)
 	for _, pair := range o.cfg.Pairs {
 		if err := ctx.Err(); err != nil {
@@ -79,16 +79,14 @@ func (o *Orchestrator) refreshOneDivergence(
 		o.mirrorDivergence(ctx, rec, pair)
 		return
 	}
-	rec := canonicalPair(pair)
-	for _, used := range recorded {
-		if used.Equal(rec) {
-			// Another VWAP key already records under the canonical spelling: a distinct market keeps its own.
-			rec = pair
-			break
-		}
+	// Recorded under the VWAP key's own spelling when that is configured, else this one: a market with its own key keeps
+	// its own record whatever the pair order, and each market's webhook pair is the spelling it was already sent under.
+	rec := pair
+	if o.isConfiguredPair(src) {
+		rec = src
 	}
 	recorded[src.String()] = rec
-	// The freeze belongs to the pair that owns the VWAP key, which may be a spelling other than rec.
+	// The freeze may sit on either spelling: the configured one or the one owning the VWAP key.
 	pinned := o.frozenLeg(pair, window) || o.frozenLeg(src, window)
 	// raw goes on verbatim: it is what /v1/price serves, so divergence_observations and the webhook must carry the same digits.
 	err = o.refreshPairDivergence(ctx, rec, pinned, raw, now)
@@ -113,13 +111,13 @@ func (o *Orchestrator) refreshOneDivergence(
 	obs.DivergenceRefreshDurationSeconds.WithLabelValues("ok").Observe(time.Since(start).Seconds())
 }
 
-// canonicalPair is pair with each leg in its alias family's canonical form ([canonical.CanonicalAsset]).
-func canonicalPair(pair canonical.Pair) canonical.Pair {
-	p, err := canonical.NewPair(canonical.CanonicalAsset(pair.Base), canonical.CanonicalAsset(pair.Quote))
-	if err != nil {
-		return pair
+func (o *Orchestrator) isConfiguredPair(p canonical.Pair) bool {
+	for _, c := range o.cfg.Pairs {
+		if c.Equal(p) {
+			return true
+		}
 	}
-	return p
+	return false
 }
 
 // mirrorDivergence copies rec's fresh entry to the configured spelling pair so per-spelling readers (/v1/price flags,

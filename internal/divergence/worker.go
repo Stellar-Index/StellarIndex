@@ -26,6 +26,7 @@ type Cache interface {
 	SAdd(ctx context.Context, key string, members ...any) *redis.IntCmd
 	SMembers(ctx context.Context, key string) *redis.StringSliceCmd
 	Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd
+	PTTL(ctx context.Context, key string) *redis.DurationCmd
 }
 
 // CachedResult is the wire shape stored at the `div:<base>/<quote>` Redis key (ADR-0007): Result plus derived fields so API consumers need not redo the threshold logic.
@@ -369,7 +370,7 @@ func (s *Service) refresh(ctx context.Context, pair canonical.Pair, ourPriceExac
 		return fmt.Errorf("divergence: marshal cached result: %w", err)
 	}
 
-	if err := s.storeCached(ctx, pair, body); err != nil {
+	if err := s.storeCached(ctx, pair, body, s.cacheTTL); err != nil {
 		return err
 	}
 
@@ -399,11 +400,12 @@ func (s *Service) refresh(ctx context.Context, pair canonical.Pair, ourPriceExac
 	return nil
 }
 
-// storeCached writes the pair's entry and its base-index member.
-func (s *Service) storeCached(ctx context.Context, pair canonical.Pair, body []byte) error {
+// storeCached writes the pair's entry, expiring after ttl, and its base-index member. The index keeps the full TTL: a member
+// outliving its value contributes nothing (lookupCachedQuote), while a short index would hide a sibling quote's fresh value.
+func (s *Service) storeCached(ctx context.Context, pair canonical.Pair, body []byte, ttl time.Duration) error {
 	// Per-PAIR key, not per-base: a per-base key lets the last pair in iteration order clobber the asset's verdict; LookupCached ORs the pairs.
 	key := cachekeys.Divergence(pair)
-	if err := s.cache.Set(ctx, key.String(), body, s.cacheTTL).Err(); err != nil {
+	if err := s.cache.Set(ctx, key.String(), body, ttl).Err(); err != nil {
 		return fmt.Errorf("divergence: cache set %s: %w", key, err)
 	}
 
@@ -419,7 +421,8 @@ func (s *Service) storeCached(ctx context.Context, pair canonical.Pair, body []b
 }
 
 // MirrorPair copies from's cached entry to to, another spelling of the same market, so a reader keyed by either spelling sees
-// the one comparison; it polls no reference and writes no observation, metric or webhook. A missing from entry is a no-op.
+// the one comparison; it polls no reference and writes no observation, metric or webhook. The copy expires with the source
+// entry, so it never outlives it; a missing or expiring-now source is a no-op.
 func (s *Service) MirrorPair(ctx context.Context, from, to canonical.Pair) error {
 	key := cachekeys.Divergence(from)
 	raw, err := s.cache.Get(ctx, key.String()).Bytes()
@@ -428,6 +431,14 @@ func (s *Service) MirrorPair(ctx context.Context, from, to canonical.Pair) error
 	}
 	if err != nil {
 		return fmt.Errorf("divergence: cache get %s: %w", key, err)
+	}
+	ttl, err := s.cache.PTTL(ctx, key.String()).Result()
+	if err != nil {
+		return fmt.Errorf("divergence: cache pttl %s: %w", key, err)
+	}
+	if ttl <= 0 {
+		// -2: gone since the Get; -1: no expiry, which this writer never sets.
+		return nil
 	}
 	var cached CachedResult
 	if err := json.Unmarshal(raw, &cached); err != nil {
@@ -438,7 +449,7 @@ func (s *Service) MirrorPair(ctx context.Context, from, to canonical.Pair) error
 	if err != nil {
 		return fmt.Errorf("divergence: marshal cached result: %w", err)
 	}
-	return s.storeCached(ctx, to, body)
+	return s.storeCached(ctx, to, body, ttl)
 }
 
 // lastWarning returns the WarningFired of the pair's most recent

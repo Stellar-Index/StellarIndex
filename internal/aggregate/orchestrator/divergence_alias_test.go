@@ -3,9 +3,10 @@ package orchestrator
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
@@ -24,13 +25,33 @@ func (s *recordingSink) RecordObservation(_ context.Context, r divergence.Observ
 	return nil
 }
 
-// TestRefreshDivergenceAll_AliasSpellingsCompareOnce: the default pair set configures XLM as crypto:XLM and native, whose
-// VWAP reads land on one key. One market must be compared once per pass: one observation per reference under the canonical
-// spelling, one webhook per episode, and both spellings' cache entries carrying the verdict.
-func TestRefreshDivergenceAll_AliasSpellingsCompareOnce(t *testing.T) {
-	t.Parallel()
+func (s *recordingSink) countFor(p canonical.Pair) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, r := range s.rows {
+		if r.Pair.Equal(p) {
+			n++
+		}
+	}
+	return n
+}
+
+// aliasRig is a real divergence service whose three references all quote marketPrice, with XLM configured as both
+// crypto:XLM/fiat:USD and native/fiat:USD in the given order. hooks records each divergence.firing webhook's pair.
+type aliasRig struct {
+	o              *Orchestrator
+	rdb            *redis.Client
+	svc            *divergence.Service
+	sink           *recordingSink
+	crypto, native canonical.Pair
+	mu             sync.Mutex
+	hooks          []string
+}
+
+func newAliasRig(t *testing.T, nativeFirst bool) *aliasRig {
+	t.Helper()
 	rdb, _ := newTestRedis(t)
-	window := 5 * time.Minute
 	native := pairXLMUSD(t)
 	xlm, err := canonical.NewCryptoAsset("XLM")
 	if err != nil {
@@ -40,13 +61,8 @@ func TestRefreshDivergenceAll_AliasSpellingsCompareOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPair: %v", err)
 	}
-	if err := rdb.Set(context.Background(), cachekeys.VWAP(xlm, native.Quote, window).String(),
-		"0.1", time.Hour).Err(); err != nil {
-		t.Fatalf("seed vwap: %v", err)
-	}
-	sink := &recordingSink{}
-	var hooks atomic.Int32
-	svc, err := divergence.NewService(divergence.ServiceOptions{
+	r := &aliasRig{rdb: rdb, sink: &recordingSink{}, crypto: crypto, native: native}
+	r.svc, err = divergence.NewService(divergence.ServiceOptions{
 		References: []divergence.Reference{
 			fixedReference{"coingecko", marketPrice},
 			fixedReference{"chainlink", marketPrice},
@@ -56,48 +72,101 @@ func TestRefreshDivergenceAll_AliasSpellingsCompareOnce(t *testing.T) {
 		Threshold:            5,
 		MinSourcesForWarning: 2,
 		WarningPersistence:   5 * time.Minute,
-		ObservationSink:      sink,
+		ObservationSink:      r.sink,
 		Logger:               silentLogger(),
-		OnWarningFired: func(context.Context, canonical.Pair, divergence.CachedResult) error {
-			hooks.Add(1)
+		OnWarningFired: func(_ context.Context, p canonical.Pair, _ divergence.CachedResult) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.hooks = append(r.hooks, p.String())
 			return nil
 		},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	o := New(nil, rdb, Config{
-		Pairs:               []canonical.Pair{crypto, native},
-		Windows:             []time.Duration{window},
-		DivergenceRefresher: svc,
+	pairs := []canonical.Pair{crypto, native}
+	if nativeFirst {
+		pairs = []canonical.Pair{native, crypto}
+	}
+	r.o = New(nil, rdb, Config{
+		Pairs:               pairs,
+		Windows:             []time.Duration{5 * time.Minute},
+		DivergenceRefresher: r.svc,
 		Logger:              silentLogger(),
 	})
-	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	o.refreshDivergenceAll(context.Background(), t0)
-	o.refreshDivergenceAll(context.Background(), t0.Add(10*time.Minute))
+	return r
+}
 
-	if len(sink.rows) != 6 {
-		t.Errorf("observations = %d, want 6 (3 references x 2 passes, one market)", len(sink.rows))
+func (r *aliasRig) seedVWAP(t *testing.T, p canonical.Pair, price string) {
+	t.Helper()
+	if err := r.rdb.Set(context.Background(), cachekeys.VWAP(p.Base, p.Quote, 5*time.Minute).String(),
+		price, time.Hour).Err(); err != nil {
+		t.Fatalf("seed vwap: %v", err)
 	}
-	for _, r := range sink.rows {
-		if !r.Pair.Equal(native) {
-			t.Errorf("observation recorded under %s, want the canonical %s", r.Pair, native)
+}
+
+// twoPasses runs two refreshes ten minutes apart, past the 5-minute persistence, so a sustained divergence publishes.
+func (r *aliasRig) twoPasses() {
+	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	r.o.refreshDivergenceAll(context.Background(), t0)
+	r.o.refreshDivergenceAll(context.Background(), t0.Add(10*time.Minute))
+}
+
+// TestRefreshDivergenceAll_SharedVWAPKeyComparesOnce: native has no VWAP key of its own and reads crypto:XLM's, so the two
+// spellings are one market: one comparison per pass under the key's spelling (crypto:XLM, so the webhook pair is unchanged
+// for its subscribers), one webhook, and both spellings' cache entries carrying the verdict, in either pair order.
+func TestRefreshDivergenceAll_SharedVWAPKeyComparesOnce(t *testing.T) {
+	t.Parallel()
+	for _, nativeFirst := range []bool{false, true} {
+		r := newAliasRig(t, nativeFirst)
+		r.seedVWAP(t, r.crypto, "0.1")
+		r.twoPasses()
+
+		if n, c := len(r.sink.rows), r.sink.countFor(r.crypto); n != 6 || c != 6 {
+			t.Errorf("nativeFirst=%v: observations = %d (%d under crypto:XLM), want 6 under crypto:XLM", nativeFirst, n, c)
 		}
-	}
-	if n := hooks.Load(); n != 1 {
-		t.Errorf("divergence.firing hook fired %d time(s) for one market, want 1", n)
-	}
-	for _, p := range []canonical.Pair{native, crypto} {
-		got := readDivergenceEntry(t, rdb, p)
-		if !got.WarningFired || got.PairID != p.String() {
-			t.Errorf("div entry %s = {fired %v, pair %q}, want fired under its own pair id", p, got.WarningFired, got.PairID)
+		if len(r.hooks) != 1 || r.hooks[0] != r.crypto.String() {
+			t.Errorf("nativeFirst=%v: webhooks = %v, want one for %s", nativeFirst, r.hooks, r.crypto)
+		}
+		for _, p := range []canonical.Pair{r.native, r.crypto} {
+			got := readDivergenceEntry(t, r.rdb, p)
+			if !got.WarningFired || got.PairID != p.String() {
+				t.Errorf("nativeFirst=%v: div entry %s = {fired %v, pair %q}, want fired under its own id",
+					nativeFirst, p, got.WarningFired, got.PairID)
+			}
 		}
 	}
 }
 
-// TestRefreshDivergenceAll_AliasFreezePinsTheCanonicalRecord: the freeze sits on crypto:XLM, which owns the VWAP key, while
-// the comparison is recorded under native; the pinned LKG must still not be judged.
-func TestRefreshDivergenceAll_AliasFreezePinsTheCanonicalRecord(t *testing.T) {
+// TestRefreshDivergenceAll_DistinctVWAPKeysStayTwoMarkets: with the stablecoin proxy on, native has its own VWAP; the two
+// spellings are two markets with two comparisons and two records, and native's divergence fires and persists on its own.
+func TestRefreshDivergenceAll_DistinctVWAPKeysStayTwoMarkets(t *testing.T) {
+	t.Parallel()
+	for _, nativeFirst := range []bool{false, true} {
+		r := newAliasRig(t, nativeFirst)
+		r.seedVWAP(t, r.crypto, "0.108") // agrees with the references
+		r.seedVWAP(t, r.native, "0.1")   // 8% off them
+		r.twoPasses()
+
+		if c, n := r.sink.countFor(r.crypto), r.sink.countFor(r.native); c != 6 || n != 6 {
+			t.Errorf("nativeFirst=%v: observations crypto:XLM=%d native=%d, want 6 each", nativeFirst, c, n)
+		}
+		if len(r.hooks) != 1 || r.hooks[0] != r.native.String() {
+			t.Errorf("nativeFirst=%v: webhooks = %v, want one for %s", nativeFirst, r.hooks, r.native)
+		}
+		if !readDivergenceEntry(t, r.rdb, r.native).WarningFired {
+			t.Errorf("nativeFirst=%v: native's divergence did not fire", nativeFirst)
+		}
+		if got := readDivergenceEntry(t, r.rdb, r.crypto); got.WarningFired || got.OurPriceExact != "0.108" {
+			t.Errorf("nativeFirst=%v: crypto:XLM entry = {fired %v, our %s}, want its own clear 0.108",
+				nativeFirst, got.WarningFired, got.OurPriceExact)
+		}
+	}
+}
+
+// TestRefreshDivergenceAll_AliasFreezePinsTheSharedComparison: the freeze sits on crypto:XLM, which owns the VWAP key
+// native reads; the pinned LKG must not be judged.
+func TestRefreshDivergenceAll_AliasFreezePinsTheSharedComparison(t *testing.T) {
 	t.Parallel()
 	rdb, _ := newTestRedis(t)
 	window := 5 * time.Minute
@@ -110,7 +179,7 @@ func TestRefreshDivergenceAll_AliasFreezePinsTheCanonicalRecord(t *testing.T) {
 	}
 	capR := &captureRefresher{}
 	o := New(nil, rdb, Config{
-		Pairs:               []canonical.Pair{crypto},
+		Pairs:               []canonical.Pair{native},
 		Windows:             []time.Duration{window},
 		DivergenceRefresher: capR,
 		Logger:              silentLogger(),
@@ -118,10 +187,41 @@ func TestRefreshDivergenceAll_AliasFreezePinsTheCanonicalRecord(t *testing.T) {
 	o.markFrozenThisTick(crypto, window)
 	o.refreshDivergenceAll(context.Background(), time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
 
+	// crypto:XLM is not configured, so native keeps its own record, as it always had.
 	if len(capR.calls) != 1 || !capR.calls[0].Pinned || !capR.calls[0].Pair.Equal(native) {
 		t.Fatalf("calls = %+v, want one pinned refresh under %s", capR.calls, native)
 	}
-	if len(capR.mirrors) != 1 || capR.mirrors[0] != [2]string{native.String(), crypto.String()} {
-		t.Errorf("mirrors = %v, want [%s -> %s]", capR.mirrors, native, crypto)
+	if len(capR.mirrors) != 0 {
+		t.Errorf("mirrors = %v, want none", capR.mirrors)
+	}
+}
+
+// TestMirrorPair_ExpiresWithItsSource: a mirrored entry must not outlive the comparison it copies (an outage result
+// included), so it takes the source's remaining TTL, and a source that is gone mirrors nothing.
+func TestMirrorPair_ExpiresWithItsSource(t *testing.T) {
+	t.Parallel()
+	r := newAliasRig(t, false)
+	r.seedVWAP(t, r.crypto, "0.1")
+	r.o.refreshDivergenceAll(context.Background(), time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
+	ctx := context.Background()
+	src := cachekeys.Divergence(r.crypto).String()
+	dst := cachekeys.Divergence(r.native).String()
+	if err := r.rdb.Expire(ctx, src, 7*time.Second).Err(); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+	if err := r.svc.MirrorPair(ctx, r.crypto, r.native); err != nil {
+		t.Fatalf("MirrorPair: %v", err)
+	}
+	if ttl := r.rdb.PTTL(ctx, dst).Val(); ttl <= 0 || ttl > 7*time.Second {
+		t.Errorf("mirrored TTL = %v, want at most the source's 7s", ttl)
+	}
+	if err := r.rdb.Del(ctx, src, dst).Err(); err != nil {
+		t.Fatalf("del: %v", err)
+	}
+	if err := r.svc.MirrorPair(ctx, r.crypto, r.native); err != nil {
+		t.Fatalf("MirrorPair after expiry: %v", err)
+	}
+	if n := r.rdb.Exists(ctx, dst).Val(); n != 0 {
+		t.Errorf("mirror wrote %s from a missing source", dst)
 	}
 }
