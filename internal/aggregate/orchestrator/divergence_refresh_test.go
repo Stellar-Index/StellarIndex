@@ -25,7 +25,15 @@ import (
 type captureRefresher struct {
 	mu       sync.Mutex
 	calls    []refreshCall
+	mirrors  [][2]string      // {from, to} pair strings
 	errForCC map[string]error // pair-string → error to return
+}
+
+func (r *captureRefresher) MirrorPair(_ context.Context, from, to canonical.Pair) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mirrors = append(r.mirrors, [2]string{from.String(), to.String()})
+	return nil
 }
 
 type refreshCall struct {
