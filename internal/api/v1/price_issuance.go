@@ -3,10 +3,11 @@ package v1
 import (
 	"context"
 	"net/http"
-	"strings"
+	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/currency"
+	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
 )
 
 // PriceTierStellarIssuance labels a crypto-ticker price read from the market of the ticker's one vetted Stellar issuance
@@ -17,13 +18,14 @@ const PriceTierStellarIssuance = "stellar_issuance"
 type PriceUnpricedReason string
 
 const (
-	// UnpricedNoObservableMarket: an oracle prices the pair, but no market we observe trades it.
+	// UnpricedNoObservableMarket: a live oracle prices the pair, but no market we observe trades it.
 	UnpricedNoObservableMarket PriceUnpricedReason = "no_observable_market"
-	// UnpricedNAVOnlyOffchain: the oracle's number is an off-chain reference (a fund NAV or an off-chain listing).
-	UnpricedNAVOnlyOffchain PriceUnpricedReason = "nav_only_offchain"
 	// UnpricedAmbiguousIssuance: the catalogue vets more than one Stellar issuance for the ticker, so none is chosen.
 	UnpricedAmbiguousIssuance PriceUnpricedReason = "ambiguous_issuance"
 )
+
+// oracleLivenessWindow is /v1/oracle/streams' trailing window: an oracle silent longer no longer counts as pricing the pair.
+const oracleLivenessWindow = 7 * 24 * time.Hour
 
 type issuanceVerdict int
 
@@ -35,12 +37,13 @@ const (
 
 // vettedIssuance maps a crypto ticker to its catalogue-vetted Stellar issuance, the only source of that binding: the issuer comes
 // from the entry, so a same-code token of any other issuer never matches, and two vetted issuances are refused rather than picked.
+// The ticker must match case-exactly: oracle symbols are case-significant (crypto:USDe is not USDE), the catalogue lookup is not.
 func (s *Server) vettedIssuance(asset canonical.Asset) (canonical.Asset, issuanceVerdict) {
 	if asset.Type != canonical.AssetCrypto || s.VerifiedCurrencies == nil {
 		return canonical.Asset{}, issuanceNone
 	}
 	vc, ok := s.VerifiedCurrencies.LookupByTicker(asset.Code)
-	if !ok || vc.ReferenceOnly || vc.Class == currency.ClassFiat {
+	if !ok || vc.Ticker != asset.Code || vc.ReferenceOnly || vc.Class == currency.ClassFiat {
 		return canonical.Asset{}, issuanceNone
 	}
 	var entries []currency.IssuanceEntry
@@ -57,18 +60,36 @@ func (s *Server) vettedIssuance(asset canonical.Asset) (canonical.Asset, issuanc
 	}
 	n := entries[0]
 	a, err := canonical.ParseAsset(n.AssetID)
-	if err != nil || a.Type != canonical.AssetClassic || a.Code != n.Code || a.Issuer != n.Issuer || !strings.EqualFold(n.Code, asset.Code) {
+	if err != nil || a.Type != canonical.AssetClassic || a.Code != n.Code || a.Issuer != n.Issuer || n.Code != asset.Code {
 		return canonical.Asset{}, issuanceNone
 	}
 	return a, issuanceOne
+}
+
+// issuanceWithheld is the stand-in's own gate, run before any of its answers is accepted, so it is never looser than the issuance's
+// route: a fiat or crypto quote misses prices_1m and is answered from the Redis VWAP or a cross, neither of which the reader's
+// substance check reaches. It judges the issuance's USD price as the asset listing does ([pricingguard.AssetSubstanceVerdict]:
+// its native, fiat:USD and USD-peg books), since every off-chain quote, FX crosses included, derives through that USD leg.
+func (s *Server) issuanceWithheld(ctx context.Context, iss, quote canonical.Asset) PriceWithheldReason {
+	if scamWithheld(ctx, s.Scam, iss, quote, "price_read") {
+		return PriceWithheldScamIssuer
+	}
+	allowed, measured := pricingguard.AssetSubstanceVerdict(ctx, s.Substance, iss, s.USDPeggedClassics, "price_read")
+	switch {
+	case allowed:
+		return ""
+	case measured:
+		return PriceWithheldSubstance
+	}
+	return PriceWithheldUnattributed
 }
 
 // plainMiss: nothing priced it, nothing withheld it and every layer was read.
 func plainMiss(fb *fallbackResult) bool { return fb != nil && fb.err == nil && fb.withheld == "" }
 
 // issuanceStandIn answers a crypto ticker that /v1/price left unpriced, or priced only by declaration, from its vetted issuance
-// through the resolve that issuance's own request runs, so the gates and flags are that request's. A declared peg gives way only
-// to an observed price; a plain miss also takes the issuance's withheld or failed verdict.
+// through the resolve that issuance's own request runs, after [Server.issuanceWithheld]. A declared peg gives way only to an
+// observed price that passed both, and is kept on any withhold; a plain miss takes the withheld or failed verdict.
 func (s *Server) issuanceStandIn(r *http.Request, reader PriceReader, asset, quote canonical.Asset, ps priceServe) (canonical.Asset, priceServe, *ThinAdmission, canonical.Asset, bool) {
 	miss, peg := plainMiss(ps.miss), ps.priced() && ps.snap.PriceType == "peg"
 	if !miss && !peg {
@@ -77,6 +98,13 @@ func (s *Server) issuanceStandIn(r *http.Request, reader PriceReader, asset, quo
 	iss, v := s.vettedIssuance(asset)
 	if v != issuanceOne || sameAsset(iss, quote) {
 		return canonical.Asset{}, priceServe{}, nil, canonical.Asset{}, false
+	}
+	if reason := s.issuanceWithheld(r.Context(), iss, quote); reason != "" {
+		if peg {
+			return canonical.Asset{}, priceServe{}, nil, canonical.Asset{}, false
+		}
+		_, off := WithThinAdmission(r.Context(), iss, quote, false)
+		return iss, priceServe{err: newPriceWithheld(reason)}, off, quote, true
 	}
 	ips, adm, market := s.resolvePriceServeQuoteAliases(r, reader, iss, quote)
 	observed := ips.priced() && ips.snap.PriceType != "peg"
@@ -95,6 +123,12 @@ func (s *Server) issuanceBatchRow(ctx context.Context, r *http.Request, asset, q
 	iss, v := s.vettedIssuance(asset)
 	if v != issuanceOne || sameAsset(iss, quote) {
 		return row, false
+	}
+	if reason := s.issuanceWithheld(ctx, iss, quote); reason != "" {
+		if peg {
+			return row, false
+		}
+		return batchRowResult{skip: true, withheld: true, withheldReason: reason}, true
 	}
 	irow, _, _ := walkQuoteAliases(iss, quote, func(q canonical.Asset) (batchRowResult, *ThinAdmission) {
 		return s.readBatchRowThin(ctx, r, iss, q), nil
@@ -119,7 +153,9 @@ func labelIssuance(snap *PriceSnapshot, requested, issuance canonical.Asset) {
 	snap.IssuanceAssetID = issuance.String()
 }
 
-// unpricedReason names a plain miss on an asset some oracle prices in this quote; empty keeps the bare not-found.
+// unpricedReason names a plain miss on an asset a live oracle prices in this quote; empty keeps the bare not-found. The oracle read
+// goes through s.Oracle, which production wires as the in-process [CachedOracleReader] (TTL + single-flight per asset key), and
+// crypto: and rwa: codes are allow-listed, so the per-404 read is bounded.
 func (s *Server) unpricedReason(ctx context.Context, asset, quote canonical.Asset) PriceUnpricedReason {
 	if _, v := s.vettedIssuance(asset); v == issuanceAmbiguous {
 		return UnpricedAmbiguousIssuance
@@ -131,14 +167,11 @@ func (s *Server) unpricedReason(ctx context.Context, asset, quote canonical.Asse
 	if err != nil {
 		return ""
 	}
+	live := time.Now().Add(-oracleLivenessWindow)
 	for _, u := range ups {
-		if !sameAsset(u.Quote, quote) {
-			continue
+		if sameAsset(u.Quote, quote) && u.Timestamp.After(live) {
+			return UnpricedNoObservableMarket
 		}
-		if asset.Type == canonical.AssetRWA || strings.Contains(strings.ToUpper(asset.Code), "_FUNDAMENTAL") {
-			return UnpricedNAVOnlyOffchain
-		}
-		return UnpricedNoObservableMarket
 	}
 	return ""
 }
@@ -159,14 +192,9 @@ func (s *Server) writePriceMiss(w http.ResponseWriter, r *http.Request, requeste
 }
 
 func unpricedDetail(pair string, reason PriceUnpricedReason) string {
-	switch reason {
-	case UnpricedNAVOnlyOffchain:
-		return "an oracle publishes an off-chain reference (a NAV or an off-chain listing) for " + pair +
-			", but no market we observe trades it; the oracle's number is not served as ours — see /v1/oracle/latest"
-	case UnpricedAmbiguousIssuance:
+	if reason == UnpricedAmbiguousIssuance {
 		return "the verified catalogue lists more than one Stellar issuance for " + pair +
 			"'s ticker, so no issuance is chosen to price it — price an issuance by its CODE-ISSUER id"
-	case UnpricedNoObservableMarket:
 	}
 	return "an oracle prices " + pair + ", but no market we observe trades it; the oracle's number is not served as ours" +
 		" — see /v1/oracle/latest"

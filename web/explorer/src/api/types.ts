@@ -785,12 +785,17 @@ export interface paths {
          *     in the verified-currency catalogue (issuer-bound: a same-code
          *     token of any other issuer never stands in), through this same
          *     route for that issuance: every gate, flag and withholding is the
-         *     issuance's own, the row echoes the ticker and carries
-         *     `price_tier: stellar_issuance` and `issuance_asset_id`. A peg
-         *     gives way only to an observed price; a ticker the catalogue vets
-         *     twice is not priced. A pair an oracle prices that still has no
-         *     price answers `price-not-found` with a `reason`
-         *     (`no_observable_market`, `nav_only_offchain`,
+         *     issuance's own, the row echoes the ticker (matched case-exactly)
+         *     and carries `price_tier: stellar_issuance` and
+         *     `issuance_asset_id`. Before any such answer is accepted the
+         *     issuance's USD price is judged by the substance gate over its own
+         *     books (native, fiat:USD, the USD pegs), since every off-chain
+         *     quote and FX cross derives through it: when none clears the floor
+         *     a ticker that was unpriced answers `price-withheld` (`substance`)
+         *     and a declared peg is kept unchanged. A peg gives way only to an
+         *     observed price; a ticker the catalogue vets twice is not priced.
+         *     A pair an oracle prices that still has no price answers
+         *     `price-not-found` with a `reason` (`no_observable_market`,
          *     `ambiguous_issuance`).
          *
          *     Returns 404 only when every path above misses — with one
@@ -14968,7 +14973,9 @@ export interface components {
              *     the token as it trades on Stellar, not a global or aggregated
              *     market price. It is served only when the ticker has no price
              *     of its own or only a declared peg, and is exactly the
-             *     issuance's own answer, withheld whenever that is. Absent on
+             *     issuance's own answer, withheld whenever that is and also
+             *     whenever none of the issuance's own USD books (native,
+             *     fiat:USD, the USD pegs) clears the substance floor. Absent on
              *     every other price.
              * @enum {string}
              */
@@ -16535,10 +16542,10 @@ export interface components {
             /** @description Extension member on a `price-withheld` 404 from `/v1/price`, `/v1/price/at` and `/v1/price/changes`, for a thin-market reason (`substance`, `upstream_leg`, `unattributed`) only: the measurement the price was withheld on. Absent otherwise. */
             substance?: components["schemas"]["SubstanceEvidence"];
             /**
-             * @description On a `/v1/price` `price-not-found` 404 (the type is unchanged) it names why a pair an oracle prices has no price of ours: `no_observable_market` (no market we observe trades it), `nav_only_offchain` (the oracle's number is an off-chain reference: a `rwa:` instrument or a `_FUNDAMENTAL` NAV feed), or `ambiguous_issuance` (the catalogue vets more than one Stellar issuance for the ticker, so none is chosen); the oracle's number is never served as ours. Absent on a plain not-found. Extension member on every `price-withheld` 404: why the price was withheld (`source_excluded`: a source an operator excluded contributed to the served bucket or trade, which cannot be recomputed without it, or the value records no sources and an exclusion may touch it: any exclusion, pair-scoped too, withholds cached multi-hop prices and closed-bucket streams, a pair-scoped one also withholds cached direct prices whose base is either of its legs, and a source-wide one every cache-served price. `/v1/vwap` and `/v1/twap` recompute without the excluded source and answer `source_excluded` only when no trade remains; a fiat-quoted value is judged under the requested pair as well as each stablecoin book it pools. The same reason applies on `/v1/price/tip`, its stream and the closed-bucket price stream. The tip first drops the excluded source's trades and recomputes; if none remain, its closed-bucket fallback is gated the same way; when the exclusions cannot be read the price is withheld as `unattributed`); a superset of the `price_withheld_reason` values on asset rows except `decimals_mismatch`, which only asset payloads carry (the price SSE stream's withheld event carries it too). Branch on this, not on `title`. Absent on every other problem.
+             * @description On a `/v1/price` `price-not-found` 404 (the type is unchanged) it names why a pair an oracle prices has no price of ours: `no_observable_market` (an oracle published the pair in the trailing 7 days, but no market we observe trades it), or `ambiguous_issuance` (the catalogue vets more than one Stellar issuance for the ticker, so none is chosen); the oracle's number is never served as ours. Absent on a plain not-found. Extension member on every `price-withheld` 404: why the price was withheld (`source_excluded`: a source an operator excluded contributed to the served bucket or trade, which cannot be recomputed without it, or the value records no sources and an exclusion may touch it: any exclusion, pair-scoped too, withholds cached multi-hop prices and closed-bucket streams, a pair-scoped one also withholds cached direct prices whose base is either of its legs, and a source-wide one every cache-served price. `/v1/vwap` and `/v1/twap` recompute without the excluded source and answer `source_excluded` only when no trade remains; a fiat-quoted value is judged under the requested pair as well as each stablecoin book it pools. The same reason applies on `/v1/price/tip`, its stream and the closed-bucket price stream. The tip first drops the excluded source's trades and recomputes; if none remain, its closed-bucket fallback is gated the same way; when the exclusions cannot be read the price is withheld as `unattributed`); a superset of the `price_withheld_reason` values on asset rows except `decimals_mismatch`, which only asset payloads carry (the price SSE stream's withheld event carries it too). Branch on this, not on `title`. Absent on every other problem.
              * @enum {string}
              */
-            reason?: "substance" | "scam_issuer" | "upstream_leg" | "unattributed" | "manipulation_guard" | "fx_leg_unavailable" | "source_excluded" | "no_observable_market" | "nav_only_offchain" | "ambiguous_issuance";
+            reason?: "substance" | "scam_issuer" | "upstream_leg" | "unattributed" | "manipulation_guard" | "fx_leg_unavailable" | "source_excluded" | "no_observable_market" | "ambiguous_issuance";
         };
     };
     responses: {

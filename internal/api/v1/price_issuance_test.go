@@ -164,7 +164,24 @@ func TestStellarIssuance_PegGivesWayOnlyToObservedPrice(t *testing.T) {
 	}
 }
 
-// namedOracle answers one oracle row per asset id, quoted in fiat:USD.
+// TestStellarIssuance_TickerMatchIsCaseExact: oracle symbols are case-significant, so a catalogue ticker USDE (found by the
+// case-folding lookup) never answers for crypto:USDe.
+func TestStellarIssuance_TickerMatchIsCaseExact(t *testing.T) {
+	cat, err := currency.LoadFromBytes([]byte("verified_currencies:\n  - ticker: USDE\n    slug: usde\n    name: USDE\n" +
+		"    class: stablecoin\n    networks:\n      - network: stellar\n        code: USDE\n        issuer: " + issVetted +
+		"\n        asset_id: USDE-" + issVetted + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newChokepointReader(nil)
+	r.prices[issID("USDE", issVetted)+"/fiat:USD"] = "0.99900000000000"
+	srv := startHTTPTest(t, v1.New(v1.Options{Prices: r, VerifiedCurrencies: cat}).Handler())
+	if code, body := issuanceGet(t, srv.URL, "crypto:USDe", "fiat:USD", false); code != 404 {
+		t.Fatalf("crypto:USDe answered from USDE: %d %v", code, body)
+	}
+}
+
+// namedOracle answers one fiat:USD oracle row per listed asset id, sUSDe's last published 8 days ago.
 type namedOracle struct{ stubOracleReader }
 
 func (namedOracle) LatestOracleUpdatesForAssets(_ context.Context, assets []canonical.Asset, _ string) ([]canonical.OracleUpdate, error) {
@@ -172,21 +189,22 @@ func (namedOracle) LatestOracleUpdatesForAssets(_ context.Context, assets []cano
 	var out []canonical.OracleUpdate
 	for _, a := range assets {
 		switch a.String() {
-		case "crypto:USDe", "rwa:BENJI", "crypto:SolvBTC_FUNDAMENTAL_USD":
-			out = append(out, canonical.OracleUpdate{Source: "redstone", Asset: a, Quote: usd})
+		case "crypto:USDe", "rwa:BENJI":
+			out = append(out, canonical.OracleUpdate{Source: "redstone", Asset: a, Quote: usd, Timestamp: time.Now().Add(-time.Hour)})
+		case "crypto:sUSDe":
+			out = append(out, canonical.OracleUpdate{Source: "redstone", Asset: a, Quote: usd, Timestamp: time.Now().Add(-8 * 24 * time.Hour)})
 		}
 	}
 	return out, nil
 }
 
-// TestStellarIssuance_UnpricedReasonsAreAdditive: an oracle-priced pair we cannot price stays a price-not-found 404 and names why;
-// a pair no oracle prices keeps the bare not-found.
+// TestStellarIssuance_UnpricedReasonsAreAdditive: a pair a live oracle prices that we cannot price stays a price-not-found 404 and
+// names why; a pair no oracle prices, or only one silent past the streams window, keeps the bare not-found.
 func TestStellarIssuance_UnpricedReasonsAreAdditive(t *testing.T) {
 	srv := startHTTPTest(t, v1.New(v1.Options{Prices: newChokepointReader(nil), Oracle: &namedOracle{}}).Handler())
 	for _, tc := range []struct{ asset, quote, reason string }{
 		{"crypto:USDe", "fiat:USD", string(v1.UnpricedNoObservableMarket)},
-		{"rwa:BENJI", "fiat:USD", string(v1.UnpricedNAVOnlyOffchain)},
-		{"crypto:SolvBTC_FUNDAMENTAL_USD", "fiat:USD", string(v1.UnpricedNAVOnlyOffchain)},
+		{"rwa:BENJI", "fiat:USD", string(v1.UnpricedNoObservableMarket)},
 		{"crypto:USDe", "fiat:JPY", ""},
 		{"crypto:sUSDe", "fiat:USD", ""},
 	} {
