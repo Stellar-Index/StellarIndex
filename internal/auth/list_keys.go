@@ -213,8 +213,8 @@ func (s *RedisAPIKeyStore) walkAPIKeyRecords(ctx context.Context, visit func(has
 	// apikey-scan-ok: the one sanctioned walk — builds the lookup index
 	// and answers lookups only while that index is unusable.
 	iter := s.rdb.Scan(ctx, 0, cachekeys.APIKey("*").String(), 1000).Iterator()
-	for iter.Next(ctx) {
-		hash := strings.TrimPrefix(iter.Val(), prefix)
+	for key := range iter.Vals(ctx) {
+		hash := strings.TrimPrefix(key, prefix)
 		rec, found, err := s.getRecord(ctx, hash)
 		if err != nil {
 			return err

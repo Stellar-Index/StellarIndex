@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +46,53 @@ func TestLineageRecordHashes_ListsRecordsAcrossCursorsSkippingOwnerSets(t *testi
 	}
 	if owner := cachekeys.APIKeyLineageOwner("acct-x").String(); !slices.Equal(slices.Compact(owners), []string{owner}) {
 		t.Errorf("listed owner sets %v, want [%s]", owners, owner)
+	}
+}
+
+// failSecondScan splits miniredis's single-page SCAN reply into two pages and fails the second.
+type failSecondScan struct{ rest []string }
+
+func (f *failSecondScan) DialHook(next redis.DialHook) redis.DialHook {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) { return next(ctx, network, addr) }
+}
+
+func (f *failSecondScan) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		sc, ok := cmd.(*redis.ScanCmd)
+		if !ok || !strings.EqualFold(cmd.Name(), "scan") {
+			return next(ctx, cmd)
+		}
+		if f.rest != nil {
+			err := errors.New("scan fault")
+			sc.SetErr(err)
+			return err
+		}
+		if err := next(ctx, cmd); err != nil {
+			return err
+		}
+		keys, _ := sc.Val()
+		f.rest = append([]string{}, keys[len(keys)/2:]...)
+		sc.SetVal(keys[:len(keys)/2], 1)
+		return nil
+	}
+}
+
+func (f *failSecondScan) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func TestLineageRecordHashes_ScanErrorBetweenPagesIsReturned(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	rdb.AddHook(&failSecondScan{})
+	for i := range 2500 {
+		if err := mr.Set(cachekeys.APIKeyLineage(fmt.Sprintf("h%04d", i)).String(), "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := lineageRecordHashes(context.Background(), rdb); err == nil || !strings.Contains(err.Error(), "scan fault") {
+		t.Fatalf("err = %v, want the scan fault, not a partial listing", err)
 	}
 }
 
