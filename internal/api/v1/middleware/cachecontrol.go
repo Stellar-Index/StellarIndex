@@ -336,6 +336,8 @@ func routePolicy(path string, cdnEnabled bool) (string, bool) {
 		path == "/v1/pools",
 		// Embedded with the binary, changes only on redeploy (.atom sets its own header).
 		path == "/v1/incidents",
+		path == "/v1/protocol-incidents",
+		strings.HasPrefix(path, "/v1/protocol-incidents/"),
 		// Operator config, changes only on restart: the most cacheable surface.
 		path == "/v1/sac-wrappers",
 		path == "/v1/issuers",

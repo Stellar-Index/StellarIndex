@@ -178,6 +178,8 @@ var uncoveredOperations = map[string]string{
 	"GET /protocols":                                     "protocol analytics — explorer surface",
 	"GET /protocols/{name}":                              "protocol analytics — explorer surface",
 	"GET /protocols/{name}/tvl":                          "per-pool DEX TVL drill-down — explorer surface",
+	"GET /protocol-incidents":                            "curated incident records — explorer surface; types.go is at its line budget",
+	"GET /protocol-incidents/{id}":                       "curated incident record — explorer surface; types.go is at its line budget",
 	"GET /sdex/orderbook":                                "order-book depth — explorer surface; SDK is pricing-first",
 	"GET /lending/pools/{pool}/reserves":                 "lending drill-down — explorer surface",
 	"GET /lending/pools/{pool}/config-history":           "lending drill-down — explorer surface",

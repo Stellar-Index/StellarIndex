@@ -145,8 +145,11 @@ export function lendingProtocolMetadata(id: LendingProtocolId): Metadata {
 
 export function LendingProtocolPage({
   protocol,
+  incidents,
 }: {
   protocol: LendingProtocolId;
+  /** Build-time incidents block; passed in because this module also reaches client bundles. */
+  incidents?: ReactNode;
 }) {
   const p = spec(protocol);
   return (
@@ -170,6 +173,7 @@ export function LendingProtocolPage({
       >
         {p.about}
       </Panel>
+      {incidents}
       <LendingPoolsTable protocol={protocol} />
       <NoteBadge label="indexed pools only">
         Pools are listed once they have an indexed auction or a position; a pool

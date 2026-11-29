@@ -66,7 +66,8 @@ const ReadSideNote = "source-exclude: note:\n" +
 	"    /v1/divergence, /v1/mev, /v1/anomalies, /v1/sources, /v1/pools, account usd_value, trades usd_volume,\n" +
 	"    graph USD, /v1/accounts usd_value + priced_assets, volume_24h_usd on /v1/network/stats, /v1/sources/{name}/health and\n" +
 	"    /v1/diagnostics/ingestion, /v1/changes/{type}/{id} values + ATH/ATL, and the venue-native mid and offer prices of\n" +
-	"    /v1/pools/reserves, /v1/liquidity-pools and /v1/sdex/orderbook. No price: positions, /v1/search.\n" +
+	"    /v1/pools/reserves, /v1/liquidity-pools and /v1/sdex/orderbook, and the curated\n" +
+	"    historical USD estimates of /v1/protocol-incidents (compiled in). No price: positions, /v1/search.\n" +
 	"  Check: curl /v1/price for an affected pair, expect 404 reason source_excluded. Lift: source-exclude -lift -id N -reason ... -write"
 
 // maxFutureFrom bounds how far ahead -from may start without -allow-future: a guard against year typos.

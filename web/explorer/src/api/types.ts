@@ -4041,6 +4041,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/protocol-incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Curated records of exploits on indexed protocols, newest first.
+         * @description Records of incidents on protocols we index: what happened, the
+         *     contracts it touched, a timeline of the transactions that prove each
+         *     step, and the figures involved. Token amounts reconstructed from the
+         *     ledger are `proved_onchain`; every USD figure is an `estimate` that
+         *     names its price basis and is never summed with a proved figure.
+         *     Records ship with a redeploy (there is no runtime write path) and
+         *     name mainnet contracts, so another network serves an empty list.
+         *     Distinct from `/v1/incidents`, which lists outages of this service.
+         *     Each row carries the record's headline figures; the full record is
+         *     `/v1/protocol-incidents/{id}`. Served with `public, max-age=60`.
+         */
+        get: operations["listProtocolIncidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/protocol-incidents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One protocol incident record in full.
+         * @description The full record: mechanism, affected contracts, timeline, figures
+         *     (see `ProtocolIncidentFigure` for proved versus estimate), dated
+         *     follow-ups, the data gaps our data does not settle, and public
+         *     references. References are the only links in a record. Served with
+         *     `public, max-age=60`.
+         */
+        get: operations["getProtocolIncident"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sdex/orderbook": {
         parameters: {
             query?: never;
@@ -10900,6 +10953,175 @@ export interface components {
                 projection_verified_from?: number;
             };
             tvl?: components["schemas"]["ProtocolTVL"];
+        };
+        /** @description The ledgers and close times the incident's timeline spans, first to last event. */
+        ProtocolIncidentWindow: {
+            /**
+             * Format: int64
+             * @example 61340208
+             */
+            first_ledger: number;
+            /**
+             * Format: int64
+             * @example 61343065
+             */
+            last_ledger: number;
+            /**
+             * Format: date-time
+             * @example 2026-02-22T00:04:54Z
+             */
+            first_close_time: string;
+            /**
+             * Format: date-time
+             * @example 2026-02-22T04:43:06Z
+             */
+            last_close_time: string;
+        };
+        /** @description A contract the incident touched, with its readable name. */
+        ProtocolIncidentAffected: {
+            /**
+             * @description Contract strkey.
+             * @example CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS
+             */
+            contract: string;
+            /** @enum {string} */
+            role: "lending_pool" | "oracle_adapter" | "price_feed" | "backstop" | "backstop_token" | "amm_pool";
+            /** @example YieldBlox pool */
+            name: string;
+        };
+        /**
+         * @description One number in an incident record. `basis` says how it is known:
+         *     `proved_onchain` is a token amount reconstructed from the ledger and
+         *     carries the token in `asset`; `estimate` is a USD valuation, carries
+         *     `currency` and the `price_basis` it rests on, names the proved figures
+         *     it values in `values`, and is never a headline or part of a total.
+         *     Never add an estimate to a proved figure. A figure with `parts` is the
+         *     exact sum of those proved figures in the same token. `lower_bound`
+         *     marks a figure that leaves something out, named in `excludes`.
+         */
+        ProtocolIncidentFigure: {
+            /** @example borrowed_xlm */
+            key: string;
+            /** @example XLM borrowed against the overvalued USTRY */
+            label: string;
+            /**
+             * @description The token, on proved figures only. `asset` is a classic asset as
+             *     `<code>-<issuer>` or `native`; `contract` is its contract (for a
+             *     classic asset, its SAC). `code` is display text, never identity
+             *     alone.
+             */
+            asset?: {
+                /** @example native */
+                asset?: string;
+                /** @example CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA */
+                contract?: string;
+                /** @example XLM */
+                code?: string;
+            };
+            /**
+             * @description On estimates only.
+             * @enum {string}
+             */
+            currency?: "USD";
+            /**
+             * @description Non-negative decimal string; the label says the direction.
+             * @example 61249278.3064502
+             */
+            amount: string;
+            /** @enum {string} */
+            basis: "proved_onchain" | "estimate";
+            /** @description On estimates only; the prices the valuation uses. */
+            price_basis?: string;
+            /** @description On estimates only; the keys of the proved figures valued. */
+            values?: string[];
+            /** @description Keys of the proved figures this one is the exact sum of. */
+            parts?: string[];
+            /** @description One of the record's lead figures; always a proved figure. */
+            headline: boolean;
+            lower_bound: boolean;
+            /** @description What a lower bound leaves out. */
+            excludes?: string;
+            note?: string;
+        };
+        ProtocolIncidentSummary: {
+            /** @example 2026-02-22-yieldblox-pool-oracle-exploit */
+            id: string;
+            /**
+             * @description Bumped whenever the record's content changes.
+             * @example 1
+             */
+            revision: number;
+            /** @example YieldBlox pool oracle exploit */
+            title: string;
+            /**
+             * Format: date
+             * @description UTC day of the first timeline event.
+             * @example 2026-02-22
+             */
+            date: string;
+            /** @enum {string} */
+            class: "oracle_price_manipulation" | "amm_accounting_fault";
+            /** @description Names from `/v1/protocols`. */
+            protocols: string[];
+            window: components["schemas"]["ProtocolIncidentWindow"];
+            affected: components["schemas"]["ProtocolIncidentAffected"][];
+            headline_figures: components["schemas"]["ProtocolIncidentFigure"][];
+        };
+        ProtocolIncident: {
+            /** @example 2026-02-22-yieldblox-pool-oracle-exploit */
+            id: string;
+            /** @example 1 */
+            revision: number;
+            /** @example YieldBlox pool oracle exploit */
+            title: string;
+            /**
+             * Format: date
+             * @example 2026-02-22
+             */
+            date: string;
+            /** @enum {string} */
+            class: "oracle_price_manipulation" | "amm_accounting_fault";
+            protocols: string[];
+            /** @description One sentence. */
+            mechanism: string;
+            window: components["schemas"]["ProtocolIncidentWindow"];
+            affected: components["schemas"]["ProtocolIncidentAffected"][];
+            /** @description Ledger order. Text names roles, never addresses. */
+            timeline: {
+                /**
+                 * Format: int64
+                 * @example 61340263
+                 */
+                ledger: number;
+                /**
+                 * Format: date-time
+                 * @example 2026-02-22T00:10:21Z
+                 */
+                close_time: string;
+                /** @example 60fe039e96e88402d175c8de68e80651874ab125880dd384a1636914ba95bef1 */
+                tx_hash: string;
+                /** @enum {string} */
+                kind: "collateral" | "trade" | "oracle_round" | "borrow" | "liquidation" | "bad_debt" | "backstop_draw" | "status_change" | "loop" | "pool_depletion";
+                text: string;
+            }[];
+            figures: components["schemas"]["ProtocolIncidentFigure"][];
+            /** @description Dated facts after the incident. A `public_statement` cites `reference`, a 1-based index into `references`. */
+            followups: {
+                /** Format: date */
+                date: string;
+                /** @enum {string} */
+                source: "onchain" | "public_statement";
+                text: string;
+                reference?: number;
+            }[];
+            /** @description What our data does not settle. */
+            data_gaps: string[];
+            /** @description Public sources. The only links in a record. */
+            references: {
+                title: string;
+                /** Format: uri */
+                url: string;
+            }[];
         };
         /**
          * @description Current pooled-liquidity value (TVL) in USD, from a
@@ -26181,6 +26403,210 @@ export interface operations {
             429: components["responses"]["RateLimited"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listProtocolIncidents: {
+        parameters: {
+            query?: {
+                /** @description Only records naming this protocol (a name from `/v1/protocols`); an unknown name is a 400. */
+                protocol?: string;
+                /** @description Only records listing this contract among the affected contracts. */
+                contract?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching records, newest first (standard envelope). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "count": 1,
+                     *         "incidents": [
+                     *           {
+                     *             "id": "2026-02-22-yieldblox-pool-oracle-exploit",
+                     *             "revision": 1,
+                     *             "title": "YieldBlox pool oracle exploit",
+                     *             "date": "2026-02-22",
+                     *             "class": "oracle_price_manipulation",
+                     *             "protocols": [
+                     *               "blend"
+                     *             ],
+                     *             "window": {
+                     *               "first_ledger": 61340208,
+                     *               "last_ledger": 61343065,
+                     *               "first_close_time": "2026-02-22T00:04:54Z",
+                     *               "last_close_time": "2026-02-22T04:43:06Z"
+                     *             },
+                     *             "affected": [
+                     *               {
+                     *                 "contract": "CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS",
+                     *                 "role": "lending_pool",
+                     *                 "name": "YieldBlox pool"
+                     *               }
+                     *             ],
+                     *             "headline_figures": [
+                     *               {
+                     *                 "key": "borrowed_xlm",
+                     *                 "label": "XLM borrowed against the overvalued USTRY",
+                     *                 "asset": {
+                     *                   "asset": "native",
+                     *                   "contract": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+                     *                   "code": "XLM"
+                     *                 },
+                     *                 "amount": "61249278.3064502",
+                     *                 "basis": "proved_onchain",
+                     *                 "headline": true,
+                     *                 "lower_bound": false
+                     *               }
+                     *             ]
+                     *           }
+                     *         ]
+                     *       },
+                     *       "as_of": "2026-11-29T12:00:00Z",
+                     *       "flags": {
+                     *         "stale": false,
+                     *         "reduced_redundancy": false,
+                     *         "triangulated": false,
+                     *         "divergence_warning": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EnvelopeMeta"] & {
+                        data: {
+                            incidents: components["schemas"]["ProtocolIncidentSummary"][];
+                            count: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getProtocolIncident: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Record id from `/v1/protocol-incidents`. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The record (standard envelope). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "id": "2026-08-25-comet-pool-exploit",
+                     *         "revision": 1,
+                     *         "title": "Comet pool exploit",
+                     *         "date": "2026-08-25",
+                     *         "class": "amm_accounting_fault",
+                     *         "protocols": [
+                     *           "comet",
+                     *           "blend"
+                     *         ],
+                     *         "mechanism": "Looped self-pair swaps lowered the pool's USDC record, single-sided deposits minted LP tokens against it, and exit_pool paid them out of the true balance.",
+                     *         "window": {
+                     *           "first_ledger": 64112340,
+                     *           "last_ledger": 64120594,
+                     *           "first_close_time": "2026-08-25T03:51:02Z",
+                     *           "last_close_time": "2026-08-25T16:56:00Z"
+                     *         },
+                     *         "affected": [
+                     *           {
+                     *             "contract": "CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM",
+                     *             "role": "amm_pool",
+                     *             "name": "Comet BLND:USDC pool"
+                     *           }
+                     *         ],
+                     *         "timeline": [
+                     *           {
+                     *             "ledger": 64112340,
+                     *             "close_time": "2026-08-25T03:51:02Z",
+                     *             "tx_hash": "41c898a15b13658d45cb8fbef2e5d93f69a501c5093cb4c0296205d69e2fc622",
+                     *             "kind": "loop",
+                     *             "text": "First loop: a USDC-to-USDC swap, two single-sided deposits, gulp and exit_pool; the caller nets 46,372.24 USDC."
+                     *           }
+                     *         ],
+                     *         "figures": [
+                     *           {
+                     *             "key": "pool_usdc_start",
+                     *             "label": "USDC in the pool at 00:00 UTC",
+                     *             "asset": {
+                     *               "asset": "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+                     *               "contract": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                     *               "code": "USDC"
+                     *             },
+                     *             "amount": "783772.26",
+                     *             "basis": "proved_onchain",
+                     *             "headline": false,
+                     *             "lower_bound": false
+                     *           },
+                     *           {
+                     *             "key": "pool_value_start",
+                     *             "label": "Value of the pool at 00:00 UTC",
+                     *             "currency": "USD",
+                     *             "amount": "3900000",
+                     *             "basis": "estimate",
+                     *             "price_basis": "5 times the USDC held (80/20 BLND/USDC weights, so BLND is valued at the pool's own spot price, 0.0421 USDC) with USDC at 1, rounded to the nearest 100000",
+                     *             "values": [
+                     *               "pool_usdc_start"
+                     *             ],
+                     *             "headline": false,
+                     *             "lower_bound": false
+                     *           }
+                     *         ],
+                     *         "followups": [
+                     *           {
+                     *             "date": "2026-08-26",
+                     *             "source": "onchain",
+                     *             "text": "Six reward-zone removals on 26 Aug; the zone is empty as of our last read."
+                     *           }
+                     *         ],
+                     *         "data_gaps": [
+                     *           "We did not locate a public post-mortem."
+                     *         ],
+                     *         "references": [
+                     *           {
+                     *             "title": "Comet contracts source",
+                     *             "url": "https://github.com/CometDEX/comet-contracts-v1"
+                     *           }
+                     *         ]
+                     *       },
+                     *       "as_of": "2026-11-29T12:00:00Z",
+                     *       "flags": {
+                     *         "stale": false,
+                     *         "reduced_redundancy": false,
+                     *         "triangulated": false,
+                     *         "divergence_warning": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EnvelopeMeta"] & {
+                        data: components["schemas"]["ProtocolIncident"];
+                    };
+                };
+            };
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
         };
     };
     getSdexOrderbook: {

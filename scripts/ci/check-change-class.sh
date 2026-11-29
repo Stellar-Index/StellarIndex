@@ -57,7 +57,8 @@
 #                  (internal/sources/external/binance/pairs.yaml,
 #                  internal/sources/external/forex/circulation_data.csv,
 #                  internal/currency/data/seed.yaml,
-#                  internal/incidents/data/**) and any testdata/** dir —
+#                  internal/incidents/data/**,
+#                  internal/protocolincidents/data/**) and any testdata/** dir —
 #                  none of those are *.go files but each is read by a Go
 #                  test (test/controlwiring/rlt046_ci_class_trigger_test.go
 #                  walks every //go:embed and fails on an uncovered input),
@@ -73,6 +74,7 @@
 #   web         — web/**, openapi/**, CHANGELOG.md, top-level files of
 #                  docs/{adr,architecture,blog,operations}/,
 #                  internal/incidents/data/**,
+#                  internal/protocolincidents/data/**,
 #                  internal/storage/timescale/cursors.go, the explorer
 #                  postbuild scripts, check-redirects-cap.sh and
 #                  .github/workflows/ci.yml (all read by explorer tests,
@@ -106,13 +108,13 @@ class_go() {
   # fixture convention: not *.go files, but each is read by a Go test.
   # The next four are the trigger-class guard's inputs, read only by it;
   # third-party-notices.py runs in a go||web gated repo-gates step.
-  grep -E '(^|/)[^/]+\.go$|^go\.mod$|^go\.sum$|^openapi/|^internal/sources/external/binance/pairs\.yaml$|^internal/sources/external/forex/circulation_data\.csv$|^internal/currency/data/seed\.yaml$|^internal/wasmaudit/audited_wasm\.json$|^internal/incidents/data/|(^|/)testdata/|^Makefile$|^\.github/workflows/ci\.yml$|^scripts/ci/check-change-class\.sh$|^scripts/ci/prepush-integration-required\.sh$|^scripts/dev/third-party-notices\.py$'
+  grep -E '(^|/)[^/]+\.go$|^go\.mod$|^go\.sum$|^openapi/|^internal/sources/external/binance/pairs\.yaml$|^internal/sources/external/forex/circulation_data\.csv$|^internal/currency/data/seed\.yaml$|^internal/wasmaudit/audited_wasm\.json$|^internal/incidents/data/|^internal/protocolincidents/data/|(^|/)testdata/|^Makefile$|^\.github/workflows/ci\.yml$|^scripts/ci/check-change-class\.sh$|^scripts/ci/prepush-integration-required\.sh$|^scripts/dev/third-party-notices\.py$'
 }
 
 class_web() {
   # Mirrored in ci.yml's preflight `web` filter; the docs loaders read
   # top-level files only.
-  grep -E '^(web/|openapi/|internal/incidents/data/)|^CHANGELOG\.md$|^docs/(adr|architecture|blog|operations)/[^/]+$|^internal/storage/timescale/cursors\.go$|^scripts/ci/explorer-(file-budget|seo-lint|openapi-check|shell-fallback-check)\.sh$|^scripts/ci/check-redirects-cap\.sh$|^\.github/workflows/ci\.yml$'
+  grep -E '^(web/|openapi/|internal/incidents/data/|internal/protocolincidents/data/)|^CHANGELOG\.md$|^docs/(adr|architecture|blog|operations)/[^/]+$|^internal/storage/timescale/cursors\.go$|^scripts/ci/explorer-(file-budget|seo-lint|openapi-check|shell-fallback-check)\.sh$|^scripts/ci/check-redirects-cap\.sh$|^\.github/workflows/ci\.yml$'
 }
 
 class_ansible() {

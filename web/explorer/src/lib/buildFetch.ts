@@ -254,7 +254,7 @@ const ROUTE_WORDS = new Set(
   invocations issuers keys lake lastprice latest ledger ledgers lending liquidations
   liquidity-pools livez login logout lookup markets me metadata methodology mev
   movements network notices observations ohlc operations oracle orderbook pairs
-  passkey pools positions premium price price-alerts prices protocols rates
+  passkey pools positions premium price price-alerts prices protocol-incidents protocols rates
   readyz register reserves resolve revenue rotate-secret rwa sac-wrappers sdex search
   sep10 series signer-on signup since-inception sources sponsors sponsorships
   stablecoins stats status status-notices stream streams summary supply throughput tip

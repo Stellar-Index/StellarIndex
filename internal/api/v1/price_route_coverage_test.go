@@ -34,6 +34,8 @@ var (
 	gated            = priceCoverage{state: covGated}
 	uncovered        = func(why string) priceCoverage { return priceCoverage{state: covUncovered, reason: why} }
 	lendingUncovered = uncovered("USD values from the catalogue-fallback price")
+
+	protocolIncidentsUncovered = uncovered("curated historical USD estimates compiled in; source-exclude cannot reach them")
 )
 
 // priceRouteCoverage is the reviewed census of every public operation: whether the source-exclusion gate covers what it serves.
@@ -97,6 +99,8 @@ var priceRouteCoverage = map[string]priceCoverage{
 	"GET /v1/lending/pools/{pool}/top-accounts":             lendingUncovered,
 	"GET /v1/lending/pools/{pool}/health":                   gated, // TestLendingHealth_ExcludedSourceWithholdsOraclePrice
 	"GET /v1/lending/yields/summary":                        lendingUncovered,
+	"GET /v1/protocol-incidents":                            protocolIncidentsUncovered,
+	"GET /v1/protocol-incidents/{id}":                       protocolIncidentsUncovered,
 	"GET /v1/lending/yields/history":                        gated, // the reserve USD walk now; the stored USD as of emissions_valued_at, re-valued by planExclusions
 	"GET /v1/aggregators":                                   uncovered("aggregator reference prices"),
 	"GET /v1/divergence":                                    uncovered("our price against references"),
@@ -218,7 +222,7 @@ func TestPriceRouteCoverage_EveryRouteClassified(t *testing.T) {
 }
 
 // ungatedPriceRoutes ratchets the kill switch's known gaps: an operator exclusion does not reach these routes' figures.
-const ungatedPriceRoutes = 46
+const ungatedPriceRoutes = 48
 
 // operatorNoteName is how incident.ReadSideNote's NOT COVERED list names an ungated route whose path it does not spell out.
 var operatorNoteName = map[string]string{
@@ -227,6 +231,7 @@ var operatorNoteName = map[string]string{
 	"GET /v1/observations/stream":                 "/v1/observations + stream",
 	"GET /v1/markets/sources":                     "/v1/markets + sources",
 	"GET /v1/divergence/series":                   "/v1/divergence",
+	"GET /v1/protocol-incidents/{id}":             "/v1/protocol-incidents",
 	"GET /v1/accounts/{g_strkey}":                 "account usd_value",
 	"GET /v1/accounts/{g_strkey}/trades":          "trades usd_volume",
 	"GET /v1/accounts/{g_strkey}/graph":           "graph USD",

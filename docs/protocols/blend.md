@@ -172,6 +172,16 @@ slowest writer's cursor, is behind it), because a half-written ledger would show
 event is at that ledger. In `totals_usd` a
 part's sum over reserves is a lower bound when `excluded` names a reserve left out.
 
+## Incident records: `GET /v1/protocol-incidents`
+
+Two records touch Blend: the YieldBlox pool oracle exploit of 22 February 2026 (`CCCCIQSD…`) and the Comet
+pool exploit of 25 August 2026, which drained Backstop V2's BLND:USDC LP pool. They are checked-in JSON in
+`internal/protocolincidents/data/`, embedded in the API and read by the explorer at build time for
+`/incidents/{id}`, the pool notices and the Incidents block on this protocol's pages. Token amounts are
+`proved_onchain`; every USD figure is an `estimate` that names its price basis and is never added to a proved
+figure; `lower_bound` names what a figure leaves out. `/v1/incidents` is unrelated: it lists outages of this
+service. A record changes only by a reviewed PR that bumps its `revision`.
+
 ## Emissions history: `GET /v1/lending/pools/{pool}/emissions/history`
 
 A pool's emissions per hour or UTC day, in base units of the emission token (BLND for Blend), each with `usd`. Four
