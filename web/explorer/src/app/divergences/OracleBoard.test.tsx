@@ -1,0 +1,148 @@
+import { describe, it, expect } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+import { OracleBoardTable, fmtBps, type BoardEntry } from './OracleBoard';
+
+const our = (
+  over: Partial<BoardEntry['our_price']>,
+): BoardEntry['our_price'] => ({
+  status: 'priced',
+  price: '100000',
+  price_type: 'vwap',
+  observed_at: '2026-11-29T12:00:00Z',
+  stale: false,
+  thin_market: false,
+  withheld_reason: null,
+  ...over,
+});
+
+const reading = (
+  over: Partial<BoardEntry['readings'][number]>,
+): BoardEntry['readings'][number] => ({
+  source: 'redstone',
+  asset_id: 'crypto:BTC',
+  price: '100250',
+  observed_at: '2026-11-29T12:00:00Z',
+  age_seconds: 30,
+  stale: false,
+  independent: true,
+  not_independent_reason: null,
+  divergence_bps: '25.00',
+  reason: null,
+  ...over,
+});
+
+const entry = (over: Partial<BoardEntry>): BoardEntry => ({
+  asset_id: 'crypto:BTC',
+  quote_id: 'fiat:USD',
+  name: 'Bitcoin',
+  market: null,
+  spellings: ['crypto:BTC'],
+  mapped: true,
+  source_count: 1,
+  divergence_monitored: false,
+  our_price: our({}),
+  max_abs_divergence_bps: '25.00',
+  readings: [reading({})],
+  ...over,
+});
+
+function renderTable(entries: BoardEntry[]) {
+  const qc = new QueryClient();
+  return render(
+    <QueryClientProvider client={qc}>
+      <OracleBoardTable entries={entries} />
+    </QueryClientProvider>,
+  );
+}
+
+describe('OracleBoardTable', () => {
+  it('renders one body per entry in served order with the gap in bps', () => {
+    renderTable([
+      entry({ source_count: 2, divergence_monitored: true }),
+      entry({ asset_id: 'crypto:ETH', name: 'Ether' }),
+    ]);
+    const bodies = screen.getAllByRole('rowgroup').slice(1);
+    expect(bodies).toHaveLength(2);
+    expect(within(bodies[0]).getByText('Bitcoin')).toBeTruthy();
+    expect(within(bodies[1]).getByText('Ether')).toBeTruthy();
+    expect(within(bodies[0]).getByText('Alerted')).toBeTruthy();
+    expect(within(bodies[0]).getAllByText('+25.0 bps')).toHaveLength(1);
+  });
+
+  it('shows no gap and a chip for each non-comparable state', () => {
+    renderTable([
+      entry({
+        asset_id: 'crypto:USDC',
+        name: 'USD Coin',
+        our_price: our({
+          status: 'declared_peg',
+          price: '1.000000000000',
+          price_type: 'peg',
+        }),
+        readings: [reading({ divergence_bps: null, reason: 'declared_peg' })],
+        max_abs_divergence_bps: null,
+      }),
+      entry({
+        asset_id: 'crypto:ETH',
+        name: 'Ether',
+        our_price: our({
+          status: 'thin_withheld',
+          price: null,
+          price_type: null,
+        }),
+        readings: [reading({ divergence_bps: null, reason: 'thin_withheld' })],
+      }),
+      entry({
+        asset_id: 'crypto:SOL',
+        name: 'Solana',
+        our_price: our({ stale: true }),
+        readings: [
+          reading({ divergence_bps: null, reason: 'stale', stale: true }),
+        ],
+      }),
+      entry({
+        asset_id: 'raw:NOTACOIN',
+        name: null,
+        mapped: false,
+        our_price: our({
+          status: 'unmapped',
+          price: null,
+          price_type: null,
+          observed_at: null,
+        }),
+        readings: [reading({ divergence_bps: null, reason: 'unmapped' })],
+      }),
+      entry({
+        asset_id: 'native',
+        name: 'Stellar Lumens',
+        market: 'native',
+        readings: [
+          reading({
+            source: 'reflector-dex',
+            independent: false,
+            not_independent_reason: 'same_book',
+          }),
+        ],
+      }),
+    ]);
+    for (const chip of [
+      'Peg',
+      'Thin',
+      'Unmapped',
+      'Not independent',
+      'Market native',
+    ]) {
+      expect(screen.getByText(chip)).toBeTruthy();
+    }
+    expect(screen.getAllByText('Stale').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('formats bps with a sign and a dash for null', () => {
+    expect(fmtBps('-400.00')).toBe('-400.0 bps');
+    expect(fmtBps('0.10')).toBe('+0.1 bps');
+    expect(fmtBps(null)).toBe('—');
+  });
+});

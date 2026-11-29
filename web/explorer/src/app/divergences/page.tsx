@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 
 import { DivergenceFeed } from './DivergenceFeed';
+import { OracleBoard } from './OracleBoard';
 
 import { NetworkUnavailable } from '@/components/NetworkUnavailable';
 import { routeAvailable } from '@/lib/network-routes';
@@ -103,6 +104,8 @@ export default function DivergencesPage() {
         breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Divergences' }]}
         title="Divergences"
       />
+
+      <OracleBoard />
 
       <DivergenceFeed />
 
