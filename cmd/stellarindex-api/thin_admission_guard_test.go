@@ -27,6 +27,7 @@ var thinAdmissionSites = map[string]map[string]bool{
 		wiringDir + ":PriceWithheld":                    true,
 		v1ChokepointDir + ":withheldBy":                 true,
 		v1ChokepointDir + ":readPriceWithAliasesServed": true,
+		v1ChokepointDir + ":assetUSDWithheld":           true,
 	},
 	"WithThinAdmission": {
 		v1ChokepointDir + ":resolvePriceServeThin":      true,

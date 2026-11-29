@@ -2,6 +2,7 @@ package pricingguard
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -76,5 +77,50 @@ func TestAssetSubstanceVerdict_AllowedAssetIsNotCounted(t *testing.T) {
 	}
 	if got := withheldFor(t, surface) - before; got != 0 {
 		t.Errorf("a served asset was counted %v times as withheld, want 0", got)
+	}
+}
+
+// TestAssetSubstanceVerdict_XLMSACIsXLM: the XLM SAC is XLM in another spelling, so with no book measurable at all it is out of
+// scope as native is, on every asset verdict, and reads nothing; a SAC of any other asset is still judged.
+func TestAssetSubstanceVerdict_XLMSACIsXLM(t *testing.T) {
+	xlmSAC := mustAsset(t, "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA")
+	other := mustAsset(t, "CA3D5KRYM6CB7OWQ6TWYRR3Z4T7GNZLKERYNZGGA5SOAOPIFY6YQGAXE")
+	store := &fakeSubstanceReader{err: errors.New("down")}
+	gate := NewSubstanceGate(store, SubstanceGateOptions{Policy: testPolicy()})
+	ctx := context.Background()
+	if allowed, measured := AssetSubstanceVerdict(ctx, gate, xlmSAC, nil, "xlm_sac_test"); !allowed || !measured {
+		t.Errorf("AssetSubstanceVerdict(XLM SAC) = (%v, %v), want (true, true)", allowed, measured)
+	}
+	if allowed, measured, _ := AssetSubstanceVerdictThinServed(ctx, gate, xlmSAC, nil, "xlm_sac_test"); !allowed || !measured {
+		t.Errorf("AssetSubstanceVerdictThinServed(XLM SAC) = (%v, %v), want (true, true)", allowed, measured)
+	}
+	if store.calls != 0 {
+		t.Errorf("XLM SAC verdicts read the store %d times, want 0", store.calls)
+	}
+	if allowed, _ := AssetSubstanceVerdict(ctx, gate, other, nil, "xlm_sac_test"); allowed {
+		t.Error("another Soroban token with no measurable book was allowed")
+	}
+}
+
+// TestAssetSubstanceBook_NamesTheFurthestBook: a refusal names the backing quote whose market got furthest through the floors,
+// and is not counted (the caller judges that book once at its chokepoint).
+func TestAssetSubstanceBook_NamesTheFurthestBook(t *testing.T) {
+	const surface = "book_test"
+	asset := mustAsset(t, "THIN-GCQTGZQQ5G4PTM2GL7CDIFKUBIPEC52BROAQIAPW53XBRJVN6ZJVTG6V")
+	peg := mustAsset(t, "USDX-GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA")
+	pair, err := canonical.NewPair(asset, peg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := NewSubstanceGate(&fakeSubstanceReader{byPair: map[string]timescale.MarketSubstance{
+		pair.String(): {VolumeUSD: "10", Buckets: 30, ValuedBuckets: 30, SpanSeconds: 7 * 3600},
+	}}, SubstanceGateOptions{Policy: testPolicy()})
+	before := withheldFor(t, surface)
+	allowed, measured, book := AssetSubstanceBook(context.Background(), gate, asset, []canonical.Asset{peg}, surface)
+	if allowed || !measured || !book.Equal(peg) {
+		t.Errorf("AssetSubstanceBook = (%v, %v, %v), want (false, true, %v)", allowed, measured, book, peg)
+	}
+	if got := withheldFor(t, surface) - before; got != 0 {
+		t.Errorf("refusal counted %v times, want 0", got)
 	}
 }
