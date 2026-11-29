@@ -88,7 +88,7 @@ export function tvlBarItems(rows: PoolRow[]): {
     );
     items.push({
       id: p.pool,
-      label: poolDisplayName(p.pool, p.name, p.protocol).text,
+      label: poolDisplayName(p.pool, p.name, p.protocol).label,
       value: v,
       usd: s.tvl_usd,
       display: lbl.display,

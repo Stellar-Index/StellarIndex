@@ -301,10 +301,17 @@ describe('LendingPoolsTable', () => {
       expect(a).toBeDefined();
       return a!;
     });
-    expect(link).toHaveAttribute('title', ON_CHAIN_NAME_TITLE);
+    expect(link).toHaveAttribute('title', UNCURATED);
     expect(link).toHaveAttribute('href', `/lending/${UNCURATED}`);
     expect(container.querySelector('script')).toBeNull();
     expect(container.querySelector('img[onerror]')).toBeNull();
+    // A visible marker, not only a tooltip, and the chart keeps the short id.
+    const badges = screen.getAllByText('on-chain name');
+    expect(badges).toHaveLength(1);
+    expect(badges[0]).toHaveAttribute('title', ON_CHAIN_NAME_TITLE);
+    expect(screen.getAllByText(`${hostile} CUNC…D000`).length).toBeGreaterThan(
+      0,
+    );
     // The curated row keeps its curated name and its id tooltip.
     expect(screen.queryByText('Impostor')).toBeNull();
     const curated = screen

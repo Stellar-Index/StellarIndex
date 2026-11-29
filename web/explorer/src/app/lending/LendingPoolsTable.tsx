@@ -260,11 +260,11 @@ export function LendingPoolsTable({
         ariaLabel={`All-time liquidation auctions per pool: ${auctionRows
           .map(
             (p) =>
-              `${poolDisplayName(p.pool ?? '', p.name, p.protocol).text} ${(p.auctions_total ?? 0).toLocaleString('en-US')}`,
+              `${poolDisplayName(p.pool ?? '', p.name, p.protocol).label} ${(p.auctions_total ?? 0).toLocaleString('en-US')}`,
           )
           .join(', ')}`}
         items={auctionRows.map((p) => ({
-          label: poolDisplayName(p.pool ?? '', p.name, p.protocol).text,
+          label: poolDisplayName(p.pool ?? '', p.name, p.protocol).label,
           value: p.auctions_total ?? 0,
           display: (p.auctions_total ?? 0).toLocaleString('en-US'),
           annotation:
@@ -360,10 +360,15 @@ export function LendingPoolsTable({
                       <Link
                         href={`/lending/${poolId}`}
                         className="text-brand-600 text-sm whitespace-nowrap hover:underline"
-                        title={name.onChain ? ON_CHAIN_NAME_TITLE : poolId}
+                        title={poolId}
                       >
                         {name.text}
                       </Link>
+                      {name.onChain && (
+                        <Badge className="ml-1.5" title={ON_CHAIN_NAME_TITLE}>
+                          on-chain name
+                        </Badge>
+                      )}
                       <div className="text-ink-muted flex items-center gap-1 font-mono text-xs whitespace-nowrap">
                         <span title={poolId}>
                           {poolId.slice(0, 4)}…{poolId.slice(-4)}

@@ -18,6 +18,10 @@ const (
 	bom  = "\xef\xbb\xbf"
 	lsep = "\xe2\x80\xa8"
 	psep = "\xe2\x80\xa9"
+
+	hangulFiller = "\xe3\x85\xa4" // U+3164
+	brailleBlank = "\xe2\xa0\x80" // U+2800
+	combAcute    = "\xcc\x81"     // U+0301
 )
 
 func TestPoolName_SanitisesForTransport(t *testing.T) {
@@ -38,6 +42,12 @@ func TestPoolName_SanitisesForTransport(t *testing.T) {
 		{"only controls", rlo + "\x00\n", ""},
 		{"capped in runes", long, strings.Repeat("é", poolNameMaxRunes)},
 		{"cap counts kept runes", strings.Repeat("\x00", 100) + "ok", "ok"},
+		{"Hangul fillers only", hangulFiller + "\xe1\x85\x9f" + "\xe1\x85\xa0" + "\xef\xbe\xa0", ""},
+		{"braille blank only", brailleBlank + brailleBlank, ""},
+		{"combining mark only", combAcute + combAcute, ""},
+		{"bare mark after a space dropped, attached mark kept", "e" + combAcute + " " + combAcute + "x", "e" + combAcute + " x"},
+		{"mixed blanks around a name", hangulFiller + "Yield" + brailleBlank + "Blox" + hangulFiller, "YieldBlox"},
+		{"punctuation only", "<>!!", ""},
 	} {
 		got := poolName(&clickhouse.PoolInstance{Name: tc.in})
 		if got != tc.want {

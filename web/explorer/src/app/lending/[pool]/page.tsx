@@ -193,7 +193,10 @@ export default async function LendingPoolPage({ params }: { params: Params }) {
         ]}
         title={
           name.onChain ? (
-            <span title={ON_CHAIN_NAME_TITLE}>{name.text}</span>
+            <span className="inline-flex flex-wrap items-center gap-2">
+              {name.text}
+              <Badge title={ON_CHAIN_NAME_TITLE}>on-chain name</Badge>
+            </span>
           ) : (
             name.text
           )
