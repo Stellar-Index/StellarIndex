@@ -867,7 +867,7 @@ func (o *Orchestrator) decideBucket(
 	}
 	conf, confOK := o.computeConfidence(ctx, pair, window, fullWindowVWAP(vwap, coverage), rets, trades, now)
 	// A truncated bucket may fire a freeze but never earn its release: mid-freeze it is unscored, which holds.
-	confOK = confOK && !(coverage.Truncated && o.freezeStates[stateKey].Active())
+	confOK = confOK && (!coverage.Truncated || !o.freezeStates[stateKey].Active())
 	// source_count counts VENUES only; router routes are never a second venue (ADR-0019 amendment
 	// §2). The composite reference changes only the VERDICT, never the count.
 	if o.stepPhase2Freeze(ctx, pair, window, stateKey, now,
