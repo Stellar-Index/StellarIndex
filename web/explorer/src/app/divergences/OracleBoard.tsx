@@ -32,22 +32,35 @@ const NOT_INDEPENDENT: Record<string, string> = {
   same_book: 'reads the same on-chain book our price does',
 };
 
+// fmtBps shows the served decimal string as is, only adding a sign: a number round trip would re-round it.
 export function fmtBps(s: string | null | undefined): string {
   if (s == null) return '—';
-  const n = Number(s);
-  if (!Number.isFinite(n)) return s;
-  return `${n > 0 ? '+' : ''}${n.toFixed(1)} bps`;
+  const signed = s.startsWith('-') || /^[0.]+$/.test(s) ? s : `+${s}`;
+  return `${signed} bps`;
+}
+
+type BoardEnvelope = {
+  data: BoardResp;
+  as_of?: string;
+  flags?: { stale?: boolean };
+};
+
+export function staleNote(env: BoardEnvelope | undefined): string | null {
+  if (!env?.flags?.stale || !env.as_of) return null;
+  const d = new Date(env.as_of);
+  if (Number.isNaN(d.getTime())) return null;
+  return `Data from ${d.toISOString().slice(11, 16)} UTC; refreshing.`;
 }
 
 export function OracleBoard() {
-  const q = useQuery<BoardResp>({
+  const q = useQuery<BoardEnvelope>({
     queryKey: ['/v1/oracle/board'],
-    queryFn: async () =>
-      (await apiGet<{ data: BoardResp }>('/v1/oracle/board')).data,
+    queryFn: () => apiGet<BoardEnvelope>('/v1/oracle/board'),
     staleTime: 60_000,
     refetchInterval: 60_000,
   });
-  const entries = q.data?.entries ?? [];
+  const entries = q.data?.data.entries ?? [];
+  const stale = staleNote(q.data);
   return (
     <Panel
       headingLevel={2}
@@ -57,12 +70,18 @@ export function OracleBoard() {
       bodyClassName="-mx-4 -mb-4"
     >
       <p className="text-ink-muted px-4 pb-3 text-xs">
-        Gap = (oracle − ours) / ours, in basis points. No gap is shown when
-        either side is missing or not comparable. Peg: a declared 1.00, not a
-        market price. Thin or Stale: our price is withheld or old. Unmapped: an
-        oracle symbol we cannot identify. Not independent: excluded from the
+        Gap = (ours − oracle) / oracle, in basis points, the same sign as the
+        alert feed below: positive means our price is higher. No gap is shown
+        when either side is missing or not comparable. Peg: a declared 1.00, not
+        a market price. Thin or Stale: our price is withheld or old. Unmapped:
+        an oracle symbol we cannot identify. Not independent: excluded from the
         widest gap. Alerted: watched by the divergence alerts below.
       </p>
+      {stale && (
+        <p className="text-warn-700 px-4 pb-3 text-xs" role="status">
+          {stale}
+        </p>
+      )}
       {q.isLoading && (
         <p className="text-ink-muted px-4 pb-4 text-sm">Loading…</p>
       )}
@@ -113,7 +132,7 @@ function EntryRows({ entry }: { entry: BoardEntry }) {
   return (
     <TBody className="border-line border-b last:border-0">
       {entry.readings.map((r, i) => (
-        <TR key={`${r.source}:${r.asset_id}`}>
+        <TR key={`${r.source}:${r.asset_id}:${entry.quote_id}:${i}`}>
           {i === 0 && (
             <>
               <Td rowSpan={span} className="align-top">

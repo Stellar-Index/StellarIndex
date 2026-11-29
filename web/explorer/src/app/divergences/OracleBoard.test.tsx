@@ -2,7 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-import { OracleBoardTable, fmtBps, type BoardEntry } from './OracleBoard';
+import {
+  OracleBoardTable,
+  fmtBps,
+  staleNote,
+  type BoardEntry,
+} from './OracleBoard';
 
 const our = (
   over: Partial<BoardEntry['our_price']>,
@@ -68,7 +73,7 @@ describe('OracleBoardTable', () => {
     expect(within(bodies[0]).getByText('Bitcoin')).toBeTruthy();
     expect(within(bodies[1]).getByText('Ether')).toBeTruthy();
     expect(within(bodies[0]).getByText('Alerted')).toBeTruthy();
-    expect(within(bodies[0]).getAllByText('+25.0 bps')).toHaveLength(1);
+    expect(within(bodies[0]).getAllByText('+25.00 bps')).toHaveLength(1);
   });
 
   it('shows no gap and a chip for each non-comparable state', () => {
@@ -140,9 +145,29 @@ describe('OracleBoardTable', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
   });
 
-  it('formats bps with a sign and a dash for null', () => {
-    expect(fmtBps('-400.00')).toBe('-400.0 bps');
-    expect(fmtBps('0.10')).toBe('+0.1 bps');
+  it('formats bps from the served string, adding only a sign', () => {
+    expect(fmtBps('-416.66')).toBe('-416.66 bps');
+    expect(fmtBps('0.09')).toBe('+0.09 bps');
+    expect(fmtBps('0.00')).toBe('0.00 bps');
+    expect(fmtBps('123456789012345678.99')).toBe('+123456789012345678.99 bps');
     expect(fmtBps(null)).toBe('—');
+  });
+
+  it('names the fill time only when the board is served stale', () => {
+    const data = { entries: [] };
+    expect(
+      staleNote({
+        data,
+        as_of: '2026-11-29T08:05:00Z',
+        flags: { stale: true },
+      }),
+    ).toBe('Data from 08:05 UTC; refreshing.');
+    expect(
+      staleNote({
+        data,
+        as_of: '2026-11-29T08:05:00Z',
+        flags: { stale: false },
+      }),
+    ).toBeNull();
   });
 });

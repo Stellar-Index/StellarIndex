@@ -3,6 +3,8 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -94,9 +96,9 @@ type OracleBoardRead struct {
 
 var oracleBoardCaches sync.Map
 
-func (s *Server) oracleBoardCache() *swrCache[OracleBoardView] {
-	return perServer(&oracleBoardCaches, s, func() *swrCache[OracleBoardView] {
-		return newSWRCache[OracleBoardView](s.logger, "oracle_board", "api-oracle-board-fill", oracleBoardTTL, 1)
+func (s *Server) oracleBoardCache() *swrCache[oracleBoardBuild] {
+	return perServer(&oracleBoardCaches, s, func() *swrCache[oracleBoardBuild] {
+		return newSWRCache[oracleBoardBuild](s.logger, "oracle_board", "api-oracle-board-fill", oracleBoardTTL, 1)
 	})
 }
 
@@ -113,28 +115,51 @@ func (s *Server) handleOracleBoard(w http.ResponseWriter, r *http.Request) {
 		writeEnvelope(w, Envelope{Data: OracleBoardView{Entries: []OracleBoardEntry{}}})
 		return
 	}
-	view, at, _, err := s.oracleBoardCache().get(r.Context(), "board", "", s.buildOracleBoard)
+	b, at, cacheStale, err := s.oracleBoardCache().get(r.Context(), "board", "", s.buildOracleBoard)
 	if err != nil {
-		if clientAborted(r, err) {
-			return
-		}
-		if IsCacheUnavailable(err) {
+		switch {
+		case clientAborted(r, err):
+		case IsCacheUnavailable(err):
 			writeCacheUnavailableProblem(w, r)
-			return
+		case errors.Is(err, errBoardPricesUnavailable):
+			writeProblem(w, r, "https://api.stellarindex.io/errors/price-unavailable", "Price unavailable",
+				http.StatusServiceUnavailable, "our price could not be read for any market on the board; retry")
+		default:
+			s.logger.Error("oracle board fill failed", "err", err)
+			writeProblem(w, r, "https://api.stellarindex.io/errors/internal", "Internal error", http.StatusInternalServerError, "")
 		}
-		s.logger.Error("oracle board fill failed", "err", err)
-		writeProblem(w, r, "https://api.stellarindex.io/errors/internal", "Internal error", http.StatusInternalServerError, "")
 		return
 	}
-	writeEnvelope(w, Envelope{Data: view, AsOf: WireTime(at)})
+	writeEnvelope(w, Envelope{Data: b.view, AsOf: WireTime(at), Flags: Flags{Stale: cacheStale, Degraded: b.unavailable > 0}})
 }
 
-func (s *Server) buildOracleBoard(ctx context.Context) (OracleBoardView, error) {
+// errBoardPricesUnavailable fails a fill in which every market's price read failed, so it is never cached as a board.
+var errBoardPricesUnavailable = errors.New("oracle board: no price could be read")
+
+type oracleBoardBuild struct {
+	view        OracleBoardView
+	unavailable int // entries whose our_price read failed
+}
+
+func (s *Server) buildOracleBoard(ctx context.Context) (oracleBoardBuild, error) {
 	updates, err := s.Oracle.LatestOracleStreams(ctx)
 	if err != nil {
-		return OracleBoardView{}, err
+		return oracleBoardBuild{}, err
 	}
-	return s.oracleBoardFrom(ctx, updates, time.Now().UTC()), nil
+	b := oracleBoardBuild{view: s.oracleBoardFrom(ctx, updates, time.Now().UTC())}
+	mapped := 0
+	for _, e := range b.view.Entries {
+		if e.Mapped {
+			mapped++
+		}
+		if e.OurPrice.Status == boardUnavailable {
+			b.unavailable++
+		}
+	}
+	if mapped > 0 && b.unavailable == mapped {
+		return oracleBoardBuild{}, errBoardPricesUnavailable
+	}
+	return b, nil
 }
 
 // oracleBoardFrom applies the same public-source gate as /v1/oracle/streams, then groups by full canonical identity.
@@ -157,24 +182,35 @@ func (s *Server) oracleBoardFrom(ctx context.Context, updates []canonical.Oracle
 
 type boardPair struct{ asset, quote string }
 
-// boardOurPrices reads our price once per distinct (asset, quote) spelling, a bounded number at a time.
+func boardFamily(asset, quote canonical.Asset) string {
+	return canonical.CanonicalAsset(asset).String() + "|" + canonical.CanonicalAsset(quote).String()
+}
+
+// boardOurPrices reads our price once per distinct (asset, quote) spelling. A family's spellings are read back to back, a bounded
+// number of families at a time, and re-read once if they disagree, so a bucket closing mid-family does not split one market.
 func (s *Server) boardOurPrices(ctx context.Context, pairs map[boardPair][2]canonical.Asset) map[boardPair]OracleBoardOurPrice {
+	families := map[string][]boardPair{}
 	ours := make(map[boardPair]OracleBoardOurPrice, len(pairs))
+	for k, p := range pairs {
+		f := boardFamily(p[0], p[1])
+		families[f] = append(families[f], k)
+		ours[k] = OracleBoardOurPrice{Status: boardUnavailable} // what a panicked read leaves
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, oracleBoardConcurrency)
-	for k, p := range pairs {
-		mu.Lock()
-		ours[k] = OracleBoardOurPrice{Status: boardUnavailable} // what a panicked read leaves
-		mu.Unlock()
+	for _, keys := range families {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
 			defer worker.Recover(s.logger, "api-oracle-board-price")
-			op := s.boardOurPrice(ctx, p[0], p[1])
+			got := s.readBoardFamily(ctx, keys, pairs)
+			if len(keys) > 1 && !sameBoardAnswer(got) {
+				got = s.readBoardFamily(ctx, keys, pairs)
+			}
 			mu.Lock()
-			ours[k] = op
+			maps.Copy(ours, got)
 			mu.Unlock()
 		}()
 	}
@@ -182,7 +218,28 @@ func (s *Server) boardOurPrices(ctx context.Context, pairs map[boardPair][2]cano
 	return ours
 }
 
-func (s *Server) groupBoard(kept []canonical.OracleUpdate, ours map[boardPair]OracleBoardOurPrice, monitored map[boardPair]bool, now time.Time) (map[string]*OracleBoardEntry, []string) {
+func (s *Server) readBoardFamily(ctx context.Context, keys []boardPair, pairs map[boardPair][2]canonical.Asset) map[boardPair]OracleBoardOurPrice {
+	got := make(map[boardPair]OracleBoardOurPrice, len(keys))
+	for _, k := range keys {
+		got[k] = s.boardOurPrice(ctx, pairs[k][0], pairs[k][1])
+	}
+	return got
+}
+
+func sameBoardAnswer(got map[boardPair]OracleBoardOurPrice) bool {
+	first := ""
+	for _, op := range got {
+		id := boardPriceIdentity(op)
+		if first == "" {
+			first = id
+		} else if id != first {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) groupBoard(kept []canonical.OracleUpdate, ours map[boardPair]OracleBoardOurPrice, monitored map[string]bool, now time.Time) (map[string]*OracleBoardEntry, []string) {
 	byKey := map[string]*OracleBoardEntry{}
 	var order []string
 	for _, u := range kept {
@@ -191,7 +248,7 @@ func (s *Server) groupBoard(kept []canonical.OracleUpdate, ours map[boardPair]Or
 		family := u.Asset.String() + "|" + u.Quote.String()
 		if mapped {
 			op = ours[boardPair{u.Asset.String(), u.Quote.String()}]
-			family = canonical.CanonicalAsset(u.Asset).String() + "|" + canonical.CanonicalAsset(u.Quote).String()
+			family = boardFamily(u.Asset, u.Quote)
 		}
 		// Spellings merge only when our price for them is the same answer: two markets stay two rows.
 		key := family + "|" + boardPriceIdentity(op)
@@ -209,7 +266,7 @@ func (s *Server) groupBoard(kept []canonical.OracleUpdate, ours map[boardPair]Or
 		if !slices.Contains(e.Spellings, u.Asset.String()) {
 			e.Spellings = append(e.Spellings, u.Asset.String())
 		}
-		if mapped && monitored[boardPair{u.Asset.String(), u.Quote.String()}] {
+		if mapped && monitored[family] {
 			e.DivergenceMonitored = true
 		}
 		e.Readings = append(e.Readings, boardReading(u, e.OurPrice, now))
@@ -365,17 +422,18 @@ func notIndependentReason(source string) string {
 	return ""
 }
 
-// divergenceBps is (oracle − ours) / ours × 10^4 in exact arithmetic, two places, truncated toward zero; false when ours is not a positive decimal.
+// divergenceBps is the divergence worker's (ours − oracle) / oracle in bps ([divergence.DeltaBps]), exact, two places truncated
+// toward zero; false when either price is not positive.
 func divergenceBps(raw *big.Int, decimals uint8, ours string) (string, bool) {
 	our, ok := new(big.Rat).SetString(ours)
 	if !ok || our.Sign() <= 0 || raw == nil {
 		return "", false
 	}
 	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
-	oracle := new(big.Rat).SetFrac(raw, scale)
-	d := new(big.Rat).Sub(oracle, our)
-	d.Quo(d, our)
-	d.Mul(d, big.NewRat(10000, 1))
+	d := divergence.DeltaBps(our, new(big.Rat).SetFrac(raw, scale))
+	if d == nil {
+		return "", false
+	}
 	return boardBpsString(d), true
 }
 
@@ -437,8 +495,8 @@ func preferCanonicalSpelling(spellings []string) string {
 }
 
 // divergenceMonitoredPairs is the set of (asset, quote) the divergence worker compared in the trailing 7d.
-func (s *Server) divergenceMonitoredPairs(ctx context.Context) map[boardPair]bool {
-	out := map[boardPair]bool{}
+func (s *Server) divergenceMonitoredPairs(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
 	if s.Divergences == nil {
 		return out
 	}
@@ -448,7 +506,11 @@ func (s *Server) divergenceMonitoredPairs(ctx context.Context) map[boardPair]boo
 		return out
 	}
 	for _, d := range rows {
-		out[boardPair{d.AssetID, d.QuoteID}] = true
+		a, aerr := canonical.ParseAsset(d.AssetID)
+		q, qerr := canonical.ParseAsset(d.QuoteID)
+		if aerr == nil && qerr == nil {
+			out[boardFamily(a, q)] = true
+		}
 	}
 	return out
 }

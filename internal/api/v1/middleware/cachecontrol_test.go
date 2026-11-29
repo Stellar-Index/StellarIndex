@@ -360,6 +360,16 @@ func TestPolicyForPath_OracleSEP40PassthroughsShareTheShortBand(t *testing.T) {
 	}
 }
 
+// TestPolicyForPath_OracleBoardTakesTheShortBand: the board serves /v1/price's scam- and exclusion-gated answer, so a withhold
+// flip must not wait out the /v1/oracle/ prefix's 300 s CDN band.
+func TestPolicyForPath_OracleBoardTakesTheShortBand(t *testing.T) {
+	for _, cdn := range []bool{true, false} {
+		if got, want := policyForPath("/v1/oracle/board", cdn), policyForPath("/v1/price", cdn); got != want {
+			t.Errorf("policyForPath(/v1/oracle/board, cdn=%v) = %q, want /v1/price's %q", cdn, got, want)
+		}
+	}
+}
+
 // TestPolicyForPath_PriceSharedTTLIsBoundedByTheProbe encodes why the shared TTL is 5 and not
 // 60: the probe's 150s freshness target (60s bucket + 30s CAGG end_offset + <=30s schedule +
 // runtime) absorbs a shared TTL only up to ~30s, beyond which a compliant origin breaks its SLA

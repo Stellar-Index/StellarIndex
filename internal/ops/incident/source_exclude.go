@@ -43,7 +43,8 @@ const ReadSideNote = "source-exclude: note:\n" +
 	"    exclusion covers on the token's dollar books or its oracle series is removed and counted in source_excluded_days; an\n" +
 	"    exclusion on a stablecoin's own fiat:USD book removes every member's day, counted in peg_unobserved_days; a new\n" +
 	"    exclusion can take the premium cache TTL, 10 minutes, plus the re-read and a rebuild to show; unreadable: the previous body keeps serving with\n" +
-	"    flags.stale until the set reads again, 503 if none was ever built). Every recompute or removal\n" +
+	"    flags.stale until the set reads again, 503 if none was ever built), /v1/oracle/board (our_price is /v1/price's answer:\n" +
+	"    withheld there, its status reads withheld and every divergence is null). Every recompute or removal\n" +
 	"    sets flags.fills_withheld_reason (CSV: X-StellarIndex-Flags).\n" +
 	"  BLUNT: cached values record no sources. ANY exclusion, pair-scoped too, withholds every cached multi-hop price and every\n" +
 	"    closed-bucket stream; a pair-scoped one also withholds every cached direct price whose base is either leg; a source-wide one\n" +
@@ -58,6 +59,7 @@ const ReadSideNote = "source-exclude: note:\n" +
 	"    /v1/price, batch, SEP-40, vwap, twap 45s (90s while unreadable); tip 15s; tip stream +1 tick; asset listing and\n" +
 	"    detail 15s, then uncached while an exclusion overlaps the last 7d2h, plus the edge/client life of a body served before;\n" +
 	"    /v1/price/at, /changes, /v1/history, /v1/ohlc, /v1/chart, since-inception: the 15s re-read plus a 30s client / 5s CDN cache.\n" +
+	"    /v1/oracle/board: the 15s re-read, its 60s fill, then a 30s client / 5s CDN cache.\n" +
 	"  NOT COVERED (may still include the source until lifted or aged out): /depeg, RWA assets/history,\n" +
 	"    /v1/observations + stream, /v1/oracle/latest, /v1/oracle/streams, /v1/markets + sources, /v1/pairs,\n" +
 	"    /v1/protocols + tvl USD, other /v1/lending/* USD (catalogue fallback), /v1/stablecoins, /v1/external/assets, /v1/aggregators,\n" +

@@ -568,6 +568,19 @@ func (s *Service) restoreWarningState(ctx context.Context, pairKey, cacheKey str
 	}
 }
 
+// DeltaPct is the divergence the worker records and alerts on: (ours − reference) / reference × 100.
+func DeltaPct(ours, ref float64) float64 { return (ours - ref) / ref * 100.0 }
+
+// DeltaBps is [DeltaPct] in exact arithmetic and basis points, for display surfaces that must not round; nil when ref is not positive.
+func DeltaBps(ours, ref *big.Rat) *big.Rat {
+	if ours == nil || ref == nil || ref.Sign() <= 0 {
+		return nil
+	}
+	d := new(big.Rat).Sub(ours, ref)
+	d.Quo(d, ref)
+	return d.Mul(d, big.NewRat(10000, 1))
+}
+
 // flushObservations persists one row per successful (pair, reference); failed references are skipped (already surfaced via the cache's Failures map).
 func (s *Service) flushObservations(
 	ctx context.Context,
@@ -583,7 +596,7 @@ func (s *Service) flushObservations(
 			// comparator's job.
 			continue
 		}
-		deltaPct := (ourPrice - refPrice) / refPrice * 100.0
+		deltaPct := DeltaPct(ourPrice, refPrice)
 		firing := absFloat(deltaPct) > s.threshold
 		// ADR-0003: OurPrice is our VWAP verbatim; the reference price and delta are float comparator outputs rendered shortest round-trip.
 		if err := s.sink.RecordObservation(ctx, ObservationRecord{

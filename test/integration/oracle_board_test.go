@@ -176,29 +176,30 @@ func TestOracleBoard_ProductionRead(t *testing.T) {
 		return nil, ""
 	}
 	btc := byID["crypto:BTC"]
-	for src, want := range map[string]string{"reflector-cex": "0.10", "redstone": "-1.00", "band": "25.00"} {
+	// (ours − oracle) / oracle × 10^4, the divergence worker's convention, truncated toward zero.
+	for src, want := range map[string]string{"reflector-cex": "-0.09", "redstone": "1.00", "band": "-24.93"} {
 		if got, _ := bps(btc, src); got != want {
 			t.Errorf("BTC %s bps = %#v, want %q", src, got, want)
 		}
 	}
-	if btc.SourceCount != 3 || btc.MaxAbs != "25.00" {
-		t.Errorf("BTC source_count=%d max=%#v, want 3 and \"25.00\" (pyth-onchain not served)", btc.SourceCount, btc.MaxAbs)
+	if btc.SourceCount != 3 || btc.MaxAbs != "24.93" {
+		t.Errorf("BTC source_count=%d max=%#v, want 3 and \"24.93\" (pyth-onchain not served)", btc.SourceCount, btc.MaxAbs)
 	}
 
 	x := byID[xlm]
 	if len(x.Spellings) != 2 || x.SourceCount != 3 {
 		t.Errorf("XLM spellings=%v sources=%d, want both spellings merged over 3 sources", x.Spellings, x.SourceCount)
 	}
-	if got, _ := bps(x, "band"); got != "-400.00" {
-		t.Errorf("XLM band bps = %#v, want -400.00", got)
+	if got, _ := bps(x, "band"); got != "416.66" {
+		t.Errorf("XLM band bps = %#v, want 416.66", got)
 	}
 	for _, r := range x.Readings {
 		if r.Source == "reflector-dex" && (r.Independent || r.NotIndependentWhy == nil || *r.NotIndependentWhy != "same_book") {
 			t.Errorf("reflector-dex reading = %+v, want independent=false same_book", r)
 		}
 	}
-	if x.MaxAbs != "400.00" {
-		t.Errorf("XLM max = %#v, want 400.00 (reflector-dex's 2000 bps is not independent)", x.MaxAbs)
+	if x.MaxAbs != "416.66" {
+		t.Errorf("XLM max = %#v, want 416.66 (reflector-dex's -1666.66 bps is not independent)", x.MaxAbs)
 	}
 
 	for id, want := range map[string]string{"crypto:USDC": "declared_peg", "crypto:ETH": "thin_withheld", "crypto:SOL": "stale", "crypto:DOGE": "stale", raw.String(): "unmapped"} {

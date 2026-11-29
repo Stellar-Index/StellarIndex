@@ -13765,242 +13765,6 @@
           ]
         },
         {
-          "name": "board",
-          "description": "",
-          "item": [
-            {
-              "name": "Every oracle-priced market beside our price, with divergence.",
-              "request": {
-                "name": "Every oracle-priced market beside our price, with divergence.",
-                "description": {
-                  "content": "Display-only. One entry per market any public oracle published in\nthe trailing 7 days (the `/v1/oracle/streams` read, same source\ngate: oracle-class, not retired, not redistribution-barred), ordered\nby `source_count` descending, ties by `asset_id` then `quote_id`.\nNot paginated; computed at most once per 60 s.\n\n`our_price` is the answer `/v1/price` gives for the entry, read\nthrough that handler. Assets are identified by full identity, never\nby code alone. Spellings of one asset (`native`, `crypto:XLM`) merge\ninto one entry only when our price for them is the same answer; two\ndifferent answers stay two entries, each labelled with `market`.\n`raw:<symbol>` streams are oracle-only entries (`mapped: false`).\n\n`divergence_bps` is (oracle − ours) / ours × 10000, exact, two places\ntruncated toward zero. It is null with a `reason` when there is\nnothing honest to compare: `unmapped`, `declared_peg`,\n`no_market_price`, `thin_withheld`, `withheld`, `unavailable`, or\n`stale` (our price is stale, or the reading is older than the\ndivergence worker's comparability ceiling). A reading that is one of\nour own inputs or reads the same book (`independent: false`) still\nshows its divergence but never counts toward `max_abs_divergence_bps`.\nThis listing does not drive alerts; `divergence_monitored` marks the\nmarkets the divergence worker compared in the trailing 7 days.\n",
-                  "type": "text/plain"
-                },
-                "url": {
-                  "path": [
-                    "oracle",
-                    "board"
-                  ],
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "query": [],
-                  "variable": []
-                },
-                "header": [
-                  {
-                    "key": "Accept",
-                    "value": "application/json"
-                  }
-                ],
-                "method": "GET",
-                "body": {},
-                "auth": null
-              },
-              "response": [
-                {
-                  "name": "The oracle board.",
-                  "originalRequest": {
-                    "url": {
-                      "path": [
-                        "oracle",
-                        "board"
-                      ],
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "query": [],
-                      "variable": []
-                    },
-                    "header": [
-                      {
-                        "key": "Accept",
-                        "value": "application/json"
-                      }
-                    ],
-                    "method": "GET",
-                    "body": {}
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"as_of\": \"<dateTime>\",\n  \"data\": {\n    \"entries\": [\n      {\n        \"asset_id\": \"<string>\",\n        \"quote_id\": \"<string>\",\n        \"name\": \"<string>\",\n        \"market\": \"<string>\",\n        \"spellings\": [\n          \"<string>\",\n          \"<string>\"\n        ],\n        \"mapped\": \"<boolean>\",\n        \"source_count\": \"<integer>\",\n        \"divergence_monitored\": \"<boolean>\",\n        \"our_price\": {\n          \"status\": \"declared_peg\",\n          \"price\": \"<string>\",\n          \"price_type\": \"<string>\",\n          \"observed_at\": \"<dateTime>\",\n          \"stale\": \"<boolean>\",\n          \"thin_market\": \"<boolean>\",\n          \"withheld_reason\": \"<string>\"\n        },\n        \"max_abs_divergence_bps\": \"<string>\",\n        \"readings\": [\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"consumer_copy\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"unavailable\",\n            \"credit\": \"<string>\"\n          },\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"our_input\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"unavailable\",\n            \"credit\": \"<string>\"\n          }\n        ]\n      },\n      {\n        \"asset_id\": \"<string>\",\n        \"quote_id\": \"<string>\",\n        \"name\": \"<string>\",\n        \"market\": \"<string>\",\n        \"spellings\": [\n          \"<string>\",\n          \"<string>\"\n        ],\n        \"mapped\": \"<boolean>\",\n        \"source_count\": \"<integer>\",\n        \"divergence_monitored\": \"<boolean>\",\n        \"our_price\": {\n          \"status\": \"unavailable\",\n          \"price\": \"<string>\",\n          \"price_type\": \"<string>\",\n          \"observed_at\": \"<dateTime>\",\n          \"stale\": \"<boolean>\",\n          \"thin_market\": \"<boolean>\",\n          \"withheld_reason\": \"<string>\"\n        },\n        \"max_abs_divergence_bps\": \"<string>\",\n        \"readings\": [\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"same_book\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"declared_peg\",\n            \"credit\": \"<string>\"\n          },\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"our_input\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"withheld\",\n            \"credit\": \"<string>\"\n          }\n        ]\n      }\n    ]\n  },\n  \"flags\": {\n    \"stale\": false,\n    \"reduced_redundancy\": false,\n    \"triangulated\": false,\n    \"divergence_warning\": false,\n    \"divergence_checked\": false,\n    \"frozen\": false,\n    \"frozen_checked\": false,\n    \"single_source\": false,\n    \"thin_market\": false,\n    \"diverged\": false,\n    \"rerouted\": false,\n    \"pivot_unverified\": false,\n    \"proxy_deviation\": false,\n    \"proxy_deviation_unchecked\": false,\n    \"unverified_ticker_collision\": false,\n    \"truncated\": false,\n    \"filters_ignored\": [\n      \"<string>\",\n      \"<string>\"\n    ],\n    \"includes_unread\": [\n      \"<string>\",\n      \"<string>\"\n    ],\n    \"fills_withheld_reason\": \"source_excluded\",\n    \"outside_coverage\": false,\n    \"under_review\": false,\n    \"detectors_partial\": false\n  },\n  \"coverage_from\": \"<dateTime>\",\n  \"sources\": [\n    \"<string>\",\n    \"<string>\"\n  ],\n  \"under_review_reason\": \"<string>\"\n}",
-                  "cookie": [],
-                  "_postman_previewlanguage": "json"
-                },
-                {
-                  "name": "429 from either of the two independent gates that share this status on a metered route: the per-tier rate limiter (see `Retry-After` + `X-RateLimit-*` below) or, on Postgres-backed keys with a monthly cap, the MonthlyQuota middleware — which runs BEFORE the rate limiter in the same chain (see `middleware/doc.go`) and can 429 first. The two are distinguished by `type`/`title` in the body: see the `monthlyQuotaExceeded` and `monthlyQuotaUnavailable` examples below (or `#/components/responses/MonthlyQuotaExceeded` and `#/components/responses/MonthlyQuotaUnavailable`, documented standalone for the same shapes).",
-                  "originalRequest": {
-                    "url": {
-                      "path": [
-                        "oracle",
-                        "board"
-                      ],
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "query": [],
-                      "variable": []
-                    },
-                    "header": [
-                      {
-                        "key": "Accept",
-                        "value": "application/problem+json"
-                      }
-                    ],
-                    "method": "GET",
-                    "body": {}
-                  },
-                  "status": "Too Many Requests",
-                  "code": 429,
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/problem+json"
-                    },
-                    {
-                      "disabled": false,
-                      "description": {
-                        "content": "Seconds until the caller can retry. Always present on both MonthlyQuota shapes — `monthly-quota-exceeded` (seconds to the 1st UTC of next month, when the counter resets) and `monthly-quota-unavailable` (the fail-open dwell window); absent from a rate-limit 429 unless the limiter sets it.",
-                        "type": "text/plain"
-                      },
-                      "key": "Retry-After",
-                      "value": "<integer>"
-                    },
-                    {
-                      "disabled": false,
-                      "description": {
-                        "content": "Request budget for the caller's tier in the current fixed window (per-key override applied when one is set). Rate-limit 429s only.",
-                        "type": "text/plain"
-                      },
-                      "key": "X-RateLimit-Limit",
-                      "value": "<integer>"
-                    },
-                    {
-                      "disabled": false,
-                      "description": {
-                        "content": "Requests left in the current window AFTER this request. 0 means the next request in this window will be 429'd. Rate-limit 429s only.",
-                        "type": "text/plain"
-                      },
-                      "key": "X-RateLimit-Remaining",
-                      "value": "<integer>"
-                    },
-                    {
-                      "disabled": false,
-                      "description": {
-                        "content": "Unix-epoch seconds at which the current fixed-window bucket resets. Clients compute `seconds_until_reset = X-RateLimit-Reset - now` to back off proactively (GitHub / Twitter header semantics). All three X-RateLimit-* headers ride every response the rate limiter evaluates — 2xx included, not just 429s — except a GET/HEAD response whose Cache-Control lets a shared cache reuse it without revalidating (the `public` bands), which omits them and X-Request-ID so a CDN cannot replay one caller's values to another. They are also absent on deployments running without a rate limiter and on requests served fail-open during a Redis outage.",
-                        "type": "text/plain"
-                      },
-                      "key": "X-RateLimit-Reset",
-                      "value": "<integer>"
-                    },
-                    {
-                      "disabled": false,
-                      "description": {
-                        "content": "The account's monthly request cap. Present only on a MonthlyQuota-shaped 429 (both `monthly-quota-exceeded` and `monthly-quota-unavailable`).",
-                        "type": "text/plain"
-                      },
-                      "key": "X-StellarIndex-Monthly-Quota",
-                      "value": "<long>"
-                    },
-                    {
-                      "disabled": false,
-                      "description": {
-                        "content": "Month-to-date request count that triggered the cap. Present only on `monthly-quota-exceeded`; omitted on `monthly-quota-unavailable` (the counter read failed, so there is no honest value to report).",
-                        "type": "text/plain"
-                      },
-                      "key": "X-StellarIndex-Monthly-Used",
-                      "value": "<long>"
-                    }
-                  ],
-                  "body": "{\n  \"type\": \"<uri>\",\n  \"title\": \"<string>\",\n  \"status\": \"<integer>\",\n  \"detail\": \"<string>\",\n  \"instance\": \"<string>\",\n  \"request_id\": \"<string>\",\n  \"coverage_from\": \"<dateTime>\",\n  \"outside_coverage\": \"<boolean>\",\n  \"monthly_quota\": \"<long>\",\n  \"month_to_date\": \"<long>\",\n  \"substance\": {\n    \"base\": \"<string>\",\n    \"quote\": \"<string>\",\n    \"window_seconds\": \"<long>\",\n    \"measured_at\": \"<dateTime>\",\n    \"volume_usd\": \"<string>\",\n    \"buckets\": \"<long>\",\n    \"valued_buckets\": \"<long>\",\n    \"span_seconds\": \"<long>\",\n    \"floor\": {\n      \"min_volume_usd\": \"<string>\",\n      \"min_buckets\": \"<long>\",\n      \"min_span_seconds\": \"<long>\"\n    },\n    \"failed\": \"span\",\n    \"window_end\": \"<dateTime>\"\n  },\n  \"reason\": \"upstream_leg\"\n}",
-                  "cookie": [],
-                  "_postman_previewlanguage": "json"
-                },
-                {
-                  "name": "Internal error. Body includes the request_id for correlation.",
-                  "originalRequest": {
-                    "url": {
-                      "path": [
-                        "oracle",
-                        "board"
-                      ],
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "query": [],
-                      "variable": []
-                    },
-                    "header": [
-                      {
-                        "key": "Accept",
-                        "value": "application/problem+json"
-                      }
-                    ],
-                    "method": "GET",
-                    "body": {}
-                  },
-                  "status": "Internal Server Error",
-                  "code": 500,
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/problem+json"
-                    }
-                  ],
-                  "body": "{\n  \"type\": \"<uri>\",\n  \"title\": \"<string>\",\n  \"status\": \"<integer>\",\n  \"detail\": \"<string>\",\n  \"instance\": \"<string>\",\n  \"request_id\": \"<string>\",\n  \"coverage_from\": \"<dateTime>\",\n  \"outside_coverage\": \"<boolean>\",\n  \"monthly_quota\": \"<long>\",\n  \"month_to_date\": \"<long>\",\n  \"substance\": {\n    \"base\": \"<string>\",\n    \"quote\": \"<string>\",\n    \"window_seconds\": \"<long>\",\n    \"measured_at\": \"<dateTime>\",\n    \"volume_usd\": \"<string>\",\n    \"buckets\": \"<long>\",\n    \"valued_buckets\": \"<long>\",\n    \"span_seconds\": \"<long>\",\n    \"floor\": {\n      \"min_volume_usd\": \"<string>\",\n      \"min_buckets\": \"<long>\",\n      \"min_span_seconds\": \"<long>\"\n    },\n    \"failed\": \"span\",\n    \"window_end\": \"<dateTime>\"\n  },\n  \"reason\": \"upstream_leg\"\n}",
-                  "cookie": [],
-                  "_postman_previewlanguage": "json"
-                },
-                {
-                  "name": "Server is degraded (dependency outage, rate limiter unavailable, startup, shutdown).",
-                  "originalRequest": {
-                    "url": {
-                      "path": [
-                        "oracle",
-                        "board"
-                      ],
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "query": [],
-                      "variable": []
-                    },
-                    "header": [
-                      {
-                        "key": "Accept",
-                        "value": "application/problem+json"
-                      }
-                    ],
-                    "method": "GET",
-                    "body": {}
-                  },
-                  "status": "Service Unavailable",
-                  "code": 503,
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/problem+json"
-                    }
-                  ],
-                  "body": "{\n  \"type\": \"<uri>\",\n  \"title\": \"<string>\",\n  \"status\": \"<integer>\",\n  \"detail\": \"<string>\",\n  \"instance\": \"<string>\",\n  \"request_id\": \"<string>\",\n  \"coverage_from\": \"<dateTime>\",\n  \"outside_coverage\": \"<boolean>\",\n  \"monthly_quota\": \"<long>\",\n  \"month_to_date\": \"<long>\",\n  \"substance\": {\n    \"base\": \"<string>\",\n    \"quote\": \"<string>\",\n    \"window_seconds\": \"<long>\",\n    \"measured_at\": \"<dateTime>\",\n    \"volume_usd\": \"<string>\",\n    \"buckets\": \"<long>\",\n    \"valued_buckets\": \"<long>\",\n    \"span_seconds\": \"<long>\",\n    \"floor\": {\n      \"min_volume_usd\": \"<string>\",\n      \"min_buckets\": \"<long>\",\n      \"min_span_seconds\": \"<long>\"\n    },\n    \"failed\": \"span\",\n    \"window_end\": \"<dateTime>\"\n  },\n  \"reason\": \"upstream_leg\"\n}",
-                  "cookie": [],
-                  "_postman_previewlanguage": "json"
-                }
-              ],
-              "event": [],
-              "protocolProfileBehavior": {
-                "disableBodyPruning": true
-              }
-            }
-          ]
-        },
-        {
           "name": "lastprice",
           "description": "",
           "item": [
@@ -15223,6 +14987,242 @@
                           "value": "<string>"
                         }
                       ],
+                      "variable": []
+                    },
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/problem+json"
+                      }
+                    ],
+                    "method": "GET",
+                    "body": {}
+                  },
+                  "status": "Service Unavailable",
+                  "code": 503,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json"
+                    }
+                  ],
+                  "body": "{\n  \"type\": \"<uri>\",\n  \"title\": \"<string>\",\n  \"status\": \"<integer>\",\n  \"detail\": \"<string>\",\n  \"instance\": \"<string>\",\n  \"request_id\": \"<string>\",\n  \"coverage_from\": \"<dateTime>\",\n  \"outside_coverage\": \"<boolean>\",\n  \"monthly_quota\": \"<long>\",\n  \"month_to_date\": \"<long>\",\n  \"substance\": {\n    \"base\": \"<string>\",\n    \"quote\": \"<string>\",\n    \"window_seconds\": \"<long>\",\n    \"measured_at\": \"<dateTime>\",\n    \"volume_usd\": \"<string>\",\n    \"buckets\": \"<long>\",\n    \"valued_buckets\": \"<long>\",\n    \"span_seconds\": \"<long>\",\n    \"floor\": {\n      \"min_volume_usd\": \"<string>\",\n      \"min_buckets\": \"<long>\",\n      \"min_span_seconds\": \"<long>\"\n    },\n    \"failed\": \"span\",\n    \"window_end\": \"<dateTime>\"\n  },\n  \"reason\": \"upstream_leg\"\n}",
+                  "cookie": [],
+                  "_postman_previewlanguage": "json"
+                }
+              ],
+              "event": [],
+              "protocolProfileBehavior": {
+                "disableBodyPruning": true
+              }
+            }
+          ]
+        },
+        {
+          "name": "board",
+          "description": "",
+          "item": [
+            {
+              "name": "Every oracle-priced market beside our price, with divergence.",
+              "request": {
+                "name": "Every oracle-priced market beside our price, with divergence.",
+                "description": {
+                  "content": "Display-only. One entry per market any public oracle published in\nthe trailing 7 days (the `/v1/oracle/streams` read, same source\ngate: oracle-class, not retired, not redistribution-barred), ordered\nby `source_count` descending, ties by `asset_id` then `quote_id`.\nNot paginated; computed at most once per 60 s and served on the\n`/v1/price` cache band. A board past its life is served with\n`flags.stale` and its own fill time as `as_of` while it refreshes;\n`flags.degraded` means some markets' price reads failed\n(`our_price.status: unavailable`). If every read fails it is a 503.\n\n`our_price` is the answer `/v1/price` gives for the entry, read\nthrough that handler. Assets are identified by full identity, never\nby code alone. Spellings of one asset (`native`, `crypto:XLM`) merge\ninto one entry only when our price for them is the same answer; two\ndifferent answers stay two entries, each labelled with `market`.\n`raw:<symbol>` streams are oracle-only entries (`mapped: false`).\n\n`divergence_bps` is (ours − oracle) / oracle × 10000, the same sign\nand denominator as `/v1/divergence`'s `delta_pct` (positive: our\nprice is above the oracle's), exact, two places truncated toward\nzero. It is null with a `reason` when there is\nnothing honest to compare: `unmapped`, `declared_peg`,\n`no_market_price`, `thin_withheld`, `withheld`, `unavailable`, or\n`stale` (our price is stale, or the reading is older than the\ndivergence worker's comparability ceiling). A reading that is one of\nour own inputs or reads the same book (`independent: false`) still\nshows its divergence but never counts toward `max_abs_divergence_bps`.\nThis listing does not drive alerts; `divergence_monitored` marks the\nmarkets the divergence worker compared in the trailing 7 days.\n",
+                  "type": "text/plain"
+                },
+                "url": {
+                  "path": [
+                    "oracle",
+                    "board"
+                  ],
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "query": [],
+                  "variable": []
+                },
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  }
+                ],
+                "method": "GET",
+                "body": {},
+                "auth": null
+              },
+              "response": [
+                {
+                  "name": "The oracle board.",
+                  "originalRequest": {
+                    "url": {
+                      "path": [
+                        "oracle",
+                        "board"
+                      ],
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "query": [],
+                      "variable": []
+                    },
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/json"
+                      }
+                    ],
+                    "method": "GET",
+                    "body": {}
+                  },
+                  "status": "OK",
+                  "code": 200,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/json"
+                    }
+                  ],
+                  "body": "{\n  \"as_of\": \"<dateTime>\",\n  \"data\": {\n    \"entries\": [\n      {\n        \"asset_id\": \"<string>\",\n        \"quote_id\": \"<string>\",\n        \"name\": \"<string>\",\n        \"market\": \"<string>\",\n        \"spellings\": [\n          \"<string>\",\n          \"<string>\"\n        ],\n        \"mapped\": \"<boolean>\",\n        \"source_count\": \"<integer>\",\n        \"divergence_monitored\": \"<boolean>\",\n        \"our_price\": {\n          \"status\": \"declared_peg\",\n          \"price\": \"<string>\",\n          \"price_type\": \"<string>\",\n          \"observed_at\": \"<dateTime>\",\n          \"stale\": \"<boolean>\",\n          \"thin_market\": \"<boolean>\",\n          \"withheld_reason\": \"<string>\"\n        },\n        \"max_abs_divergence_bps\": \"<string>\",\n        \"readings\": [\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"our_input\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"no_market_price\",\n            \"credit\": \"<string>\"\n          },\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"consumer_copy\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"withheld\",\n            \"credit\": \"<string>\"\n          }\n        ]\n      },\n      {\n        \"asset_id\": \"<string>\",\n        \"quote_id\": \"<string>\",\n        \"name\": \"<string>\",\n        \"market\": \"<string>\",\n        \"spellings\": [\n          \"<string>\",\n          \"<string>\"\n        ],\n        \"mapped\": \"<boolean>\",\n        \"source_count\": \"<integer>\",\n        \"divergence_monitored\": \"<boolean>\",\n        \"our_price\": {\n          \"status\": \"thin_withheld\",\n          \"price\": \"<string>\",\n          \"price_type\": \"<string>\",\n          \"observed_at\": \"<dateTime>\",\n          \"stale\": \"<boolean>\",\n          \"thin_market\": \"<boolean>\",\n          \"withheld_reason\": \"<string>\"\n        },\n        \"max_abs_divergence_bps\": \"<string>\",\n        \"readings\": [\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"our_input\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"declared_peg\",\n            \"credit\": \"<string>\"\n          },\n          {\n            \"source\": \"<string>\",\n            \"asset_id\": \"<string>\",\n            \"price\": \"<string>\",\n            \"observed_at\": \"<dateTime>\",\n            \"age_seconds\": \"<long>\",\n            \"stale\": \"<boolean>\",\n            \"independent\": \"<boolean>\",\n            \"not_independent_reason\": \"our_input\",\n            \"divergence_bps\": \"<string>\",\n            \"reason\": \"declared_peg\",\n            \"credit\": \"<string>\"\n          }\n        ]\n      }\n    ]\n  },\n  \"flags\": {\n    \"stale\": false,\n    \"reduced_redundancy\": false,\n    \"triangulated\": false,\n    \"divergence_warning\": false,\n    \"divergence_checked\": false,\n    \"frozen\": false,\n    \"frozen_checked\": false,\n    \"single_source\": false,\n    \"thin_market\": false,\n    \"diverged\": false,\n    \"rerouted\": false,\n    \"pivot_unverified\": false,\n    \"proxy_deviation\": false,\n    \"proxy_deviation_unchecked\": false,\n    \"unverified_ticker_collision\": false,\n    \"truncated\": false,\n    \"filters_ignored\": [\n      \"<string>\",\n      \"<string>\"\n    ],\n    \"includes_unread\": [\n      \"<string>\",\n      \"<string>\"\n    ],\n    \"fills_withheld_reason\": \"source_excluded\",\n    \"outside_coverage\": false,\n    \"under_review\": false,\n    \"detectors_partial\": false\n  },\n  \"coverage_from\": \"<dateTime>\",\n  \"sources\": [\n    \"<string>\",\n    \"<string>\"\n  ],\n  \"under_review_reason\": \"<string>\"\n}",
+                  "cookie": [],
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "name": "429 from either of the two independent gates that share this status on a metered route: the per-tier rate limiter (see `Retry-After` + `X-RateLimit-*` below) or, on Postgres-backed keys with a monthly cap, the MonthlyQuota middleware — which runs BEFORE the rate limiter in the same chain (see `middleware/doc.go`) and can 429 first. The two are distinguished by `type`/`title` in the body: see the `monthlyQuotaExceeded` and `monthlyQuotaUnavailable` examples below (or `#/components/responses/MonthlyQuotaExceeded` and `#/components/responses/MonthlyQuotaUnavailable`, documented standalone for the same shapes).",
+                  "originalRequest": {
+                    "url": {
+                      "path": [
+                        "oracle",
+                        "board"
+                      ],
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "query": [],
+                      "variable": []
+                    },
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/problem+json"
+                      }
+                    ],
+                    "method": "GET",
+                    "body": {}
+                  },
+                  "status": "Too Many Requests",
+                  "code": 429,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json"
+                    },
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "Seconds until the caller can retry. Always present on both MonthlyQuota shapes — `monthly-quota-exceeded` (seconds to the 1st UTC of next month, when the counter resets) and `monthly-quota-unavailable` (the fail-open dwell window); absent from a rate-limit 429 unless the limiter sets it.",
+                        "type": "text/plain"
+                      },
+                      "key": "Retry-After",
+                      "value": "<integer>"
+                    },
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "Request budget for the caller's tier in the current fixed window (per-key override applied when one is set). Rate-limit 429s only.",
+                        "type": "text/plain"
+                      },
+                      "key": "X-RateLimit-Limit",
+                      "value": "<integer>"
+                    },
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "Requests left in the current window AFTER this request. 0 means the next request in this window will be 429'd. Rate-limit 429s only.",
+                        "type": "text/plain"
+                      },
+                      "key": "X-RateLimit-Remaining",
+                      "value": "<integer>"
+                    },
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "Unix-epoch seconds at which the current fixed-window bucket resets. Clients compute `seconds_until_reset = X-RateLimit-Reset - now` to back off proactively (GitHub / Twitter header semantics). All three X-RateLimit-* headers ride every response the rate limiter evaluates — 2xx included, not just 429s — except a GET/HEAD response whose Cache-Control lets a shared cache reuse it without revalidating (the `public` bands), which omits them and X-Request-ID so a CDN cannot replay one caller's values to another. They are also absent on deployments running without a rate limiter and on requests served fail-open during a Redis outage.",
+                        "type": "text/plain"
+                      },
+                      "key": "X-RateLimit-Reset",
+                      "value": "<integer>"
+                    },
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "The account's monthly request cap. Present only on a MonthlyQuota-shaped 429 (both `monthly-quota-exceeded` and `monthly-quota-unavailable`).",
+                        "type": "text/plain"
+                      },
+                      "key": "X-StellarIndex-Monthly-Quota",
+                      "value": "<long>"
+                    },
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "Month-to-date request count that triggered the cap. Present only on `monthly-quota-exceeded`; omitted on `monthly-quota-unavailable` (the counter read failed, so there is no honest value to report).",
+                        "type": "text/plain"
+                      },
+                      "key": "X-StellarIndex-Monthly-Used",
+                      "value": "<long>"
+                    }
+                  ],
+                  "body": "{\n  \"type\": \"<uri>\",\n  \"title\": \"<string>\",\n  \"status\": \"<integer>\",\n  \"detail\": \"<string>\",\n  \"instance\": \"<string>\",\n  \"request_id\": \"<string>\",\n  \"coverage_from\": \"<dateTime>\",\n  \"outside_coverage\": \"<boolean>\",\n  \"monthly_quota\": \"<long>\",\n  \"month_to_date\": \"<long>\",\n  \"substance\": {\n    \"base\": \"<string>\",\n    \"quote\": \"<string>\",\n    \"window_seconds\": \"<long>\",\n    \"measured_at\": \"<dateTime>\",\n    \"volume_usd\": \"<string>\",\n    \"buckets\": \"<long>\",\n    \"valued_buckets\": \"<long>\",\n    \"span_seconds\": \"<long>\",\n    \"floor\": {\n      \"min_volume_usd\": \"<string>\",\n      \"min_buckets\": \"<long>\",\n      \"min_span_seconds\": \"<long>\"\n    },\n    \"failed\": \"span\",\n    \"window_end\": \"<dateTime>\"\n  },\n  \"reason\": \"upstream_leg\"\n}",
+                  "cookie": [],
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "name": "Internal error. Body includes the request_id for correlation.",
+                  "originalRequest": {
+                    "url": {
+                      "path": [
+                        "oracle",
+                        "board"
+                      ],
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "query": [],
+                      "variable": []
+                    },
+                    "header": [
+                      {
+                        "key": "Accept",
+                        "value": "application/problem+json"
+                      }
+                    ],
+                    "method": "GET",
+                    "body": {}
+                  },
+                  "status": "Internal Server Error",
+                  "code": 500,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json"
+                    }
+                  ],
+                  "body": "{\n  \"type\": \"<uri>\",\n  \"title\": \"<string>\",\n  \"status\": \"<integer>\",\n  \"detail\": \"<string>\",\n  \"instance\": \"<string>\",\n  \"request_id\": \"<string>\",\n  \"coverage_from\": \"<dateTime>\",\n  \"outside_coverage\": \"<boolean>\",\n  \"monthly_quota\": \"<long>\",\n  \"month_to_date\": \"<long>\",\n  \"substance\": {\n    \"base\": \"<string>\",\n    \"quote\": \"<string>\",\n    \"window_seconds\": \"<long>\",\n    \"measured_at\": \"<dateTime>\",\n    \"volume_usd\": \"<string>\",\n    \"buckets\": \"<long>\",\n    \"valued_buckets\": \"<long>\",\n    \"span_seconds\": \"<long>\",\n    \"floor\": {\n      \"min_volume_usd\": \"<string>\",\n      \"min_buckets\": \"<long>\",\n      \"min_span_seconds\": \"<long>\"\n    },\n    \"failed\": \"span\",\n    \"window_end\": \"<dateTime>\"\n  },\n  \"reason\": \"upstream_leg\"\n}",
+                  "cookie": [],
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "name": "Server is degraded (dependency outage, rate limiter unavailable, startup, shutdown).",
+                  "originalRequest": {
+                    "url": {
+                      "path": [
+                        "oracle",
+                        "board"
+                      ],
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "query": [],
                       "variable": []
                     },
                     "header": [
