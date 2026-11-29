@@ -301,6 +301,14 @@ func eqSpecs() []eqSpec {
 		name: "fallback-unmeasured", ids: []string{fbBurst, "native", "crypto:BTC"}, quotes: usd, thin: both,
 		build: func(t *testing.T) v1.Options { return fbOptions(t, issDownStore{}) },
 	}, {
+		// A fiat cross with no fixing inside the lookback: both routes withhold it, neither serves the old rate.
+		name: "fx-lapsed", ids: []string{"fiat:EUR"}, quotes: usd, thin: off,
+		build: func(t *testing.T) v1.Options {
+			o := eqUniverseOptions(t)
+			o.FXFixings = fixingsOf()
+			return o
+		},
+	}, {
 		name: "composite-meta", ids: []string{eqID("DIRC"), eqID("TRIA"), eqID("FRZH")}, quotes: []string{"fiat:USD", "fiat:EUR"},
 		thin: off,
 		build: func(t *testing.T) v1.Options {
@@ -542,7 +550,8 @@ func eqAnchors() map[string]string {
 		eqKey("universe", eqID("UNRD"), "fiat:USD", false):            "unread",
 		eqKey("universe", "native", "fiat:USD", false):                "served",
 		eqKey("universe", "crypto:XLM", "fiat:USD", false):            "served",
-		eqKey("universe", "fiat:EUR", "fiat:USD", false):              "served flag:triangulated=true",
+		eqKey("universe", "fiat:EUR", "fiat:USD", false):              `served flag:triangulated=true price_type="reference_rate"`,
+		eqKey("fx-lapsed", "fiat:EUR", "fiat:USD", false):             "withheld",
 		eqKey("universe", usdcPeg.String(), "fiat:USD", false):        "served",
 		eqKey("universe", "raw:BTC", "fiat:USD", false):               "bad_request",
 		eqKey("universe", "@@@", "fiat:USD", false):                   "bad_request",
