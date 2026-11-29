@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -86,6 +87,68 @@ func TestFillFromMinuteSums_WatermarkBeforeWindowStart(t *testing.T) {
 	}
 }
 
+// A wide seam minute (the one the cap cut inside) holding more rows than one capped read: it is paged to the end, so the window is
+// whole and matches the uncapped read.
+func TestFillFromMinuteSums_SeamMinutePastTheCapResolves(t *testing.T) {
+	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
+	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	raw := busyWindow(t, pair, from)
+	seam := from.Add(54 * time.Minute) // the five minutes after it hold 90 rows
+	for i := 0; i < 450; i++ {         // 450 + 18 rows in the seam minute against a cap of 100
+		tr := makeTradeOn(t, pair, "binance", 1_0000000+int64(i), 1_000_000+int64(i%5), seam.Add(time.Duration(i%60)*time.Second))
+		tr.OpIndex = uint32(500_000 + i)
+		raw = append(raw, tr)
+	}
+	evil := makeTradeOn(t, pair, "sdex", 1_0000000, 3_000_000, seam.Add(59*time.Second))
+	evil.OpIndex = 999999
+	raw = append(raw, evil)
+	s := &sumsStore{raw: raw, watermark: to}
+	if cf := oldestOfCappedRead(t, s, pair, from, to, 100); !cf.Truncate(time.Minute).Equal(seam) {
+		t.Fatalf("fixture: the cap must cut inside the seam minute %v, got %v", seam, cf)
+	}
+	o := coverageOrch(t, s, 100, 4)
+	if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
+		t.Fatalf("coveredFrom = %v; want the whole window", cf)
+	}
+}
+
+// Within one pair's refresh its windows read a wide minute once: the 1h and 24h legs of a burst, and a repeat of either, cost the
+// store the same TradesInMinutes reads as the 24h leg alone and serve the same rows. Outside a refresh nothing is memoised.
+func TestFillFromMinuteSums_WideMinutesMemoisedPerPair(t *testing.T) {
+	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
+	to := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	from := to.Add(-time.Hour)
+	run := func(memo bool) (int, []string) {
+		s := &sumsStore{raw: burstWindowOf(t, pair, from, 5), watermark: to} // 40,095 wide rows: both windows come out whole
+		o := coverageOrch(t, s, 10_000, 4)
+		if memo {
+			o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
+		}
+		var vwaps []string
+		for _, w := range []time.Duration{24 * time.Hour, time.Hour, 24 * time.Hour, time.Hour} {
+			got, weights, cf, err := o.fetchTradesDetectTruncation(context.Background(), pair, pair, w, to.Add(-w), to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := o.computeNormalizedVWAP(got, pair)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vwaps = append(vwaps, fmt.Sprintf("%s cf=%v n=%d", v.RatString(), cf, tradeCount(got, weights)))
+		}
+		return s.minuteReads, vwaps
+	}
+	plainReads, plain := run(false)
+	memoReads, memo := run(true)
+	if strings.Join(plain, ";") != strings.Join(memo, ";") {
+		t.Fatalf("memoised windows serve %v, unmemoised %v", memo, plain)
+	}
+	if memoReads == 0 || memoReads*4 != plainReads {
+		t.Errorf("TradesInMinutes reads: %d memoised, %d without; want the four windows to cost one window's", memoReads, plainReads)
+	}
+}
+
 // A wide seam minute (the one the cap cut inside) that cannot be re-read would end coverage after the plain capped read; the
 // leg keeps the capped read instead, so the fill never serves less than it.
 func TestFillFromMinuteSums_UnresolvedSeamMinuteKeepsCappedRead(t *testing.T) {
@@ -103,7 +166,7 @@ func TestFillFromMinuteSums_UnresolvedSeamMinuteKeepsCappedRead(t *testing.T) {
 	o := coverageOrch(t, s, 100, 4)
 	var logs bytes.Buffer
 	o.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h")
+	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h", wideCauseReadError)
 	before := testutil.ToFloat64(wideCtr)
 
 	got, weights, coveredFrom, err := o.fetchTradesDetectTruncation(context.Background(), pair, pair, time.Hour, from, to)

@@ -66,7 +66,7 @@ func TestTradesInMinutes_MatchesPerMinuteRangeReads(t *testing.T) {
 		t.Fatal("fixture: no rows in the listed minutes")
 	}
 	for _, limit := range []int{1000, 5} {
-		got, err := store.TradesInMinutes(ctx, pair, minutes, limit)
+		got, err := store.TradesInMinutes(ctx, pair, minutes, timescale.TradeKey{}, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +86,28 @@ func TestTradesInMinutes_MatchesPerMinuteRangeReads(t *testing.T) {
 			}
 		}
 	}
-	if _, err := store.TradesInMinutes(ctx, pair, []time.Time{m0.Add(time.Second)}, 10); err == nil {
+	// Paged on the primary key, the minutes come back whole, each row once, in order.
+	var paged []string
+	var before timescale.TradeKey
+	for {
+		page, err := store.TradesInMinutes(ctx, pair, minutes, before, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := make([]string, 0, len(page))
+		for _, g := range page {
+			keys = append(keys, g.ID()+"|"+g.BaseAmount.String()+"|"+g.QuoteAmount.String())
+		}
+		paged = append(keys, paged...)
+		if len(page) < 4 {
+			break
+		}
+		before = timescale.KeyOf(&page[0])
+	}
+	if strings.Join(paged, "\n") != strings.Join(want, "\n") {
+		t.Errorf("paged read:\n%s\nwant:\n%s", strings.Join(paged, "\n"), strings.Join(want, "\n"))
+	}
+	if _, err := store.TradesInMinutes(ctx, pair, []time.Time{m0.Add(time.Second)}, timescale.TradeKey{}, 10); err == nil {
 		t.Error("a minute not on the minute: want an error")
 	}
 }
@@ -170,7 +191,7 @@ func TestTradesInMinutes_PlanProbesEachMinute(t *testing.T) {
 		var raw string
 		if err := db.QueryRowContext(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+timescale.TradesInMinutesQuery,
 			pair.Base.String(), pair.Quote.String(), minutes, minutes[0], minutes[n-1].Add(time.Minute), 10000, "upshift",
-			"0.01").Scan(&raw); err != nil {
+			"0.01", minutes[n-1].Add(time.Minute), 0, "", 0, "").Scan(&raw); err != nil {
 			t.Fatalf("EXPLAIN: %v", err)
 		}
 		var doc []struct {
@@ -302,7 +323,7 @@ func TestTradesInMinutes_PlanProbesEachMinute(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = rows.Close()
-		got, err := store.TradesInMinutes(ctx, pair, minutes, limit)
+		got, err := store.TradesInMinutes(ctx, pair, minutes, timescale.TradeKey{}, limit)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -410,6 +410,11 @@ type Orchestrator struct {
 	// a Tick (no memo); rebuilt every Tick; same lock-free invariant as prevVWAPs.
 	tickLiveTails map[string][]timescale.TradeMinuteSum
 
+	// pairWideMinutes holds the raw rows of the wide minutes resolved for the pair being refreshed, per fetch pair and minute
+	// ([Orchestrator.resolveWideMinutes]), so its windows read a burst once. Reset per pair to bound what it holds; nil outside
+	// refreshAllPairs (no memo); same lock-free invariant as prevVWAPs.
+	pairWideMinutes map[string]map[time.Time][]canonical.Trade
+
 	// lastCompositeUnavailable is the last logged unavailable cause per `<pair>:<window>`, so the cause is logged at Info when it changes
 	// rather than every tick. Persists across ticks; same lock-free invariant as prevVWAPs.
 	lastCompositeUnavailable map[string]string
@@ -615,7 +620,9 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 
 // refreshAllPairs runs the per-(pair, window) refresh in refreshOrder. hadError reports a skipped failed refresh; err is non-nil only when ctx ended early.
 func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadError bool, err error) {
+	defer func() { o.pairWideMinutes = nil }()
 	for _, pair := range o.refreshOrder {
+		o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
 		for _, window := range o.cfg.Windows {
 			if err := ctx.Err(); err != nil {
 				return hadError, err
