@@ -32,18 +32,33 @@ const (
 	WASMV110 = "d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687"
 )
 
-// curatedPool is a pool's one WASM hash (neither version has an upgrade entry point) and its creation ledger, before
-// which it has no storage (docs/operations/wasm-audits/comet.md).
+// The quote legs' SAC contracts: tokens are fixed at init, and each pool's AllRecordData names its two
+// (test/fixtures/comet_storage).
+const (
+	USDCSAC = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
+	XLMSAC  = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA"
+)
+
+// curatedPool is a pool's one WASM hash (neither version has an upgrade entry point), its creation ledger, before
+// which it has no storage, and its quote leg (docs/operations/wasm-audits/comet.md).
 type curatedPool struct {
 	wasm     string
 	deployed uint32
+	quote    string
 }
 
 var curatedPools = map[string]curatedPool{
-	comet.MainnetBackstopPool: {WASMV100, 51_499_546},
-	comet.MainnetBLNTUSDCPool: {WASMV110, 65_134_030},
-	comet.MainnetBLNTXLMPool:  {WASMV110, 65_134_032},
-	comet.MainnetBlendV21Pool: {WASMV110, 64_698_888},
+	comet.MainnetBackstopPool: {WASMV100, 51_499_546, USDCSAC},
+	comet.MainnetBLNTUSDCPool: {WASMV110, 65_134_030, USDCSAC},
+	comet.MainnetBLNTXLMPool:  {WASMV110, 65_134_032, XLMSAC},
+	comet.MainnetBlendV21Pool: {WASMV110, 64_698_888, USDCSAC},
+}
+
+// QuoteToken returns the SAC of pool's quote leg and whether it is a dollar stablecoin, whose price is bounded by
+// StableLowerBound; ok is false for a contract outside the curated set.
+func QuoteToken(pool string) (token string, dollarStable, ok bool) {
+	p, ok := curatedPools[pool]
+	return p.quote, p.quote == USDCSAC, ok
 }
 
 // Pools is the curated pools in strkey order.

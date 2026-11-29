@@ -110,6 +110,7 @@ func lendingContractPrefixes(c LendingContract) ([]LendingPrefix, error) {
 		// BLNT keeps protocol-fee credit outside ReserveData, in the unit-variant key PoolDataKey::ProtocolFees.
 		units = []string{"ProtocolFees"}
 	case LendingComet:
+		// Changing this key set changes what a walk captured: bump cometWalkedVersion with it.
 		units = []string{cometlp.KeyAllRecordData, cometlp.KeyTotalShares}
 	}
 	for _, sym := range units {
@@ -252,6 +253,10 @@ func DeriveLendingWindow(ctx context.Context, addr string, lo, hi uint32, ps []L
 }
 
 const lendingStateWatermarkName = "lending_state"
+
+// cometWalkedVersion versions a Comet pool's walked marker by the key set LendingPrefixes captures for it (the instance,
+// AllRecordData, TotalShares); bump it when that set changes, so every pool reads as not walked until re-walked.
+const cometWalkedVersion = "v1"
 
 // LendingStateWatermark returns the ledger lending_state_hourly is complete through (0 = never run).
 func LendingStateWatermark(ctx context.Context, addr string) (uint32, error) {

@@ -131,6 +131,13 @@ func TestNewPoolState_RealEntries(t *testing.T) {
 				t.Errorf("%s record %d = {%s %s w%s s%s i%d}", tc.pool, i, r.Token, r.Balance, r.Weight, r.Scalar, r.Index)
 			}
 		}
+		// The registry's quote leg is the pool's index-1 record, and only USDC is a dollar stablecoin.
+		if q, stable, ok := cometlp.QuoteToken(tc.pool); !ok || q != tc.tokens[1] || stable != (q == usdcSAC) {
+			t.Errorf("%s QuoteToken = %s %v %v, want %s", tc.pool, q, stable, ok, tc.tokens[1])
+		}
+	}
+	if _, _, ok := cometlp.QuoteToken(blndSAC); ok {
+		t.Error("QuoteToken knows a contract outside the curated set")
 	}
 }
 

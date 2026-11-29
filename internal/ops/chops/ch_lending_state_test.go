@@ -48,10 +48,16 @@ func TestLendingCometPools_AreCapturedNotAccrued(t *testing.T) {
 	if len(cps) != len(comet.MainnetGatedSet()) {
 		t.Fatalf("comet pools = %v, want the curated set", cps)
 	}
+	v21 := false
 	for _, c := range cps {
 		if c.Protocol != clickhouse.LendingComet || c.Backstop || c.Deployed < blend.FactoryGenesisLedger {
 			t.Errorf("comet pool %+v", c)
 		}
+		// The v2.1 backstop's LP walks from its creation, so its walked marker can be earned.
+		v21 = v21 || c.ID == comet.MainnetBlendV21Pool && c.Deployed == 64_698_888
+	}
+	if !v21 {
+		t.Errorf("comet pools = %v, want %s from 64,698,888", cps, comet.MainnetBlendV21Pool)
 	}
 	fixed := clickhouse.LendingContract{ID: blnt.MainnetFixedPool, Protocol: clickhouse.LendingBLNT}
 	got := lendingPools(slices.Concat([]clickhouse.LendingContract{fixed}, lendingBackstops, cps))

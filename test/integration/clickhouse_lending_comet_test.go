@@ -67,8 +67,8 @@ func withQuoteBalance(t *testing.T, entry string, stroops int64) string {
 	return out
 }
 
-// lendingSnapshot is every watermark row (the lending_state cursor and the interest redo state) and every physical row
-// of the other contracts' lending history: a rewrite adds rows even where FINAL hides it.
+// lendingSnapshot is every watermark row (the lending_state cursor and the interest redo state) but the pool's walked
+// marker, and every physical row of the other contracts' lending history: a rewrite adds rows even where FINAL hides it.
 func lendingSnapshot(t *testing.T, ctx context.Context, conn driver.Conn, pool string) string {
 	t.Helper()
 	// Raw rows, not aggregates: a re-written duplicate must show.
@@ -77,7 +77,7 @@ func lendingSnapshot(t *testing.T, ctx context.Context, conn driver.Conn, pool s
 		sql  string
 		args []any
 	}{
-		{`SELECT name, toString(thru_ledger) FROM stellar.entry_history_watermark ORDER BY name, thru_ledger`, nil},
+		{`SELECT name, toString(thru_ledger) FROM stellar.entry_history_watermark WHERE name NOT IN (?, ?) ORDER BY name, thru_ledger`, []any{cometWalkedName(pool), cometProgressName(pool)}},
 		{`SELECT key_xdr, toString(ledger_seq) FROM stellar.lending_state_hourly WHERE contract_id != ? ORDER BY key_xdr, ledger_seq`, []any{pool}},
 	} {
 		rows, err := conn.Query(ctx, q.sql, q.args...)
@@ -96,8 +96,80 @@ func lendingSnapshot(t *testing.T, ctx context.Context, conn driver.Conn, pool s
 	return strings.Join(out, " ")
 }
 
-// cometScopedWalk: on a host whose history lacks the pool, the reader refuses and the proof names the scoped walk;
-// the scoped walk restores the pool's rows and touches no watermark, interest redo state, heartbeat or other row.
+// cometWalkedName is the pool's walked-marker row in entry_history_watermark, at the current version.
+func cometWalkedName(pool string) string { return "lending_state_walked:v1:" + pool }
+
+// cometProgressName is the pool's walk-progress row, at the current version.
+func cometProgressName(pool string) string { return "lending_state_walk_progress:v1:" + pool }
+
+// cometWalkedAt is the pool's walked marker (0 = none).
+func cometWalkedAt(t *testing.T, ctx context.Context, conn driver.Conn, pool string) uint32 {
+	t.Helper()
+	return cometRowAt(t, ctx, conn, cometWalkedName(pool))
+}
+
+func cometRowAt(t *testing.T, ctx context.Context, conn driver.Conn, name string) uint32 {
+	t.Helper()
+	var v uint32
+	if err := conn.QueryRow(ctx, `SELECT max(thru_ledger) FROM stellar.entry_history_watermark WHERE name = ?`, name).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// cometPhysicalRows counts the pool's raw rows at or below ledger, unmerged: a second derive of a range adds rows there.
+func cometPhysicalRows(t *testing.T, ctx context.Context, conn driver.Conn, pool string, ledger uint32) int {
+	t.Helper()
+	rows, err := conn.Query(ctx, `SELECT ledger_seq FROM stellar.lending_state_hourly WHERE contract_id = ? AND ledger_seq <= ?`, pool, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	n := 0
+	for rows.Next() {
+		n++
+	}
+	return n
+}
+
+// forgetCometWalk deletes the pool's marker and progress: a host that never walked it.
+func forgetCometWalk(t *testing.T, ctx context.Context, conn driver.Conn, pool string) {
+	t.Helper()
+	if err := conn.Exec(ctx, `ALTER TABLE stellar.entry_history_watermark DELETE WHERE name IN (?, ?) SETTINGS mutations_sync = 2`,
+		cometWalkedName(pool), cometProgressName(pool)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// cometRepairReplay: a main-pass replay over the creation ledger that ends below the watermark marks nothing, and a
+// marker of another version (the unversioned name) is not accepted; the reader refuses the pool either way.
+func cometRepairReplay(t *testing.T, ctx context.Context, conn driver.Conn, reader *chstore.ExplorerReader, addr, pool string, base uint32, hour time.Time) {
+	t.Helper()
+	forgetCometWalk(t, ctx, conn, pool)
+	if err := chops.Run([]string{
+		"ch-entry-history", "-lending-only", "-ch-addr", addr, "-write", "-lock-file", filepath.Join(t.TempDir(), "lending.lock"),
+		"-from", strconv.FormatUint(uint64(base), 10), "-to", strconv.FormatUint(uint64(base+2), 10),
+	}); err != nil {
+		t.Fatalf("repair replay [%d,%d]: %v", base, base+2, err)
+	}
+	if m := cometWalkedAt(t, ctx, conn, pool); m != 0 {
+		t.Errorf("replay short of the watermark marked the pool walked at %d", m)
+	}
+	if _, err := reader.CometPoolStateAt(ctx, pool, hour); !errors.Is(err, chstore.ErrCometPoolNotWalked) {
+		t.Errorf("after a replay short of the watermark: err = %v, want ErrCometPoolNotWalked", err)
+	}
+	if err := conn.Exec(ctx, `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`, "lending_state_walked:"+pool, base+3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.CometPoolStateAt(ctx, pool, hour); !errors.Is(err, chstore.ErrCometPoolNotWalked) {
+		t.Errorf("unversioned marker accepted: err = %v, want ErrCometPoolNotWalked", err)
+	}
+}
+
+// cometScopedWalk: on a host whose history lacks the pool, the reader refuses and the proof names the scoped walk; a
+// scoped walk that stops short of the watermark writes rows but no marker, so the reader still refuses; the full
+// walk restores the pool's rows, marks it walked last, and touches no watermark, interest redo state, heartbeat or
+// other row.
 func cometScopedWalk(t *testing.T, ctx context.Context, conn driver.Conn, reader *chstore.ExplorerReader, addr, pool string, base uint32, want []chstore.CometPoolHour) {
 	t.Helper()
 	// An interest watermark through the range: a -from walk of an interest pool would arm the redo here.
@@ -105,9 +177,11 @@ func cometScopedWalk(t *testing.T, ctx context.Context, conn driver.Conn, reader
 		base+3, base); err != nil {
 		t.Fatal(err)
 	}
+	// A host that never walked the pool: rows gone, no marker, no progress.
 	if err := conn.Exec(ctx, `ALTER TABLE stellar.lending_state_hourly DELETE WHERE contract_id = ? SETTINGS mutations_sync = 2`, pool); err != nil {
 		t.Fatal(err)
 	}
+	forgetCometWalk(t, ctx, conn, pool)
 	if _, err := reader.CometPoolStates(ctx, pool, want[0].Hour, want[len(want)-1].Hour.Add(time.Hour)); !errors.Is(err, chstore.ErrCometPoolNotWalked) {
 		t.Errorf("unwalked pool: err = %v, want ErrCometPoolNotWalked", err)
 	}
@@ -127,8 +201,41 @@ func cometScopedWalk(t *testing.T, ctx context.Context, conn driver.Conn, reader
 	if err := scoped("-to", strconv.FormatUint(uint64(base+4), 10)); err == nil {
 		t.Error("scoped walk past the watermark accepted")
 	}
+	// Mid-walk: the first window is written, the walk has not reached the watermark.
+	if err := scoped("-to", strconv.FormatUint(uint64(base+2), 10)); err != nil {
+		t.Fatalf("scoped walk to %d: %v", base+2, err)
+	}
+	var partial uint64
+	if err := conn.QueryRow(ctx, `SELECT count() FROM stellar.lending_state_hourly FINAL WHERE contract_id = ?`, pool).Scan(&partial); err != nil || partial == 0 {
+		t.Fatalf("mid-walk rows = %d (%v), want the first window's", partial, err)
+	}
+	if m := cometWalkedAt(t, ctx, conn, pool); m != 0 {
+		t.Errorf("walk short of the watermark marked the pool walked at %d", m)
+	}
+	if _, err := reader.CometPoolStateAt(ctx, pool, want[0].Hour); !errors.Is(err, chstore.ErrCometPoolNotWalked) {
+		t.Errorf("mid-walk pool: err = %v, want ErrCometPoolNotWalked", err)
+	}
+	if p := cometRowAt(t, ctx, conn, cometProgressName(pool)); p != base+2 {
+		t.Errorf("walk progress after the interrupted walk = %d, want %d", p, base+2)
+	}
+	// The same command again resumes after the progress: [base, base+2] is not derived a second time.
+	below := cometPhysicalRows(t, ctx, conn, pool, base+2)
 	if err := scoped(); err != nil {
 		t.Fatalf("scoped walk: %v", err)
+	}
+	if again := cometPhysicalRows(t, ctx, conn, pool, base+2); again != below {
+		t.Errorf("resumed walk re-derived the finished range: %d physical rows at or below %d, had %d", again, base+2, below)
+	}
+	if m, p := cometWalkedAt(t, ctx, conn, pool), cometRowAt(t, ctx, conn, cometProgressName(pool)); m != base+3 || p != base+3 {
+		t.Errorf("walked marker %d, progress %d, want both at the watermark %d", m, p, base+3)
+	}
+	// A walked pool does not resume: the same command is a re-derive from -from and rewrites the range.
+	walked := cometPhysicalRows(t, ctx, conn, pool, base+2)
+	if err := scoped(); err != nil {
+		t.Fatalf("re-derive of a walked pool: %v", err)
+	}
+	if again := cometPhysicalRows(t, ctx, conn, pool, base+2); again <= walked {
+		t.Errorf("re-derive of a walked pool wrote nothing at or below %d (%d physical rows, had %d)", base+2, again, walked)
 	}
 	if after := lendingSnapshot(t, ctx, conn, pool); after != before {
 		t.Errorf("scoped walk moved shared state:\n before %s\n after  %s", before, after)
@@ -160,7 +267,9 @@ func TestChEntryHistoryLending_CometPoolRoundTrip(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	const base = uint32(171_600_000)
+	// The range holds the pool's real creation ledger (65,134,030) at base+2, below the watermark base+3: a walk ending at
+	// base+2 covers the creation and still stops short.
+	const base = uint32(65_134_028)
 	pool := comet.MainnetBLNTUSDCPool
 	seedLendingDeploy(t, ctx, addr, base)
 	es := cometEntries(t)
@@ -172,6 +281,12 @@ func TestChEntryHistoryLending_CometPoolRoundTrip(t *testing.T) {
 				rec.Key, shares.Key, inst.Key); err != nil {
 				t.Errorf("clean %s: %v", tbl, err)
 			}
+		}
+		// The deploy sits below every other lending test's range: left in place, their registry reads it and their
+		// proof cannot reach it.
+		if err := conn.Exec(context.Background(), `ALTER TABLE stellar.contract_events DELETE WHERE ledger_seq = ? SETTINGS mutations_sync = 2`,
+			base); err != nil {
+			t.Errorf("clean contract_events: %v", err)
 		}
 	})
 
@@ -202,6 +317,9 @@ func TestChEntryHistoryLending_CometPoolRoundTrip(t *testing.T) {
 	)
 	if err := runLendingWrite(t, addr, base, base+3); err != nil {
 		t.Fatalf("derive [%d,%d]: %v", base, base+3, err)
+	}
+	if m := cometWalkedAt(t, ctx, conn, pool); m != base+3 {
+		t.Errorf("main pass over the creation ledger: walked marker = %d, want %d", m, base+3)
 	}
 
 	rows, err := conn.Query(ctx, `SELECT protocol, toString(hour), ledger_seq FROM stellar.lending_state_hourly FINAL
@@ -255,6 +373,7 @@ func TestChEntryHistoryLending_CometPoolRoundTrip(t *testing.T) {
 		t.Errorf("hour before the pool's creation = %+v (%v), want no state, AllRecordData not recorded", before, err)
 	}
 
+	cometRepairReplay(t, ctx, conn, reader, addr, pool, base, at(10, 0))
 	cometScopedWalk(t, ctx, conn, reader, addr, pool, base, hours)
 
 	// A missing (key, hour) row of the comet pool fails the proof.
