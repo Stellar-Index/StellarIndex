@@ -15906,9 +15906,12 @@ paths:
         (op_index, call_index); `depth` and `call_path` rebuild the tree. Read
         by the transaction's ledger and position, from the execution trace
         reported by the node (not consensus-hashed). `coverage.state` is
-        `proven` at or below the proven watermark, `derived_unproven` above it
-        when the ledger's census and rows exist, and `not_derived` otherwise —
-        an empty list is "no calls" only when `proven`. When
+        `proven` at or below the proven watermark; `derived_unproven` above it
+        when the ledger's census exists and either the tx has rows or no tx in
+        the ledger lacked diagnostics (an empty list there is "no calls", not
+        yet proven); and `not_derived` otherwise, including a host without the
+        table — an empty list then does not mean no calls. A `not_derived` or
+        `not_loaded` answer carries a 10 s cache band, not the tx detail band. When
         `coverage.trace_truncated` is true the host dropped the trace's tail:
         later calls are missing and an unreturned call's `outcome` is
         `unknown_truncated`, not `failed`.
@@ -18523,7 +18526,7 @@ components:
         history: { type: string, enum: [proven_through, not_loaded], description: "`proven_through`: every ledger through proven_through_ledger is loaded and matches its per-ledger census. `not_loaded`: no proof yet; rows come from the live lake sink only." }
         proven_through_ledger: { type: [integer, "null"], format: int64 }
         trace_source: { type: string, description: "Always `execution trace reported by the node, not consensus-hashed`." }
-        state: { type: string, enum: [proven, derived_unproven, not_derived], description: "Transaction route only. `proven`: the ledger is at or below the watermark. `derived_unproven`: above it, with a census and rows. `not_derived`: otherwise; an empty list then does not mean no calls." }
+        state: { type: string, enum: [proven, derived_unproven, not_derived], description: "Transaction route only. `proven`: the ledger is at or below the watermark. `derived_unproven`: above it, with a census and either rows or no tx in the ledger missing diagnostics. `not_derived`: otherwise; an empty list then does not mean no calls." }
         trace_truncated: { type: boolean, description: "Transaction route only: the trace was truncated, so later calls are missing." }
         note: { type: string }
       required: [history, proven_through_ledger, trace_source, note]

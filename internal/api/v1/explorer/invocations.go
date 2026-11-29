@@ -2,6 +2,7 @@ package explorer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -19,7 +20,7 @@ import (
 type InvocationsReader interface {
 	ContractInvocations(ctx context.Context, contractID, function string, limit int, cur clickhouse.InvocationsCursor) ([]clickhouse.ContractInvocation, error)
 	TxInvocations(ctx context.Context, seq, txIndex uint32, txHash string) ([]clickhouse.ContractInvocation, error)
-	LedgerInvocationCensus(ctx context.Context, seq uint32) (*uint32, error)
+	LedgerInvocationCensus(ctx context.Context, seq uint32) (*clickhouse.LedgerInvocationCensus, error)
 	InvocationsWatermark(ctx context.Context) (uint32, error)
 }
 
@@ -71,7 +72,8 @@ type InvocationsCoverageV struct {
 	History             string  `json:"history"`
 	ProvenThroughLedger *uint32 `json:"proven_through_ledger"`
 	TraceSource         string  `json:"trace_source"`
-	// State (tx only): proven at or below the watermark; derived_unproven above it with a census and rows; else not_derived.
+	// State (tx only): proven at or below the watermark; derived_unproven above it with a census and either rows or no tx
+	// missing diagnostics in the ledger; else not_derived.
 	State string `json:"state,omitempty"`
 	// TraceTruncated (tx only): the host dropped the trace's tail, so later calls are missing.
 	TraceTruncated *bool  `json:"trace_truncated,omitempty"`
@@ -144,6 +146,9 @@ func (h *Handler) ContractInvocations(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		rows, err = ir.ContractInvocations(ctx, cid, fn, limit, cur)
 	}
+	if errors.Is(err, clickhouse.ErrInvocationsAbsent) {
+		wm, rows, err = 0, nil, nil
+	}
 	if err != nil {
 		if h.ClientAborted(r, err) {
 			return
@@ -194,7 +199,7 @@ func (h *Handler) TxInvocations(w http.ResponseWriter, r *http.Request) {
 	var (
 		wm     uint32
 		rows   []clickhouse.ContractInvocation
-		census *uint32
+		census *clickhouse.LedgerInvocationCensus
 	)
 	if err == nil {
 		wm, err = ir.InvocationsWatermark(ctx)
@@ -204,6 +209,9 @@ func (h *Handler) TxInvocations(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		census, err = ir.LedgerInvocationCensus(ctx, tx.Seq)
+	}
+	if errors.Is(err, clickhouse.ErrInvocationsAbsent) {
+		wm, rows, census, err = 0, nil, nil, nil
 	}
 	if err != nil {
 		if h.txReadFailed(w, r, ctx, err, "TxInvocations", hash) {
@@ -215,12 +223,26 @@ func (h *Handler) TxInvocations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, stale, _ := h.lakeTip(ctx)
+	cov := txInvocationsCoverage(wm, tx.Seq, census, rows)
+	if cov.State == invocationTxNotDerived || cov.History == invocationHistoryNotLoaded {
+		shortenCache(w)
+	}
 	h.writeJSONAt(w, TxInvocationsView{
 		TxHash:      tx.TxHash,
 		Ledger:      tx.Seq,
 		Invocations: invocationViews(rows),
-		Coverage:    txInvocationsCoverage(wm, tx.Seq, census, rows),
+		Coverage:    cov,
 	}, stale, false, time.Time{})
+}
+
+// shortenCache moves an answer that a backfill will change off the closed-ledger band (5 min at the CDN) onto the
+// explorer's 10 s band, keeping the middleware's CDN choice.
+func shortenCache(w http.ResponseWriter) {
+	if strings.Contains(w.Header().Get("Cache-Control"), "s-maxage") {
+		w.Header().Set("Cache-Control", "public, max-age=10, s-maxage=15")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=10")
 }
 
 func (h *Handler) parseInvocationsCursor(w http.ResponseWriter, r *http.Request) (clickhouse.InvocationsCursor, bool) {
@@ -321,7 +343,7 @@ func contractInvocationsCoverage(wm uint32) InvocationsCoverageV {
 	return cov
 }
 
-func txInvocationsCoverage(wm, seq uint32, census *uint32, rows []clickhouse.ContractInvocation) InvocationsCoverageV {
+func txInvocationsCoverage(wm, seq uint32, census *clickhouse.LedgerInvocationCensus, rows []clickhouse.ContractInvocation) InvocationsCoverageV {
 	cov := invocationsHistory(wm)
 	truncated := false
 	for _, c := range rows {
@@ -332,7 +354,8 @@ func txInvocationsCoverage(wm, seq uint32, census *uint32, rows []clickhouse.Con
 	case wm > 0 && seq <= wm:
 		cov.State = invocationTxProven
 		cov.Note = fmt.Sprintf("ledger %d is at or below the proven watermark: the calls listed are every call its diagnostics recorded", seq)
-	case census != nil && len(rows) > 0:
+	// Above the watermark an empty list means "no calls" only when the census says no tx in the ledger lacked diagnostics.
+	case census != nil && (len(rows) > 0 || census.MissingTxs == 0):
 		cov.State = invocationTxDerivedUnproven
 		cov.Note = fmt.Sprintf("ledger %d is above the proven watermark: its calls were derived but not yet proven against the census", seq)
 	default:

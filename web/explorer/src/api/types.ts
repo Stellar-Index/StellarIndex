@@ -6683,9 +6683,12 @@ export interface paths {
          *     (op_index, call_index); `depth` and `call_path` rebuild the tree. Read
          *     by the transaction's ledger and position, from the execution trace
          *     reported by the node (not consensus-hashed). `coverage.state` is
-         *     `proven` at or below the proven watermark, `derived_unproven` above it
-         *     when the ledger's census and rows exist, and `not_derived` otherwise —
-         *     an empty list is "no calls" only when `proven`. When
+         *     `proven` at or below the proven watermark; `derived_unproven` above it
+         *     when the ledger's census exists and either the tx has rows or no tx in
+         *     the ledger lacked diagnostics (an empty list there is "no calls", not
+         *     yet proven); and `not_derived` otherwise, including a host without the
+         *     table — an empty list then does not mean no calls. A `not_derived` or
+         *     `not_loaded` answer carries a 10 s cache band, not the tx detail band. When
          *     `coverage.trace_truncated` is true the host dropped the trace's tail:
          *     later calls are missing and an unreturned call's `outcome` is
          *     `unknown_truncated`, not `failed`.
@@ -7704,7 +7707,7 @@ export interface components {
             /** @description Always `execution trace reported by the node, not consensus-hashed`. */
             trace_source: string;
             /**
-             * @description Transaction route only. `proven`: the ledger is at or below the watermark. `derived_unproven`: above it, with a census and rows. `not_derived`: otherwise; an empty list then does not mean no calls.
+             * @description Transaction route only. `proven`: the ledger is at or below the watermark. `derived_unproven`: above it, with a census and either rows or no tx in the ledger missing diagnostics. `not_derived`: otherwise; an empty list then does not mean no calls.
              * @enum {string}
              */
             state?: "proven" | "derived_unproven" | "not_derived";

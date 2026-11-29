@@ -21,7 +21,7 @@ func (r *capReader) TxInvocations(ctx context.Context, _, _ uint32, _ string) ([
 	return nil, nil
 }
 
-func (r *capReader) LedgerInvocationCensus(ctx context.Context, _ uint32) (*uint32, error) {
+func (r *capReader) LedgerInvocationCensus(ctx context.Context, _ uint32) (*clickhouse.LedgerInvocationCensus, error) {
 	r.probe.record(ctx)
 	return nil, nil
 }
@@ -43,7 +43,7 @@ func (downReader) TxInvocations(context.Context, uint32, uint32, string) ([]clic
 	return nil, errLakeDown
 }
 
-func (downReader) LedgerInvocationCensus(context.Context, uint32) (*uint32, error) {
+func (downReader) LedgerInvocationCensus(context.Context, uint32) (*clickhouse.LedgerInvocationCensus, error) {
 	return nil, errLakeDown
 }
 
@@ -54,7 +54,7 @@ type invocationsStub struct {
 	*capReader
 	wm      uint32
 	rows    []clickhouse.ContractInvocation
-	census  *uint32
+	census  *clickhouse.LedgerInvocationCensus
 	tx      clickhouse.TxSummary
 	gotFn   string
 	gotCur  clickhouse.InvocationsCursor
@@ -73,7 +73,7 @@ func (s *invocationsStub) TxInvocations(_ context.Context, _, txIndex uint32, _ 
 	return s.rows, nil
 }
 
-func (s *invocationsStub) LedgerInvocationCensus(context.Context, uint32) (*uint32, error) {
+func (s *invocationsStub) LedgerInvocationCensus(context.Context, uint32) (*clickhouse.LedgerInvocationCensus, error) {
 	return s.census, nil
 }
 
@@ -189,20 +189,25 @@ func TestInvocations_ReaderWithoutSeamIsUnavailable(t *testing.T) {
 }
 
 func TestTxInvocations_CoverageStates(t *testing.T) {
-	one := uint32(1)
+	complete := &clickhouse.LedgerInvocationCensus{Count: 4}
+	lacking := &clickhouse.LedgerInvocationCensus{Count: 4, MissingTxs: 1}
+	const txBand = "public, max-age=60, s-maxage=300"
 	for _, tc := range []struct {
 		name      string
 		wm        uint32
-		census    *uint32
+		census    *clickhouse.LedgerInvocationCensus
 		rows      []clickhouse.ContractInvocation
 		wantState string
 		wantTrunc bool
+		wantCache string
 	}{
-		{"at the watermark, empty is proven none", 500, nil, nil, invocationTxProven, false},
-		{"above the watermark with census and rows", 499, &one, []clickhouse.ContractInvocation{call(0, 1, 0)}, invocationTxDerivedUnproven, false},
-		{"above the watermark and empty", 499, &one, nil, invocationTxNotDerived, false},
-		{"census NULL", 0, nil, []clickhouse.ContractInvocation{call(0, 1, 0)}, invocationTxNotDerived, false},
-		{"truncated under the watermark", 900, nil, []clickhouse.ContractInvocation{call(0, 0, 1), call(1, 1, 1)}, invocationTxProven, true},
+		{"at the watermark, empty is proven none", 500, nil, nil, invocationTxProven, false, txBand},
+		{"above the watermark with census and rows", 499, complete, []clickhouse.ContractInvocation{call(0, 1, 0)}, invocationTxDerivedUnproven, false, txBand},
+		{"above the watermark, empty, no tx missing diagnostics", 499, complete, nil, invocationTxDerivedUnproven, false, txBand},
+		{"above the watermark, empty, a tx missing diagnostics", 499, lacking, nil, invocationTxNotDerived, false, "public, max-age=10, s-maxage=15"},
+		{"above the watermark, census NULL", 499, nil, nil, invocationTxNotDerived, false, "public, max-age=10, s-maxage=15"},
+		{"no watermark: not_loaded keeps the short band", 0, complete, []clickhouse.ContractInvocation{call(0, 1, 0)}, invocationTxDerivedUnproven, false, "public, max-age=10, s-maxage=15"},
+		{"truncated under the watermark", 900, nil, []clickhouse.ContractInvocation{call(0, 0, 1), call(1, 1, 1)}, invocationTxProven, true, txBand},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &invocationsStub{
@@ -212,7 +217,12 @@ func TestTxInvocations_CoverageStates(t *testing.T) {
 			h, body, status := invocationsHandler(stub, 5)
 			r := httptest.NewRequest(http.MethodGet, "/v1/tx/"+validTestTxHash+"/invocations", nil)
 			r.SetPathValue("hash", validTestTxHash)
-			h.TxInvocations(httptest.NewRecorder(), r)
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Cache-Control", txBand) // what the middleware set for the tx band
+			h.TxInvocations(rec, r)
+			if got := rec.Header().Get("Cache-Control"); got != tc.wantCache {
+				t.Fatalf("Cache-Control = %q, want %q", got, tc.wantCache)
+			}
 			if *status != http.StatusOK {
 				t.Fatalf("status %d", *status)
 			}

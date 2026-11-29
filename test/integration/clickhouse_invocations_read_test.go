@@ -219,6 +219,33 @@ func TestClickHouseInvocationsRead(t *testing.T) {
 		t.Fatalf("underived tx = %+v", tx.Coverage)
 	}
 
+	// Above the watermark, a derived ledger with no calls: derived_unproven with an empty list when no tx lacked
+	// diagnostics (hash 8), not_derived when one did (hash 9).
+	for _, c := range []struct {
+		seq     uint32
+		h       int
+		missing uint32
+	}{{base + 11, 8, 0}, {base + 12, 9, 1}} {
+		if err := sink.Add(ctx, chstore.LedgerExtract{
+			Ledger: chstore.LedgerRow{
+				LedgerSeq: c.seq, CloseTime: closeTime, LedgerHash: "aa", PrevHash: "bb", ProtocolVersion: 22,
+				TxCount: 1, InvocationMissingTxs: c.missing,
+			},
+			Txs: []chstore.TransactionRow{{LedgerSeq: c.seq, CloseTime: closeTime, TxHash: hash(c.h), SourceAccount: "GSRC", Successful: 1}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sink.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tx := getTx(8); tx.Coverage.State != "derived_unproven" || len(tx.Invocations) != 0 {
+		t.Fatalf("derived ledger, no calls, no tx missing diagnostics = %+v", tx.Coverage)
+	}
+	if tx := getTx(9); tx.Coverage.State != "not_derived" {
+		t.Fatalf("derived ledger with a tx missing diagnostics = %+v", tx.Coverage)
+	}
+
 	// An empty table for a contract, and a host without the table: 200 with coverage, not 500.
 	empty := mustContractStrkey(t, 0x73)
 	r = httptest.NewRequest(http.MethodGet, "/v1/contracts/"+empty+"/invocations", nil)

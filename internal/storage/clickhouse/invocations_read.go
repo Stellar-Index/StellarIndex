@@ -44,6 +44,10 @@ func (c InvocationsCursor) IsSet() bool { return c.Ledger != 0 }
 // pagination early, so it is an error, never a page.
 var ErrInvocationsDuplicateStorm = errors.New("clickhouse: contract_invocations page did not fill within its read rounds")
 
+// ErrInvocationsAbsent means stellar.contract_invocations does not exist on this host: nothing is derived, whatever the
+// ledgers census or the watermark say.
+var ErrInvocationsAbsent = errors.New("clickhouse: stellar.contract_invocations is absent")
+
 const (
 	invocationColumns = `ledger_seq, close_time, tx_hash, tx_index, op_index, call_index, depth, call_path, caller_contract,
 		callee_contract, function_name, args_xdr, return_xdr, success, in_successful_tx, trace_truncated, root_return_verified`
@@ -64,7 +68,7 @@ func (r *ExplorerReader) InvocationsWatermark(ctx context.Context) (uint32, erro
 // ContractInvocations returns, newest first, the calls whose callee is contractID (optionally one function), below cur when set.
 // The read walks the callee's sort-key prefix in reverse order with no FINAL: adjacent copies of one identity collapse here
 // (ingested_at DESC keeps the copy a merge would keep), and a round the duplicates ate continues strictly below its last identity.
-// An absent table reads as no calls; the caller's coverage says what that means.
+// An absent table is ErrInvocationsAbsent.
 func (r *ExplorerReader) ContractInvocations(ctx context.Context, contractID, function string, limit int, cur InvocationsCursor) ([]ContractInvocation, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -75,7 +79,7 @@ func (r *ExplorerReader) ContractInvocations(ctx context.Context, contractID, fu
 		page, err := r.contractInvocationsPage(ctx, contractID, function, cur, fetch)
 		if err != nil {
 			if isSchemaAbsent(err) {
-				return nil, nil
+				return nil, ErrInvocationsAbsent
 			}
 			return nil, err
 		}
@@ -117,32 +121,43 @@ func (r *ExplorerReader) contractInvocationsPage(ctx context.Context, contractID
 	return r.queryInvocations(ctx, q, args...)
 }
 
-// TxInvocations returns one transaction's calls in pre-order (op_index, call_index), bounded to its ledger's partition and
-// tx_index. One row per call position: LIMIT 1 BY keeps the newest copy, including over a re-derive that moved a call's callee.
+// TxInvocations returns one transaction's calls in pre-order (op_index, call_index). ledger_seq = ? prunes to one partition and
+// the by_tx projection's (ledger_seq, tx_index, …) key to the tx's granules; no FINAL, which would bypass the projection. One
+// row per call position: LIMIT 1 BY keeps the newest copy, including over a re-derive that moved a call's callee.
 func (r *ExplorerReader) TxInvocations(ctx context.Context, seq, txIndex uint32, txHash string) ([]ContractInvocation, error) {
 	q := `SELECT ` + invocationColumns + ` FROM stellar.contract_invocations
 		WHERE ledger_seq = ? AND tx_index = ? AND tx_hash = ?
 		ORDER BY op_index, call_index, ingested_at DESC LIMIT 1 BY op_index, call_index` + explorerScanSettings
 	out, err := r.queryInvocations(ctx, q, seq, txIndex, txHash)
 	if err != nil && isSchemaAbsent(err) {
-		return nil, nil
+		return nil, ErrInvocationsAbsent
 	}
 	return out, err
 }
 
-// LedgerInvocationCensus is the ledger's invocation_count census: nil when no counting binary derived it, the ledger has no row,
-// or the column is absent.
-func (r *ExplorerReader) LedgerInvocationCensus(ctx context.Context, seq uint32) (*uint32, error) {
+// LedgerInvocationCensus is one ledger's latest invocation census row.
+type LedgerInvocationCensus struct {
+	Count      uint32
+	MissingTxs uint32 // successful InvokeContract txs whose meta carried no fn_call
+}
+
+// LedgerInvocationCensus returns the ledger's census, or nil when no counting binary derived it, the ledger has no row, or the
+// columns are absent.
+func (r *ExplorerReader) LedgerInvocationCensus(ctx context.Context, seq uint32) (*LedgerInvocationCensus, error) {
 	// tuple() keeps a NULL that argMax would skip.
-	const q = `SELECT tupleElement(argMax(tuple(invocation_count), ingested_at), 1) FROM stellar.ledgers WHERE ledger_seq = ?`
-	var n *uint32
-	if err := r.conn.QueryRow(ctx, q, seq).Scan(&n); err != nil {
+	const q = `SELECT tupleElement(t, 1), tupleElement(t, 2) FROM (
+		SELECT argMax(tuple(invocation_count, invocation_missing_txs), ingested_at) AS t FROM stellar.ledgers WHERE ledger_seq = ?)`
+	var n, missing *uint32
+	if err := r.conn.QueryRow(ctx, q, seq).Scan(&n, &missing); err != nil {
 		if isSchemaAbsent(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("clickhouse: ledger %d invocation census: %w", seq, err)
 	}
-	return n, nil
+	if n == nil || missing == nil {
+		return nil, nil
+	}
+	return &LedgerInvocationCensus{Count: *n, MissingTxs: *missing}, nil
 }
 
 func (r *ExplorerReader) queryInvocations(ctx context.Context, q string, args ...any) ([]ContractInvocation, error) {

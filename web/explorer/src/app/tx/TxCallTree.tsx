@@ -82,7 +82,9 @@ export function CallTreePanel({ hash }: { hash: string }) {
         <p className="text-ink-muted text-sm">
           {cov.state === 'proven'
             ? 'This transaction made no contract calls.'
-            : 'The call trace for this ledger is not derived yet, so whether this transaction made contract calls is not known.'}
+            : cov.state === 'derived_unproven'
+              ? 'This transaction made no contract calls (derived, not yet proven against the ledger census).'
+              : 'The call trace for this ledger is not derived yet, so whether this transaction made contract calls is not known.'}
         </p>
         <CoverageLine coverage={cov} truncated={false} />
       </Panel>
