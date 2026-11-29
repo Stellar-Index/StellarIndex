@@ -1597,7 +1597,12 @@ func TestContractCodeHistory_ServesTheSeededTimeline(t *testing.T) {
 
 	// An index miss for this contract on a non-empty index is NOT authoritative: instanceChangesIndexAvailable only proves the
 	// table isn't globally empty, not that this contract's backfill landed, so fall back to the ~30 s key_xdr scan.
+	// A genesis watermark left by another test on the shared lake would make the miss authoritative instead.
 	syncCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"mutations_sync": "2"}))
+	if err := conn.Exec(syncCtx, `ALTER TABLE stellar.entry_history_watermark DELETE WHERE name = ?`,
+		chstore.ContractInstanceChangesTable); err != nil {
+		t.Fatalf("clear the instance genesis watermark: %v", err)
+	}
 	if err := conn.Exec(syncCtx,
 		`ALTER TABLE stellar.contract_instance_changes DELETE WHERE contract_hash = ?`, cidHex); err != nil {
 		t.Fatalf("delete index rows: %v", err)
