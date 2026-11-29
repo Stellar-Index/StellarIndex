@@ -103,8 +103,7 @@ func (s *Server) issuanceStandIn(r *http.Request, reader PriceReader, asset, quo
 		if peg {
 			return canonical.Asset{}, priceServe{}, nil, canonical.Asset{}, false
 		}
-		_, off := WithThinAdmission(r.Context(), iss, quote, false)
-		return iss, priceServe{err: newPriceWithheld(reason)}, off, quote, true
+		return iss, priceServe{err: newPriceWithheld(reason)}, nil, quote, true
 	}
 	ips, adm, market := s.resolvePriceServeQuoteAliases(r, reader, iss, quote)
 	observed := ips.priced() && ips.snap.PriceType != "peg"
