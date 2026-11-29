@@ -6,6 +6,7 @@ import "time"
 type LendingPool struct {
 	Protocol       string    `json:"protocol"`
 	Pool           string    `json:"pool"`
+	Name           string    `json:"name,omitempty"` // the deployer's unverified on-chain label, sanitised; "" when unread
 	Auctions24h    int64     `json:"auctions_24h"`
 	AuctionsTotal  int64     `json:"auctions_total"`
 	UniqueUsers30d int64     `json:"unique_users_30d"`

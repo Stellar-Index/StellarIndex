@@ -22,7 +22,7 @@ import type { paths } from '@/api/types';
 import { shortAssetText } from '@/lib/asset-label';
 import { SortableTh, useTableSort } from '@/lib/useTableSort';
 
-import { LENDING_POOL_META, lendingProtocol } from '../poolMeta';
+import { lendingProtocol, poolDisplayName } from '../poolMeta';
 import { UsdFigure } from '../lendingUsd';
 import { RatesCharts } from './RatesCharts';
 
@@ -49,8 +49,7 @@ const EXCLUSION_TEXT: Record<string, string> = {
 };
 
 const poolLabel = (pool: string, protocol?: string) =>
-  LENDING_POOL_META[pool]?.name ??
-  `${lendingProtocol(protocol)?.name ?? 'Lending'} pool ${pool.slice(0, 4)}…${pool.slice(-4)}`;
+  poolDisplayName(pool, null, protocol).text;
 
 export const assetKey = (r: LendingRate) => r.asset_id ?? r.asset ?? '';
 

@@ -406,10 +406,16 @@ func (s *Store) LatestAggregatorPricesForPair(ctx context.Context, base, quote c
 
 // LatestOracleObservation returns the newest oracle_updates row for `source` matching ANY of baseKeys and ANY of quoteKeys (XLM's dual identity), or (nil, nil) rather than ErrNotFound when nothing matches.
 func (s *Store) LatestOracleObservation(ctx context.Context, source string, baseKeys, quoteKeys []string) (*canonical.OracleUpdate, error) {
-	if source == "" || len(baseKeys) == 0 || len(quoteKeys) == 0 {
-		return nil, nil
-	}
-	const q = `
+	return s.latestOracleObservation(ctx, latestOracleObservationQuery, source, baseKeys, quoteKeys)
+}
+
+// LatestOracleObservationSince is LatestOracleObservation bounded to ts >= since, so a pair the source never published probes
+// only the chunks after since instead of every chunk to genesis; (nil, nil) when no row is that recent.
+func (s *Store) LatestOracleObservationSince(ctx context.Context, source string, baseKeys, quoteKeys []string, since time.Time) (*canonical.OracleUpdate, error) {
+	return s.latestOracleObservation(ctx, latestOracleObservationSinceQuery, source, baseKeys, quoteKeys, since.UTC())
+}
+
+const latestOracleObservationSelect = `
         SELECT source, COALESCE(contract_id, ''),
                ledger, tx_hash, op_index, ts,
                asset, quote,
@@ -420,10 +426,17 @@ func (s *Store) LatestOracleObservation(ctx context.Context, source string, base
           FROM oracle_updates
          WHERE source = $1
            AND asset  = ANY($2)
-           AND quote  = ANY($3)
-         ORDER BY ts DESC, ledger DESC
-         LIMIT 1
-    `
+           AND quote  = ANY($3)`
+
+const (
+	latestOracleObservationQuery      = latestOracleObservationSelect + ` ORDER BY ts DESC, ledger DESC LIMIT 1`
+	latestOracleObservationSinceQuery = latestOracleObservationSelect + ` AND ts >= $4::timestamptz ORDER BY ts DESC, ledger DESC LIMIT 1`
+)
+
+func (s *Store) latestOracleObservation(ctx context.Context, q, source string, baseKeys, quoteKeys []string, extra ...any) (*canonical.OracleUpdate, error) {
+	if source == "" || len(baseKeys) == 0 || len(quoteKeys) == 0 {
+		return nil, nil
+	}
 	var (
 		u        canonical.OracleUpdate
 		assetStr string
@@ -431,7 +444,7 @@ func (s *Store) LatestOracleObservation(ctx context.Context, source string, base
 		decimals int
 	)
 	err := s.db.QueryRowContext(ctx, q,
-		source, baseKeys, quoteKeys).Scan(
+		append([]any{source, baseKeys, quoteKeys}, extra...)...).Scan(
 		&u.Source, &u.ContractID,
 		&u.Ledger, &u.TxHash, &u.OpIndex, &u.Timestamp,
 		&assetStr, &quoteStr,

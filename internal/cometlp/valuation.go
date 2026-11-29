@@ -61,7 +61,7 @@ type legs struct {
 }
 
 // quoteLegs refuses a sample whose arithmetic the formulas do not cover: not two tokens, no quote leg, non-positive
-// supply or quote balance, a negative other balance, weights not summing to 1e7, or a token not of 7 decimals.
+// supply, a negative balance, weights not summing to 1e7, or a token not of 7 decimals.
 func (p PoolState) quoteLegs(quote string) (legs, error) {
 	if len(p.Records) != 2 {
 		return legs{}, fmt.Errorf("%w: %s has %d tokens, want 2", ErrLPStateInvalid, p.Pool, len(p.Records))
@@ -75,7 +75,8 @@ func (p PoolState) quoteLegs(quote string) (legs, error) {
 		return legs{}, fmt.Errorf("%w: %s has no %s leg", ErrLPStateInvalid, p.Pool, quote)
 	case l.s == nil || l.s.Sign() <= 0:
 		return legs{}, fmt.Errorf("%w: %s total shares %v", ErrLPStateInvalid, p.Pool, l.s)
-	case l.q.Balance.Sign() <= 0 || l.x.Balance.Sign() < 0:
+	// A drained quote leg (balance 0) is a real state, valued 0, not an invalid one.
+	case l.q.Balance.Sign() < 0 || l.x.Balance.Sign() < 0:
 		return legs{}, fmt.Errorf("%w: %s balances %s, %s", ErrLPStateInvalid, p.Pool, l.q.Balance, l.x.Balance)
 	case l.q.Weight.Sign() <= 0 || l.x.Weight.Sign() <= 0 ||
 		new(big.Int).Add(l.q.Weight, l.x.Weight).Cmp(big.NewInt(weightScale)) != 0:
@@ -111,8 +112,9 @@ func Floor(p PoolState, quote string, shares *big.Int) (Value, error) {
 	}
 	ratio := new(big.Int).Div(new(big.Int).Mul(shares, bone), l.s)
 	v := floorDiv(new(big.Int).Mul(l.q.Balance, ratio), bone, Value{Method: MethodFloor, LowerBound: true})
-	if v.Amount.Sign() == 0 && shares.Sign() > 0 {
-		v.Reason = ReasonBelowPrecision // exit_pool reverts here (ErrMathApprox): the claim is real but below one unit
+	// exit_pool reverts here (ErrMathApprox): a real claim below one unit. A drained quote leg owes exactly 0, no reason.
+	if v.Amount.Sign() == 0 && shares.Sign() > 0 && l.q.Balance.Sign() > 0 {
+		v.Reason = ReasonBelowPrecision
 	}
 	return v, nil
 }
@@ -154,7 +156,7 @@ func WithinMarket(p PoolState, quote string, pq, px *big.Rat) (bool, error) {
 		return false, err
 	}
 	spot, err := PoolSpot(p, quote)
-	if err != nil || spot == nil || pq.Sign() <= 0 || px.Sign() < 0 {
+	if err != nil || spot == nil || spot.Sign() == 0 || pq.Sign() <= 0 || px.Sign() < 0 {
 		return false, err
 	}
 	rho := new(big.Rat).Quo(px, new(big.Rat).Mul(spot, pq))

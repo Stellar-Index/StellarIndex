@@ -22,7 +22,7 @@ its first link must be the rule's `runbook_url` page
   | --- | --- | --- | --- |
   | `page` | 74 | `receiver: chat-page` | Discord **#stellarindex-pages**, `repeat_interval` 12 h. There is **no** PagerDuty leg: nothing wakes anyone up. |
   | `ticket` | 346 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
-  | `informational` | 11 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
+  | `informational` | 13 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
 
   **`informational` is not a low-priority ticket.** Nothing files a
   ticket; it reaches a human only if they open the quiet channel or the
@@ -510,6 +510,8 @@ Alerts on how freezes END. A freeze holds a minimum duration, extends 30 min at 
 | `stellarindex_aggregator_baseline_refresh_stale` | `time() - aggregator_baseline_refresh_last_success_unix{job="stellarindex_aggregator"}` > 10800, gauge > 0, OR over half the pairs' `baseline_age_seconds` > 86400 | 15 min (volatility baselines ageing; Phase-2 freeze unscored past 24 h) | ticket | [baseline-refresh-stale](runbooks/aggregator.md#stellarindex_aggregator_baseline_refresh_stale) |
 | `stellarindex_mev_detect_failing` | `increase(mev_detect_runs_total{outcome=~"scan_error\|write_error"}[1h])` > `increase(...{outcome="ok"}[1h])` | 30 min (`/v1/mev` stops gaining events) | ticket | [mev-detect-failing](runbooks/aggregator.md#stellarindex_mev_detect_failing) |
 | `stellarindex_mev_detect_stalled` | `increase(mev_detect_runs_total[1h])` summed over outcomes | == 0 for 30 min (hung worker; `/v1/mev` stops gaining events) | ticket | [mev-detect-stalled](runbooks/aggregator.md#stellarindex_mev_detect_stalled) |
+| `stellarindex_lending_collateral_price_jump` | `lending_collateral_price_jump` per (asset, rule) | > 0.10 or < -0.10, no `for:` (one closed 5-minute window; shadow) | informational | [collateral-price-jump](runbooks/aggregator.md#stellarindex_lending_collateral_price_jump) |
+| `stellarindex_lending_collateral_price_jump_read_errors` | `increase(lending_collateral_price_jump_read_errors_total[10m])` per stage | > 0 for 15 min, so 3+ failing windows in a row; one bad window is silent (assets left unobserved; shadow) | informational | [collateral-price-jump](runbooks/aggregator.md#stellarindex_lending_collateral_price_jump_read_errors) |
 | `stellarindex_price_alert_eval_failing` | `rate(stellarindex_price_alert_eval_total{outcome="list_error"}[5m]) > rate(...{outcome="ok"}[5m])` | sustained 30 min | ticket | [price-alert-eval-failing](runbooks/price-alert-eval-failing.md) |
 | `stellarindex_price_alert_eval_no_successful_sweeps` | `ok` sweep rate == 0 and `partial_error` rate > 0 | 30 min (`list_error` cannot see this) | ticket | [price-alert-eval-failing](runbooks/price-alert-eval-failing.md) |
 | `stellarindex_price_alert_evaluations_failing` | error+timeout share of `price_alert_evaluated_total[15m]` | > 0.5 for 30 min (`partial_error` cannot tell one bad alert from all) | ticket | [price-alert-eval-failing](runbooks/price-alert-eval-failing.md) |
@@ -664,7 +666,7 @@ does this belong in the quiet channel and nowhere louder?
 - `needs-delivery`: should reach a human with no delivered alert covering
   it. Promote to `ticket` and remove from this register.
 
-Counts as of 2026-09-08: 11 rules — 11 `silent-correct`, 0 `needs-delivery`.
+Counts as of 2026-11-28: 13 rules — 13 `silent-correct`, 0 `needs-delivery`.
 
 <!-- informational-register:begin -->
 
@@ -678,6 +680,8 @@ Counts as of 2026-09-08: 11 rules — 11 `silent-correct`, 0 `needs-delivery`.
 | `stellarindex_host_memory_high` | infra | One host above 90% memory for 10 min; OOMKill risk (Postgres `shared_buffers` usual culprit). | `silent-correct` — an OOMKill surfaces as `stellarindex_systemd_unit_failed` or `stellarindex_worker_panicked`, both delivered. |
 | `stellarindex_ingestion_discovery_drops` | ingestion | The SEP-41 discovery sink dropped hits for 10 min (recorder pressure or full buffer). | `silent-correct` — self-healing: a dropped contract re-appears on its next event; the hard-failure twin is `stellarindex_ingestion_discovery_record_failures`. |
 | `stellarindex_ingestion_oracle_unknown_symbols` | ingestion | An indexed oracle published a symbol or feed_id with no canonical mapping; kept under `raw:<symbol>`, needs a mapping and a replay. | `silent-correct` — a source listing a new token is routine and loses no data. Contrast `oracle_unrepresentable_symbols` (ticket): that slot is dropped with no row written. |
+| `stellarindex_lending_collateral_price_jump` | aggregator | A lending collateral asset's on-chain price moved more than 10% against its trailing 24h VWAP in one closed 5-minute window, or its latest Reflector DEX round sits more than 10% from that VWAP. | `silent-correct` — a shadow detector while its false-positive rate is measured; nothing served or written depends on it, and a served flag is a later decision. |
+| `stellarindex_lending_collateral_price_jump_read_errors` | aggregator | The shadow price-jump detector's own reads kept failing for 15 min; some collateral assets have no observation. | `silent-correct` — only the shadow detector loses coverage; the Postgres faults behind it have their own delivered storage alerts. |
 | `stellarindex_price_divergence_warning` | divergence | Aggregated price over 5% from the reference for 10 min. | `silent-correct` — two-tier by design: `stellarindex_price_divergence_critical` (ticket, 10%) is delivered. |
 | `stellarindex_stellar_archive_publish_fail` | stellar | stellar-core failed to publish a checkpoint to our history archive. | `silent-correct` — cannot fire: nothing emits `stellarindex_stellar_archive_publish_errors_total` and r1 publishes no history archive. Re-triage when the Phase-3 emitter lands (ADR-0004). |
 | `stellarindex_timescale_compression_lag` | storage | Chunks uncompressed 24 h past `compress_after` plus a `schedule_interval`: policy or scheduler misfiring. | `silent-correct` — the consequence is delivered (`stellarindex_zfs_pool_low_space` ticket, `stellarindex_zfs_pool_critical_space` page) and the root cause is `stellarindex_timescale_job_failures_climbing`. If that one goes silent, this one must not. |

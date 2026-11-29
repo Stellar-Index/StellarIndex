@@ -42,15 +42,26 @@ func TestScopedRange_StaysUnderTheWatermark(t *testing.T) {
 	}
 }
 
-// A Comet pool with no instance row is reported unwalked, naming the scoped walk, whether or not the lake holds it.
+// A Comet pool with no instance row or no walked marker is reported unwalked, naming the scoped walk, whether or not
+// the lake holds it.
 func TestLendingContractKeys_UnwalkedCometPool(t *testing.T) {
 	c := clickhouse.LendingContract{ID: comet.MainnetBLNTUSDCPool, Protocol: clickhouse.LendingComet}
-	if note, failed := lendingContractKeys(c, nil); note != lendingUnwalked || failed != nil {
+	if note, failed := lendingContractKeys(c, nil, true); note != lendingUnwalked || failed != nil {
 		t.Errorf("unwalked, not in the lake: %q %q", note, failed)
 	}
 	live := map[string]lendingKeyCount{c.ID + "/AllRecordData": {current: 1}}
-	if note, failed := lendingContractKeys(c, live); note != "" || len(failed) != 1 || !strings.Contains(failed[0], "scoped walk") {
+	if note, failed := lendingContractKeys(c, live, true); note != "" || len(failed) != 1 || !strings.Contains(failed[0], "scoped walk") {
 		t.Errorf("unwalked, live in the lake: %q %q", note, failed)
+	}
+	// Every key present, but the walk that wrote them never recorded reaching the watermark.
+	for _, k := range []string{"AllRecordData", "TotalShares", "Instance"} {
+		live[c.ID+"/"+k] = lendingKeyCount{table: 1, current: 1}
+	}
+	if note, failed := lendingContractKeys(c, live, false); note != "" || len(failed) != 1 || !strings.Contains(failed[0], "scoped walk") {
+		t.Errorf("rows but no walked marker: %q %q", note, failed)
+	}
+	if note, failed := lendingContractKeys(c, live, true); note != "" || failed != nil {
+		t.Errorf("walked pool: %q %q", note, failed)
 	}
 }
 

@@ -12,12 +12,12 @@ import type { paths } from '@/api/types';
 import {
   formatCompact,
   formatCompactUnits,
-  formatReadable,
   ratioPct,
   sumDecimalStrings,
 } from '@/lib/format';
 import { scaledUnits } from '../../explorer-shared';
 import { fixedPct } from '../poolConfig';
+import { usdLabel } from '../chartColors';
 import {
   amountText,
   BACKSTOP_ASSET_LABELS,
@@ -142,8 +142,28 @@ function BackstopHistory({ pool }: { pool: string }) {
   );
 }
 
-// `tokens_usd` ships in a later API release; read it when the response has it.
-type TierUsd = Tier & { tokens_usd?: string | null };
+type TierUsd = Tier;
+
+// Blend's BLND:USDC Comet pool, the old Blend backstop token.
+const BLEND_COMET_POOL =
+  'CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM';
+
+const USDC_SAC = 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75';
+const quoteName = (sac: string | undefined) =>
+  sac === USDC_SAC ? 'USDC' : 'XLM';
+
+function DepletedNote({ lp }: { lp: NonNullable<Tier['lp_value']> }) {
+  if (!lp.pool_depleted) return null;
+  const quote = quoteName(lp.quote_token);
+  return (
+    <p className="text-ink-muted text-xs">
+      Backstop token pool is depleted: it holds {lp.pool_quote_balance ?? '—'}{' '}
+      {quote}.
+      {lp.pool === BLEND_COMET_POOL &&
+        ' This follows the Comet pool exploit of 25 August 2026.'}
+    </p>
+  );
+}
 
 const assetKey = (t: Tier) => t.backstop_token ?? t.backstop_asset ?? '';
 
@@ -162,7 +182,9 @@ function TierFacts({ tier, many }: { tier: TierUsd; many: boolean }) {
     tier.tokens == null
       ? null
       : formatCompactUnits(tier.tokens, BACKSTOP_DECIMALS);
-  const usd = formatReadable(tier.tokens_usd, true);
+  // An LP tier counts only its pool's quote leg, so its dollar figure is an "at least" one.
+  const lpFloor = tier.lp_value != null && tier.tokens_usd != null;
+  const usd = usdLabel(tier.tokens_usd, lpFloor)?.display ?? null;
   return (
     <div className="border-line space-y-2 rounded-xs border p-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -189,6 +211,13 @@ function TierFacts({ tier, many }: { tier: TierUsd; many: boolean }) {
         {usd && tokens ? `${tokens} ` : ''}
         <AssetName tier={tier} />
       </div>
+      {lpFloor && (
+        <div className="text-ink-muted text-xs">
+          ≥ means at least: only the pool&apos;s{' '}
+          {quoteName(tier.lp_value?.quote_token)} side is counted.
+        </div>
+      )}
+      {tier.lp_value && <DepletedNote lp={tier.lp_value} />}
       {tier.queued_pct != null && Number.isFinite(tier.queued_pct) && (
         <div
           className="text-ink-muted flex items-center gap-2 text-xs"
