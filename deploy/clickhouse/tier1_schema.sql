@@ -36,7 +36,14 @@ CREATE TABLE IF NOT EXISTS stellar.ledgers
     fee_pool                   Int64,
     base_fee                   UInt32,
     base_reserve               UInt32,
-    ingested_at                DateTime DEFAULT now()
+    ingested_at                DateTime DEFAULT now(),
+    -- contract_invocations census: fn_call events in the meta, and successful txs whose trace was
+    -- truncated or missing, or whose root return failed the result-hash check. NULL = not derived.
+    -- Existing host: deploy/clickhouse/contract_invocations.sql.
+    invocation_count           Nullable(UInt32),
+    invocation_truncated_txs   Nullable(UInt32),
+    invocation_missing_txs     Nullable(UInt32),
+    invocation_root_mismatch_txs Nullable(UInt32)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
@@ -186,6 +193,39 @@ CREATE TABLE IF NOT EXISTS stellar.contract_events
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
 ORDER BY (ledger_seq, tx_hash, op_index, event_index);
+
+-- ── contract_invocations — see deploy/clickhouse/contract_invocations.sql ──
+-- Executed call tree from fn_call/fn_return diagnostic events, failed txs included. Contract-first
+-- sort key for per-contract reads; RMT collapses on the whole key, so a re-derive that changes a
+-- callee must delete the window's older rows (runbook clickhouse.md#contract-invocations-backfill).
+-- Go copy: internal/storage/clickhouse/invocations_schema.go.
+CREATE TABLE IF NOT EXISTS stellar.contract_invocations
+(
+    callee_contract        String,
+    ledger_seq             UInt32,
+    close_time             DateTime('UTC'),
+    tx_hash                String,
+    tx_index               UInt32,
+    op_index               UInt32,
+    call_index             UInt32,
+    depth                  UInt16,
+    call_path              Array(UInt16),
+    caller_contract        String,
+    function_name          String,
+    args_xdr               String CODEC(ZSTD(3)),
+    return_xdr             String CODEC(ZSTD(3)),
+    error_xdr              Array(String) CODEC(ZSTD(3)),
+    unattributed_error_xdr Array(String) CODEC(ZSTD(3)),
+    success                UInt8,
+    in_successful_tx       UInt8,
+    meta_version           UInt8,
+    trace_truncated        UInt8,
+    root_return_verified   UInt8,
+    ingested_at            DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(ingested_at)
+PARTITION BY intDiv(ledger_seq, 1000000)
+ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index);
 
 -- State deltas — supply/account/trustline/offer/contract-data observers.
 -- op_index = -1 for fee-meta / tx-level changes.

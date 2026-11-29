@@ -76,7 +76,7 @@ func ExtractLedger(lcm xdr.LedgerCloseMeta, passphrase string) (LedgerExtract, e
 	return ext, nil
 }
 
-// extractTx appends one tx's rows (tx, ops, results, events). Entry changes are
+// extractTx appends one tx's rows (tx, ops, results, events, invocations). Entry changes are
 // walked ledger-wide by extractLedgerEntryChanges, not here.
 func extractTx(ext *LedgerExtract, tx ingest.LedgerTransaction, seq uint32, closeTime time.Time) {
 	txIndex := tx.Index - 1 // Index is 1-based; store 0-based
@@ -122,6 +122,8 @@ func extractTx(ext *LedgerExtract, tx ingest.LedgerTransaction, seq uint32, clos
 
 	extractOps(ext, tx, seq, closeTime, txHash, txSource, txIndex, tx.Result.Successful())
 	extractEvents(ext, tx, seq, closeTime, txHash, opArgsByIndex(tx.Envelope.Operations()), tx.Result.Successful())
+	extractInvocations(ext, tx, seq, closeTime, txHash, txIndex)
+	ext.Ledger.InvocationCount += countFnCalls(tx.UnsafeMeta)
 }
 
 // sorobanMetering is the per-tx Soroban resource snapshot; zero for classic txs. DECLARED values come from the envelope, ACTUAL fees from

@@ -57,6 +57,7 @@ Guard: `scripts/ci/lint-lake-dedup.sh` (+ its self-test), in CI's
       stellar.operations    (ledger_seq, tx_index, op_index)
                          or (ledger_seq, tx_hash,  op_index)
       stellar.ledger_entry_changes  (ledger_seq, tx_hash, op_index, change_index)
+      stellar.contract_invocations  (callee_contract, ledger_seq, tx_index, op_index, call_index)
 
 - [ ] A join collapses **neither side**. Carry the collapse for each
       duplicate-bearing table the statement reads, the same way the window

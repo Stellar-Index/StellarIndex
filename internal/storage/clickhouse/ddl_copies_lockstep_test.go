@@ -119,6 +119,14 @@ func TestSupplyFlowsDDLMatchesTier1Schema(t *testing.T) {
 		"deploy/clickhouse/tier1_schema.sql", tier1)
 }
 
+func TestContractInvocationsDDLMatchesTier1Schema(t *testing.T) {
+	root := lockstepRepoRoot(t)
+	tier1 := lockstepReadFile(t, root, filepath.Join("deploy", "clickhouse", "tier1_schema.sql"))
+	assertDDLLockstep(t, "contract_invocations",
+		"internal/storage/clickhouse/invocations_schema.go:contractInvocationsDDL", contractInvocationsDDL,
+		"deploy/clickhouse/tier1_schema.sql", tier1)
+}
+
 // TestAccountMovementsDDLMatchesTier1Schema is the account_movements
 // twin of the test above.
 func TestAccountMovementsDDLMatchesTier1Schema(t *testing.T) {

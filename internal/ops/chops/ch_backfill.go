@@ -33,6 +33,7 @@ func chBackfill(args []string) error {
 	flushEvery := fs.Int("flush-every", 500, "flush to ClickHouse every N ledgers (per worker)")
 	parallel := fs.Int("parallel", 1, "number of concurrent range-walkers")
 	changesOnly := fs.Bool("changes-only", false, "write only the ledgers row (the per-ledger commit marker) and ledger_entry_changes; skips txs/ops/results/participants/events/supply flows. For re-deriving entry-change ordinals without rewriting the other Tier-1 tables")
+	invocationsOnly := fs.Bool("invocations-only", false, "write only the ledgers row (the commit marker, carrying the invocation census) and contract_invocations; skips every other Tier-1 table and refuses ledgers with no ledgers row. A -from/-to run then tries the contract_invocations watermark and prints WATERMARK=advanced|not_advanced on stdout")
 	heartbeat := fs.String("heartbeat", "", "node_exporter textfile path for the liveness/progress gauges (C6-020). Empty = "+opsutil.DefaultTextfileDir+"/ops_job_ch_backfill.prom when that directory exists (r1), otherwise no heartbeat at all")
 	ledgersFile := fs.String("ledgers", "", "file of ledger sequences to re-derive instead of -from/-to: one per line, # comments, each >= 2, at most "+strconv.Itoa(maxTargetedLedgers)+" distinct. Only the listed ledgers are written; neighbours sharing a galexie object are decoded and skipped")
 	listUpgrades := fs.Bool("list-upgrade-ledgers", false, "with -dry-run: print to stdout, in -ledgers file format, every walked ledger (-from/-to or -ledgers) whose close meta carries a ledger upgrade, each annotated with its upgrade entry-change count. Writes nothing")
@@ -55,7 +56,11 @@ func chBackfill(args []string) error {
 	// A dry run still fetches + decodes every ledger and opens no Sink: the
 	// ADR-0043 §2.2 restore-drill mode, measuring RTO without adding rows.
 	dryRun := gate.DryRun()
-	if err := listModeAllowed(*listUpgrades, dryRun, *changesOnly); err != nil {
+	scope, err := backfillScopeOf(*changesOnly, *invocationsOnly)
+	if err != nil {
+		return fmt.Errorf("ch-backfill: %w", err)
+	}
+	if err := listModeAllowed(*listUpgrades, dryRun, scope != scopeAll); err != nil {
 		return fmt.Errorf("ch-backfill: %w", err)
 	}
 	gate.Banner()
@@ -80,17 +85,17 @@ func chBackfill(args []string) error {
 		return runListUpgradeLedgers(ctx, lsCfg, plan, *parallel, streamBucket, prog)
 	}
 
+	if err := requireDerivedLedgers(ctx, *chAddr, scope, plan, dryRun); err != nil {
+		return fmt.Errorf("ch-backfill: %w", err)
+	}
 	worker := backfillWorker{
 		stream: ledgerstream.Stream, lsCfg: lsCfg, passphrase: cfg.Stellar.Passphrase(),
-		changesOnly: *changesOnly, plan: plan, loss: &extractLoss{}, logProgress: prog.record,
+		scope: scope, plan: plan, loss: &extractLoss{}, logProgress: prog.record,
 	}
 	sinkDesc := "DRY RUN (decode only, nothing written)"
 	if !dryRun {
 		worker.openSink = clickhouseSinkOpener(*chAddr, *flushEvery)
-		sinkDesc = fmt.Sprintf("ClickHouse %s", *chAddr)
-		if *changesOnly {
-			sinkDesc += " (ledgers + ledger_entry_changes only)"
-		}
+		sinkDesc = fmt.Sprintf("ClickHouse %s%s", *chAddr, scope.desc())
 	}
 	shares := assignRanges(plan.ranges, *parallel)
 	fmt.Fprintf(os.Stderr, "ch-backfill: streaming %s from %q -> %s (%d worker(s))\n",
@@ -98,10 +103,13 @@ func chBackfill(args []string) error {
 	if err := runBackfillWalk(ctx, worker, shares, streamBucket, prog, dryRun); err != nil {
 		return err
 	}
-	if !dryRun && !*changesOnly {
+	if dryRun {
+		return nil
+	}
+	if scope == scopeAll {
 		fmt.Fprintln(os.Stderr, censusFollowUp(ctx, *chAddr, plan.lo))
 	}
-	return nil
+	return advanceInvocationsAfterWalk(ctx, *chAddr, scope, plan)
 }
 
 // backfillLedgerCloseTimes is clickhouse.LedgerCloseTimes, a var so the follow-up is testable without a live lake.
@@ -284,6 +292,9 @@ type extractSink interface {
 // clickhouseSinkOpener opens one Sink per worker; clickhouse.Open pins the stellar database.
 func clickhouseSinkOpener(chAddr string, flushEvery int) func(context.Context) (extractSink, error) {
 	return func(ctx context.Context) (extractSink, error) {
+		if err := clickhouse.EnsureContractInvocationsSchema(ctx, chAddr); err != nil {
+			return nil, err
+		}
 		s, err := clickhouse.Open(ctx, chAddr, flushEvery)
 		if err != nil {
 			return nil, err
@@ -299,7 +310,7 @@ type backfillWorker struct {
 	openSink    func(context.Context) (extractSink, error)
 	lsCfg       ledgerstream.Config
 	passphrase  string
-	changesOnly bool
+	scope       backfillScope
 	plan        backfillPlan
 	loss        *extractLoss
 	logProgress func(workerIdx int, seq uint32, supplySkips map[string]int)
@@ -340,14 +351,12 @@ func (w backfillWorker) ledger(ctx context.Context, idx int, sink extractSink, l
 		fmt.Fprintf(os.Stderr, "ch-backfill: worker %d extract ledger %d: %v\n", idx, lcm.LedgerSequence(), eerr)
 		return nil
 	}
-	if w.loss.record(ext, w.changesOnly) {
-		fmt.Fprintf(os.Stderr, "ch-backfill: worker %d ledger %d extracted with a read undercount: tx_read=%d tx_event_read=%d entry_meta_unsupported=%d soroban_fee_meta_unsupported=%d evicted_keys_unreadable=%d entry_changes_unencodable=%d\n",
+	if w.loss.record(ext, w.scope) {
+		fmt.Fprintf(os.Stderr, "ch-backfill: worker %d ledger %d extracted with a read undercount: tx_read=%d tx_event_read=%d entry_meta_unsupported=%d soroban_fee_meta_unsupported=%d evicted_keys_unreadable=%d entry_changes_unencodable=%d invocation_events_malformed=%d\n",
 			idx, lcm.LedgerSequence(), ext.TxReadErrors, ext.TxEventReadErrors, ext.EntryMetaUnsupported,
-			ext.SorobanFeeMetaUnsupported, ext.EvictedKeysUnreadable, ext.EntryChangesUnencodable)
+			ext.SorobanFeeMetaUnsupported, ext.EvictedKeysUnreadable, ext.EntryChangesUnencodable, ext.InvocationEventsMalformed)
 	}
-	if w.changesOnly {
-		ext = changesOnlyExtract(ext)
-	}
+	ext = w.scope.trim(ext)
 	if sink != nil {
 		if aerr := sink.Add(ctx, ext); aerr != nil {
 			return aerr // a ClickHouse write failure is fatal; retry the range
@@ -385,22 +394,25 @@ func (l *extractLoss) supplySkipSummary() string {
 		" short a token's supply): " + strings.Join(parts, " ")
 }
 
-// record adds one ledger's undercounts and reports whether it had any. Changes-only writes no txs or events, so it
-// ignores the event undercounts; an unreadable tx still counts there, since ExtractLedger never walks its entry changes.
-func (l *extractLoss) record(ext clickhouse.LedgerExtract, changesOnly bool) bool {
-	kinds := map[string]int{
-		"tx_read_errors":            ext.TxReadErrors,
-		"entry_meta_unsupported":    ext.EntryMetaUnsupported,
-		"entry_changes_unencodable": ext.EntryChangesUnencodable,
-		"evicted_keys_unreadable":   ext.EvictedKeysUnreadable,
+// record adds one ledger's undercounts for the tables scope writes and reports whether it had any. An unreadable tx
+// counts in every scope: ExtractLedger walks neither its entry changes nor its calls.
+func (l *extractLoss) record(ext clickhouse.LedgerExtract, scope backfillScope) bool {
+	kinds := map[string]int{"tx_read_errors": ext.TxReadErrors}
+	if scope != scopeInvocations {
+		kinds["entry_meta_unsupported"] = ext.EntryMetaUnsupported
+		kinds["entry_changes_unencodable"] = ext.EntryChangesUnencodable
+		kinds["evicted_keys_unreadable"] = ext.EvictedKeysUnreadable
 	}
-	if !changesOnly {
+	if scope != scopeChanges {
+		kinds["invocation_events_malformed"] = ext.InvocationEventsMalformed
+	}
+	if scope == scopeAll {
 		kinds["tx_event_read_errors"] = ext.TxEventReadErrors
 		kinds["soroban_fee_meta_unsupported"] = ext.SorobanFeeMetaUnsupported
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !changesOnly {
+	if scope == scopeAll {
 		for reason, n := range ext.SupplyFlowSkips {
 			if l.supplySkips == nil {
 				l.supplySkips = map[string]int64{}
@@ -445,4 +457,10 @@ func (l *extractLoss) err() error {
 // changes. Built from an empty value so a table added to LedgerExtract later is excluded, not rewritten.
 func changesOnlyExtract(e clickhouse.LedgerExtract) clickhouse.LedgerExtract {
 	return clickhouse.LedgerExtract{Ledger: e.Ledger, Changes: e.Changes}
+}
+
+// invocationsOnlyExtract keeps the ledgers row, whose invocation_count is the census, and the call rows; built from
+// an empty value like changesOnlyExtract.
+func invocationsOnlyExtract(e clickhouse.LedgerExtract) clickhouse.LedgerExtract {
+	return clickhouse.LedgerExtract{Ledger: e.Ledger, Invocations: e.Invocations}
 }

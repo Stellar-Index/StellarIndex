@@ -85,10 +85,14 @@ func NewLiveSink(ctx context.Context, addr string, opts LiveSinkOptions) (*LiveS
 	if err := EnsureSupplyFlowsTable(ctx, addr); err != nil {
 		return nil, err
 	}
+	if err := EnsureContractInvocationsSchema(ctx, addr); err != nil {
+		return nil, err
+	}
 	sink, err := Open(ctx, addr, 1000)
 	if err != nil {
 		return nil, err
 	}
+	sink.SetInvocationsFailSoft(true)
 	// Cap the underlying Sink's in-memory buffers so a sustained CH
 	// outage can't grow the heap unbounded on the shared r1 host.
 	sink.SetMaxBufferLedgers(opts.MaxBufferLedgers)

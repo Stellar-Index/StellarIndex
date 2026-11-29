@@ -138,6 +138,8 @@ func TestRecordCHLiveSinkUndercount_AddsErrorCountsToMetric(t *testing.T) {
 			obs.ChLiveSinkReadUndercountTotal.WithLabelValues("evicted_keys_unreadable")),
 		"entry_changes_unencodable": testutil.ToFloat64(
 			obs.ChLiveSinkReadUndercountTotal.WithLabelValues("entry_changes_unencodable")),
+		"invocation_events_malformed": testutil.ToFloat64(
+			obs.ChLiveSinkReadUndercountTotal.WithLabelValues("invocation_events_malformed")),
 	}
 
 	ext := clickhouse.LedgerExtract{
@@ -148,6 +150,7 @@ func TestRecordCHLiveSinkUndercount_AddsErrorCountsToMetric(t *testing.T) {
 		SorobanFeeMetaUnsupported: 4,
 		EvictedKeysUnreadable:     1,
 		EntryChangesUnencodable:   5,
+		InvocationEventsMalformed: 8,
 		SupplyFlowSkips:           map[string]int{"not_token_shaped": 6, "amount_not_i128": 7},
 	}
 	skipBefore := map[string]float64{}
@@ -163,6 +166,7 @@ func TestRecordCHLiveSinkUndercount_AddsErrorCountsToMetric(t *testing.T) {
 		"soroban_fee_meta_unsupported": before["soroban_fee_meta_unsupported"] + 4,
 		"evicted_keys_unreadable":      before["evicted_keys_unreadable"] + 1,
 		"entry_changes_unencodable":    before["entry_changes_unencodable"] + 5,
+		"invocation_events_malformed":  before["invocation_events_malformed"] + 8,
 	}
 	for kind, w := range want {
 		if got := testutil.ToFloat64(obs.ChLiveSinkReadUndercountTotal.WithLabelValues(kind)); got != w {

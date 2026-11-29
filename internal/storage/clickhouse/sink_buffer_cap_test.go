@@ -127,6 +127,7 @@ func fullSink(t *testing.T, conn driver.Conn) *Sink {
 	s.events = []ContractEventRow{{}}
 	s.changes = []LedgerEntryChangeRow{{}}
 	s.supplyFlows = []SupplyFlowRow{{}}
+	s.invocations = []ContractInvocationRow{{}}
 
 	v := reflect.ValueOf(s).Elem()
 	for i := 0; i < v.NumField(); i++ {
