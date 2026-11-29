@@ -46,5 +46,43 @@ else
   bad "no example inventory binds the API off loopback — the check above tested nothing"
 fi
 
+# 01-preflight.yml's assert, run for real (ansible-playbook -c local) against the role defaults.
+PREFLIGHT="configs/ansible/roles/archival-node/tasks/01-preflight.yml"
+TASK_NAME="Verify the API trusts the proxy that actually fronts it"
+if ! command -v ansible-playbook >/dev/null; then
+  bad "ansible-playbook not on PATH (this test must not pass vacuously)"
+else
+  TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+  R="$TMP/roles/archival-node"
+  mkdir -p "$R/tasks" "$R/defaults"
+  cp "$DEFAULTS" "$R/defaults/"
+  awk -v n="- name: $TASK_NAME" '$0 == n {p=1} p && /^$/ {exit} p' "$PREFLIGHT" > "$R/tasks/main.yml"
+  if grep -q 'ansible.builtin.assert' "$R/tasks/main.yml"; then
+    printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  roles: [archival-node]\n' > "$TMP/play.yml"
+    assert_rc() { # <extra-vars...> -> ansible-playbook exit code, output in $OUT
+      OUT="$(ANSIBLE_ROLES_PATH="$TMP/roles" ANSIBLE_LOCALHOST_WARNING=false ANSIBLE_INVENTORY_UNPARSED_WARNING=false \
+        ansible-playbook -i localhost, "$TMP/play.yml" "$@" 2>&1)"
+    }
+    passes() { # <name> <extra-vars...>
+      local name="$1"; shift
+      if assert_rc "$@"; then ok "$name passes the assert"; else bad "$name failed the assert: $OUT"; fi
+    }
+    passes "role defaults (loopback bind, loopback proxy)"
+    assert_rc -e 'stellarindex_api_listen_addr=0.0.0.0:3000'; rc=$?
+    if [ $rc -ne 0 ] && grep -q 'names only loopback' <<<"$OUT"; then
+      ok "a 0.0.0.0 bind with loopback-only trusted proxies fails the play"
+    else
+      bad "a 0.0.0.0 bind with loopback-only trusted proxies did not fail (rc=$rc): $OUT"
+    fi
+    passes "a 0.0.0.0 bind with a named proxy" \
+      -e 'stellarindex_api_listen_addr=0.0.0.0:3000' -e '{"stellarindex_api_trusted_proxy_cidrs":["10.0.0.1/32"]}'
+    passes "an IPv6 loopback bind with loopback-only trusted proxies" -e 'stellarindex_api_listen_addr=[::1]:3000'
+    passes "a 0.0.0.0 bind on a host without the stellarindex services" \
+      -e 'stellarindex_api_listen_addr=0.0.0.0:3000' -e 'run_stellarindex=false'
+  else
+    bad "no '$TASK_NAME' assert in $PREFLIGHT"
+  fi
+fi
+
 echo "ansible-api-trusted-proxy-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
