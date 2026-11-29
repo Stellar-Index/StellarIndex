@@ -102,6 +102,16 @@ export interface EmissionStream {
   totalTokens: string | null;
   totalUsd: string | null;
   totalUsdLowerBound: boolean;
+  /** The token total holds backstop credit with no emitter BLND behind it ('credit'), or may ('unknown'). */
+  unfundedTokens?: 'credit' | 'unknown';
+}
+
+/** Whether a stream's tokens include unfunded backstop credit, from its served USD reasons. */
+function unfundedOf(usds: Usd[]): EmissionStream['unfundedTokens'] {
+  const reasons = usds.map((u) => u.usd_reason);
+  if (reasons.includes('backfill_unread')) return 'unknown';
+  if (reasons.includes('unfunded_credit')) return 'credit';
+  return undefined;
 }
 
 type Pt = { t: string; partial: boolean; amount: string; usd: Usd };
@@ -192,6 +202,9 @@ export function emissionStreams(d: EmissionHistory): EmissionStream[] {
       cells: cells(starts, r.served_through, schedLines),
       totalTokens: sumDecimalStrings(r.streams.map((s) => s.tokens)) ?? '0',
       ...total(r.streams.map((s) => s.usd)),
+      unfundedTokens: unfundedOf(
+        r.streams.flatMap((s) => [s.usd, ...s.points.map((p) => p.usd)]),
+      ),
     },
     {
       ...STREAMS[1],
@@ -234,7 +247,11 @@ function totalText(
     return `${exact ? '' : 'at least '}${formatReadable(s.totalUsd, true) ?? '—'}`;
   }
   const exact = !unserved && s.lowerBound.length === 0;
-  const tokens = `${exact ? '' : 'at least '}${tokenText(s.totalTokens ?? '0')}`;
+  const credit = {
+    credit: ' (includes unfunded credit)',
+    unknown: ' (may include unfunded credit)',
+  };
+  const tokens = `${exact ? '' : 'at least '}${tokenText(s.totalTokens ?? '0')}${s.unfundedTokens ? credit[s.unfundedTokens] : ''}`;
   // USD asked for but none served: say so rather than switch units silently.
   return unit === 'usd' ? `${tokens} (not priced)` : tokens;
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	blend_emitter "github.com/Stellar-Index/StellarIndex/internal/sources/blend_emitter"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -216,7 +217,9 @@ func (s *Server) fillEmissionStreams(ctx context.Context, view *LendingEmissions
 		}
 	}
 	view.reserveList, view.undecodable = st.ReserveList, st.UndecodableTokenIDs
-	view.fundingReason = s.fundingReasonNow(ctx, st, isBLNT)
+	var fundingFailed bool
+	view.fundingReason, fundingFailed = s.fundingReasonNow(ctx, st, isBLNT)
+	flags.Degraded = flags.Degraded || fundingFailed
 	switch {
 	case st.ReserveList == nil:
 		view.StreamsIncompleteReason = strRef(emissionResListUnread)
@@ -265,35 +268,58 @@ func (c *CachedLendingReader) BlendEmitterDroppedTo(ctx context.Context, backsto
 	return false, errNoEmitterDropReader
 }
 
-// backstopDropped reports whether the emitter's drop has paid backstop, which carries the BLND for all of its backfill
-// credit (Blend V2 backstop `drop` and `distribute`). known is false when the read failed; a reader that records no
-// emitter events has seen no drop.
-func (s *Server) backstopDropped(ctx context.Context, backstop string) (dropped, known bool) {
+// dropState is what is known of the emitter's drop to a backstop.
+type dropState int
+
+const (
+	dropUnknown dropState = iota // no reader, or blend_emitter is not verified from its genesis: a missing row proves nothing
+	dropFailed                   // the drop read or the blend_emitter verdict failed or is stale: retry, never store
+	dropNone                     // blend_emitter is verified from its genesis and holds no drop to the backstop
+	dropPaid
+)
+
+// backstopDropped is whether the emitter's drop has paid backstop, which carries the BLND for all of its backfill credit
+// (Blend V2 backstop `drop` and `distribute`). A recorded drop is proof; its absence is proof only once the
+// blend_emitter projection is verified from the emitter's genesis, which precedes every backstop's creation.
+func (s *Server) backstopDropped(ctx context.Context, backstop string) dropState {
 	dr, ok := s.Lending.(emitterDropReader)
 	if !ok {
-		return false, true
+		return dropUnknown
 	}
 	dropped, err := dr.BlendEmitterDroppedTo(ctx, backstop)
-	if err != nil {
+	switch {
+	case err != nil:
 		s.logger.Warn("lending emissions: emitter drop read failed", "backstop", backstop, "err", err)
-		return false, false
+		return dropFailed
+	case dropped:
+		return dropPaid
 	}
-	return dropped, true
+	switch s.projectionHistoryVerdicts(ctx, blend_emitter.SourceName)[blend_emitter.SourceName] {
+	case historyVerified:
+		return dropNone
+	case historyVerdictStale, historyVerdictUnread:
+		return dropFailed
+	case historyUnverified:
+	}
+	return dropUnknown
 }
 
-// fundingReasonNow is backstopFundingReason, cleared when the emitter's drop has paid the backstop's backfill.
-func (s *Server) fundingReasonNow(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool) string {
-	why := backstopFundingReason(st, isBLNT)
-	if why == "" {
-		return ""
+// fundingReasonNow is backstopFundingReason, cleared when the emitter's drop has paid the backstop's backfill. A set
+// flag is unfunded_credit only when no drop is known; degraded reports a failed read behind it.
+func (s *Server) fundingReasonNow(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool) (why string, degraded bool) {
+	if why = backstopFundingReason(st, isBLNT); why != emissionUnfundedCredit {
+		return why, false
 	}
-	switch dropped, known := s.backstopDropped(ctx, st.Instance.Backstop); {
-	case !known:
-		return emissionBackfillUnread
-	case dropped:
-		return ""
+	switch s.backstopDropped(ctx, st.Instance.Backstop) {
+	case dropPaid:
+		return "", false
+	case dropNone:
+		return why, false
+	case dropFailed:
+		return emissionBackfillUnread, true
+	case dropUnknown:
 	}
-	return why
+	return emissionBackfillUnread, false
 }
 
 // backstopBackfillReader reads a Blend backstop's Backfill flag history; the ClickHouse explorer reader is one.
@@ -305,34 +331,36 @@ type backstopBackfillReader interface {
 type fundingAt func(start, end time.Time) string
 
 // backfillFunding is the funding verdict over [from, to) per bucket, from the Backfill flag in force in each bucket, never
-// today's. A backstop the emitter's drop has paid was funded throughout. nil when every bucket is funded.
-func (s *Server) backfillFunding(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool, from, to time.Time) (fundingAt, error) {
+// today's. A backstop the emitter's drop has paid was funded throughout. nil when every bucket is funded. degraded: a
+// failed drop read left a set flag's buckets backfill_unread, so the body is not the one a retry would give.
+func (s *Server) backfillFunding(ctx context.Context, st clickhouse.LendingEmissionsState, isBLNT bool, from, to time.Time) (_ fundingAt, degraded bool, _ error) {
 	if isBLNT || st.Instance == nil || st.Instance.Backstop == "" {
-		return nil, nil
+		return nil, false, nil
 	}
-	dropped, known := s.backstopDropped(ctx, st.Instance.Backstop)
-	if dropped {
-		return nil, nil
+	drop := s.backstopDropped(ctx, st.Instance.Backstop)
+	if drop == dropPaid {
+		return nil, false, nil
 	}
 	unread := func(time.Time, time.Time) string { return emissionBackfillUnread }
 	br, ok := s.Explorer.(backstopBackfillReader)
 	if !ok {
-		return unread, nil
+		return unread, false, nil
 	}
 	h, err := br.BackstopBackfillHistory(ctx, st.Instance.Backstop, from, to)
 	switch {
 	case errors.Is(err, clickhouse.ErrLendingHistoryNotReady):
-		return unread, nil
+		return unread, false, nil
 	case err != nil:
-		return nil, err
+		return nil, false, err
 	}
-	return func(start, end time.Time) string {
+	funding := func(start, end time.Time) string {
 		why := backfillWindowVerdict(h, st.BackstopBackfill, start, end)
-		if why == emissionUnfundedCredit && !known {
-			return emissionBackfillUnread // the credit may have been paid; the drop read failed
+		if why == emissionUnfundedCredit && drop != dropNone {
+			return emissionBackfillUnread // the credit may have been paid: no drop is not known
 		}
 		return why
-	}, nil
+	}
+	return funding, drop == dropFailed && funding(from, to) == emissionBackfillUnread, nil
 }
 
 // backfillWindowVerdict: backfill_unread when the flag is unknown at any time in [start, end), unfunded_credit when it

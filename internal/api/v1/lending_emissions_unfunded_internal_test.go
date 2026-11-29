@@ -2,11 +2,14 @@ package v1
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
 // backfillExplorer serves one pool's emission storage with its backstop's Backfill flag.
@@ -20,6 +23,49 @@ func (e backfillExplorer) LendingEmissions(context.Context, string, bool) (click
 }
 
 func boolRef(b bool) *bool { return &b }
+
+// noDropLending records emitter events and no drop to any backstop.
+type noDropLending struct{ LendingReader }
+
+func (noDropLending) BlendEmitterDroppedTo(context.Context, string) (bool, error) { return false, nil }
+
+// failedDropLending's drop read fails.
+type failedDropLending struct{ LendingReader }
+
+func (failedDropLending) BlendEmitterDroppedTo(context.Context, string) (bool, error) {
+	return false, errors.New("pg down")
+}
+
+// TestFundingReason_FailedDropReadDegrades: a failed drop read is backfill_unread AND degraded, so a rollup retries the
+// day; a coverage gap is backfill_unread but settled until the sweep re-values it.
+func TestFundingReason_FailedDropReadDegrades(t *testing.T) {
+	st := clickhouse.LendingEmissionsState{Instance: &clickhouse.PoolInstance{Backstop: blend.MainnetBackstopV21}, BackstopBackfill: boolRef(true)}
+	for _, tc := range []struct {
+		name     string
+		s        *Server
+		want     string
+		degraded bool
+	}{
+		{"read failed", &Server{Lending: failedDropLending{}, CompletenessReader: emitterVerified{}}, emissionBackfillUnread, true},
+		{"coverage gap", &Server{Lending: noDropLending{}}, emissionBackfillUnread, false},
+		{"covered, no drop", &Server{Lending: noDropLending{}, CompletenessReader: emitterVerified{}}, emissionUnfundedCredit, false},
+	} {
+		tc.s.logger = slog.New(slog.DiscardHandler)
+		if why, degraded := tc.s.fundingReasonNow(context.Background(), st, false); why != tc.want || degraded != tc.degraded {
+			t.Errorf("%s: %q degraded %v, want %q %v", tc.name, why, degraded, tc.want, tc.degraded)
+		}
+	}
+}
+
+// emitterVerified holds blend_emitter's verdict, verified from its genesis.
+type emitterVerified struct{}
+
+func (emitterVerified) ListCompletenessSnapshots(context.Context) ([]timescale.CompletenessSnapshot, error) {
+	now := time.Now().UTC()
+	return []timescale.CompletenessSnapshot{{
+		Source: "blend_emitter", Genesis: 100, ProjectionOK: true, ProjectionVerifiedFrom: 100, ComputedAt: now, ProjectionEvidencedAt: now,
+	}}, nil
+}
 
 // TestRateYield_UnfundedCreditIsNotYield pins that a pool whose backstop is in backfill (the v2.1 backstop's Backfill =
 // true), or whose flag is unread, serves the price-free token rate but no emissions APR, names why, and leaves the net a
@@ -37,7 +83,7 @@ func TestRateYield_UnfundedCreditIsNotYield(t *testing.T) {
 	} {
 		s := &Server{Explorer: backfillExplorer{st: clickhouse.LendingEmissionsState{
 			Instance: &clickhouse.PoolInstance{Backstop: tc.backstop}, ReserveList: []string{yieldAsset}, BackstopBackfill: tc.backfill,
-		}}}
+		}}, Lending: noDropLending{}, CompletenessReader: emitterVerified{}}
 		pr := ratePoolRead{ratePool: ratePool{protocol: blend.SourceName, pool: blend.MainnetPoolV21Fixed}, res: poolReserves{version: blend.PoolV2}}
 		var read rateYieldInputs
 		s.readYieldEmissions(context.Background(), pr, time.Now(), &read)

@@ -7755,6 +7755,11 @@ export interface components {
             emissions_tokens_lower_bound: boolean;
             /** @description `not_valued`, `days_not_valued`, `valuation_stale`, `history_unverified`, `history_verdict_stale`, `history_verdict_unread`, `emission_stream_unmapped`, `emissions_read_failed`, `emissions_timed_out`, or the stream's unavailable reason (for example `v1_emission_schedule_unverified`). */
             emissions_tokens_reason: string | null;
+            /**
+             * @description Set when `emissions_tokens` include credit the pool's backstop issued while in backfill with no emitter BLND behind it (`unfunded_credit`), or when whether they do is not known (`backfill_unread`). The tokens are kept as the schedule credited them; `/lending/protocols` keeps such credit out of `amount`. Null for a funded day.
+             * @enum {string|null}
+             */
+            emissions_tokens_funding_reason: "unfunded_credit" | "backfill_unread" | null;
             /** @description The tokens as the rollup valued them, 2 dp. Null with `emissions_apr_reason` when a price was refused (for example `price_withheld` for a thin market) or the token is not the protocol's verified one. */
             emissions_usd: string | null;
             /**
@@ -20416,6 +20421,7 @@ export interface operations {
                      *             "emissions_tokens": "25920000000",
                      *             "emissions_tokens_lower_bound": false,
                      *             "emissions_tokens_reason": null,
+                     *             "emissions_tokens_funding_reason": null,
                      *             "emissions_usd": "25.40",
                      *             "emissions_valued_at": "2026-07-02T01:05:00Z",
                      *             "emissions_apr": "0.1573",
@@ -20437,6 +20443,7 @@ export interface operations {
                      *             "emissions_tokens": null,
                      *             "emissions_tokens_lower_bound": false,
                      *             "emissions_tokens_reason": "days_not_valued",
+                     *             "emissions_tokens_funding_reason": null,
                      *             "emissions_usd": null,
                      *             "emissions_valued_at": null,
                      *             "emissions_apr": null,

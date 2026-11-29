@@ -1,8 +1,10 @@
 package v1_test
 
 import (
-	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -23,7 +25,8 @@ func TestLendingPoolEmissions_UnfundedCreditIsNeverValued(t *testing.T) {
 	backfill := true
 	st.BackstopBackfill = &backfill
 	ex := &stubEmissionsExplorer{stubExplorerReader: &stubExplorerReader{}, state: st}
-	got := getEmissions(t, v1.New(v1.Options{Explorer: ex, Lending: &stubEmissionClaimReader{}}), blend.MainnetPoolV21Fixed, http.StatusOK)
+	srv := v1.New(v1.Options{Explorer: ex, Lending: &stubEmissionClaimReader{}, CompletenessReader: verifiedHistory("blend_emitter")})
+	got := getEmissions(t, srv, blend.MainnetPoolV21Fixed, http.StatusOK)
 
 	live := got.Reserves[1]
 	if live.TokensPerDay != "77760000000000000" || live.USDPerDay != nil || strOrNil(live.USDReason) != "unfunded_credit" ||
@@ -34,6 +37,58 @@ func TestLendingPoolEmissions_UnfundedCreditIsNeverValued(t *testing.T) {
 		t.Errorf("backstop stream = %+v", b)
 	}
 }
+
+// TestLendingPoolEmissions_NoDropIsKnownOnlyFromCoverage: a set flag is unfunded_credit only when blend_emitter is
+// verified from its genesis and holds no drop to the backstop. A coverage gap, or no drop reader, is backfill_unread; a
+// recorded drop is funded; a failed drop read is backfill_unread.
+func TestLendingPoolEmissions_NoDropIsKnownOnlyFromCoverage(t *testing.T) {
+	future := uint64(time.Now().Add(time.Hour).Unix()) //nolint:gosec // test clock
+	st := emissionStreams(t, future)
+	st.Instance = &clickhouse.PoolInstance{Backstop: blend.MainnetBackstopV21}
+	backfill := true
+	st.BackstopBackfill = &backfill
+	gap := verifiedHistory("blend_emitter")
+	gap.snaps[0].ProjectionVerifiedFrom = 200 // verified only after its genesis (100)
+	reader := func(dropped bool, err error) v1.LendingReader {
+		return &stubEmissionClaimReader{stubBLNTLendingReader: stubBLNTLendingReader{stubLendingReader: stubLendingReader{
+			dropped: map[string]bool{blend.MainnetBackstopV21: dropped}, dropErr: err,
+		}}}
+	}
+	for _, tc := range []struct {
+		name string
+		lr   v1.LendingReader
+		cov  *stubCompletenessReader
+		want string
+	}{
+		{"covered, no drop", reader(false, nil), verifiedHistory("blend_emitter"), "unfunded_credit"},
+		{"coverage gap", reader(false, nil), gap, "backfill_unread"},
+		{"no verdict", reader(false, nil), &stubCompletenessReader{}, "backfill_unread"},
+		{"no drop reader", noDropLending{reader(false, nil)}, verifiedHistory("blend_emitter"), "backfill_unread"},
+		{"covered, dropped", reader(true, nil), verifiedHistory("blend_emitter"), ""},
+		{"drop read failed", reader(false, errors.New("pg down")), verifiedHistory("blend_emitter"), "backfill_unread"},
+	} {
+		ex := &stubEmissionsExplorer{stubExplorerReader: &stubExplorerReader{}, state: st}
+		rec := httptest.NewRecorder()
+		v1.New(v1.Options{Explorer: ex, Lending: tc.lr, CompletenessReader: tc.cov}).Handler().ServeHTTP(rec,
+			httptest.NewRequest(http.MethodGet, "/v1/lending/pools/"+blend.MainnetPoolV21Fixed+"/emissions", nil))
+		var body struct{ Data v1.LendingEmissionsView }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("%s: status %d: %s", tc.name, rec.Code, rec.Body)
+		}
+		got := strOrNil(live(body.Data).USDReason)
+		if tc.want == "" && got != "unfunded_credit" && got != "backfill_unread" {
+			got = "" // funded: the stub serves no price, so any other reason is the price's
+		}
+		if got != tc.want {
+			t.Errorf("%s: usd_reason %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func live(v v1.LendingEmissionsView) v1.LendingReserveEmissionView { return v.Reserves[1] }
+
+// noDropLending hides the stub's drop reader: a store that records no emitter events.
+type noDropLending struct{ v1.LendingReader }
 
 // TestLendingPoolEmissions_UnreadBackfillIsNeverValued: a Blend backstop whose Backfill flag is not read is not assumed
 // funded; its streams name backfill_unread.
@@ -78,16 +133,6 @@ func TestLendingEmissionsHistoryUSD_UnfundedCreditIsNeverValued(t *testing.T) {
 	if ba := got.BackstopAlloc.USD; ba == nil || ba.BackstopEmissionsUSD != nil || ba.PoolEmissionsUSD != nil {
 		t.Errorf("alloc usd = %+v", ba)
 	}
-}
-
-// droppedLending records an emitter `drop` whose own (last) entry paid backstop.
-type droppedLending struct {
-	*usdEmisLending
-	backstop string
-}
-
-func (d droppedLending) BlendEmitterDroppedTo(_ context.Context, backstop string) (bool, error) {
-	return backstop == d.backstop, nil
 }
 
 // emisFlipServer is the hourly history of a Blend V2 pool over 00:00-03:00 with BLND priced each hour and the backstop's
@@ -148,7 +193,7 @@ func TestLendingEmissionsHistoryUSD_DroppedBackfillIsFunded(t *testing.T) {
 	if got, _ := getEmissionsHistory(t, srv, blend.MainnetPoolV21Fixed, emisHistQuery, http.StatusOK); !usdNull(got.Reserves.Streams[0].USD, "unfunded_credit") {
 		t.Fatalf("undropped schedule usd = %+v, want unfunded_credit", got.Reserves.Streams[0].USD)
 	}
-	srv.Lending = droppedLending{usdEmisLending: lr, backstop: blend.MainnetBackstop}
+	lr.dropped = map[string]bool{blend.MainnetBackstop: true}
 	got, _ := getEmissionsHistory(t, srv, blend.MainnetPoolV21Fixed, emisHistQuery, http.StatusOK)
 	if u := got.Reserves.Streams[0].USD; u.AmountUSD == nil || u.USDReason != nil {
 		t.Errorf("dropped schedule usd = %+v, want priced", u)
@@ -194,5 +239,32 @@ func TestLendingEmissionsRollup_BackfillJudgedPerDay(t *testing.T) {
 	}
 	if d := store.row(t, pool, emisDay(0), "reserve_schedule", "1"); strOrNil(d.USDReason) != "unfunded_credit" || d.Amount != before.Amount {
 		t.Errorf("day 0 after a re-run: %+v", d)
+	}
+}
+
+// TestLendingEmissionsRollup_FailedDropReadIsNotStored: a day whose set flag meets a failed drop read is degraded, never
+// stored as backfill_unread; once the read succeeds the day is stored with its verdict.
+func TestLendingEmissionsRollup_FailedDropReadIsNotStored(t *testing.T) {
+	srv, store, pool := blendV2RollupServer(t)
+	set := true
+	st := emissionStreams(t, 1)
+	st.EmissionToken, st.BackstopBackfill = emisSAC(t, blndAssetID), &set
+	st.Instance = &clickhouse.PoolInstance{Backstop: blend.MainnetBackstopV21}
+	srv.Explorer = emisHistExplorer{
+		stubEmissionsExplorer: &stubEmissionsExplorer{
+			stubExplorerReader: &stubExplorerReader{}, state: st,
+			flips: []clickhouse.BackstopBackfillChange{{CloseTime: emisAt(-30, 0), Value: &set}},
+		},
+		closed: map[uint32]time.Time{emisAtTip: time.Now().UTC()},
+	}
+	lr := srv.Lending.(*windowEmisLending)
+	lr.dropErr = errors.New("pg down")
+	if got := rollOnce(t, srv, store); got.Degraded == 0 || len(store.day(pool, emisDay(0))) != 0 {
+		t.Fatalf("stats %+v, %d day-0 rows; want the day degraded and unwritten", got, len(store.day(pool, emisDay(0))))
+	}
+	lr.dropErr = nil
+	rollOnce(t, srv, store)
+	if d := store.row(t, pool, emisDay(0), "reserve_schedule", "1"); strOrNil(d.USDReason) != "unfunded_credit" {
+		t.Errorf("day 0 after the read recovers: %+v, want unfunded_credit", d)
 	}
 }

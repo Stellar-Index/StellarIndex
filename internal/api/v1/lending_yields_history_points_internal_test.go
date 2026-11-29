@@ -50,6 +50,35 @@ func TestBucketRateStates_PriorIsJudgedPerDayAgainstTheWholeRead(t *testing.T) {
 
 // TestYieldHistoryEmissions_StoredZeroOverAnUnvaluedSideIsNoRate: a stored day with no row is zero tokens and $0, but its
 // APR is a rate only over a valued side; over an empty, dust or unpriced side it is null with the side's reason.
+// A day whose stored tokens are backstop credit keeps them but names the funding reason beside them (as /lending/protocols
+// keeps that credit out of amount); an unknown funding outranks a known credit, and a funded day names none.
+func TestYieldHistoryEmissions_CreditTokensNameTheirFunding(t *testing.T) {
+	row := func(reason string) timescale.LendingEmissionsUSDDay {
+		d := timescale.LendingEmissionsUSDDay{Amount: "86400000", ValuationRev: lendingEmissionsValuationRev}
+		if reason != "" {
+			d.USDReason = strRef(reason)
+		} else {
+			d.AmountUSD = strRef("1.00")
+		}
+		return d
+	}
+	for _, tc := range []struct {
+		name string
+		rows []timescale.LendingEmissionsUSDDay
+		want string
+	}{
+		{"credit", []timescale.LendingEmissionsUSDDay{row(emissionUnfundedCredit)}, emissionUnfundedCredit},
+		{"unread outranks credit", []timescale.LendingEmissionsUSDDay{row(emissionUnfundedCredit), row(emissionBackfillUnread)}, emissionBackfillUnread},
+		{"funded", []timescale.LendingEmissionsUSDDay{row("")}, ""},
+	} {
+		var p LendingYieldHistoryPoint
+		yieldHistoryEmissions{}.valued(&p, tc.rows, yieldSideUSD{reason: emissionAPRSideUnpriced})
+		if p.EmissionsTokens == nil || strOrNone(p.EmissionsTokensFundingReason) != tc.want {
+			t.Errorf("%s: tokens %v funding %v, want %q", tc.name, p.EmissionsTokens, p.EmissionsTokensFundingReason, tc.want)
+		}
+	}
+}
+
 func TestYieldHistoryEmissions_StoredZeroOverAnUnvaluedSideIsNoRate(t *testing.T) {
 	e := yieldHistoryEmissions{
 		cov:     timescale.LendingEmissionsUSDCoverage{FloorDay: yhpD0, ThroughDay: yhpD0.AddDate(0, 0, 3)},

@@ -249,7 +249,7 @@ func emisRollupServer(t *testing.T, lr *windowEmisLending, token string, prices 
 	opts.LakeWatermark = fixedWatermark{at: now}
 	opts.Cursors = emisCursors{"blend": emisAtTip, "blend_backstop": emisAtTip, "blnt": emisAtTip}
 	opts.LendingWriters = allEmisWriters
-	opts.CompletenessReader = verifiedHistory("blend", "blend_backstop", "blnt")
+	opts.CompletenessReader = verifiedHistory("blend", "blend_backstop", "blnt", "blend_emitter")
 	srv := v1.New(opts)
 	srv.NetworkPassphrase = network.PublicNetworkPassphrase
 	return srv

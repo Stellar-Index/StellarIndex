@@ -4258,6 +4258,7 @@ paths:
                     emissions_tokens: '25920000000'
                     emissions_tokens_lower_bound: false
                     emissions_tokens_reason: null
+                    emissions_tokens_funding_reason: null
                     emissions_usd: '25.40'
                     emissions_valued_at: '2026-07-02T01:05:00Z'
                     emissions_apr: '0.1573'
@@ -4277,6 +4278,7 @@ paths:
                     emissions_tokens: null
                     emissions_tokens_lower_bound: false
                     emissions_tokens_reason: days_not_valued
+                    emissions_tokens_funding_reason: null
                     emissions_usd: null
                     emissions_valued_at: null
                     emissions_apr: null
@@ -18513,13 +18515,14 @@ components:
         emissions_tokens: { type: [string, "null"], description: "Emission-token base units scheduled to the side that day, from the rollup. `0` only on a stored day whose writer is verified." }
         emissions_tokens_lower_bound: { type: boolean, description: "The stored day's stream is a floor (its exclusions)." }
         emissions_tokens_reason: { type: [string, "null"], description: "`not_valued`, `days_not_valued`, `valuation_stale`, `history_unverified`, `history_verdict_stale`, `history_verdict_unread`, `emission_stream_unmapped`, `emissions_read_failed`, `emissions_timed_out`, or the stream's unavailable reason (for example `v1_emission_schedule_unverified`)." }
+        emissions_tokens_funding_reason: { type: [string, "null"], enum: [unfunded_credit, backfill_unread, null], description: "Set when `emissions_tokens` include credit the pool's backstop issued while in backfill with no emitter BLND behind it (`unfunded_credit`), or when whether they do is not known (`backfill_unread`). The tokens are kept as the schedule credited them; `/lending/protocols` keeps such credit out of `amount`. Null for a funded day." }
         emissions_usd: { type: [string, "null"], description: "The tokens as the rollup valued them, 2 dp. Null with `emissions_apr_reason` when a price was refused (for example `price_withheld` for a thin market) or the token is not the protocol's verified one." }
         emissions_valued_at: { type: [string, "null"], format: date-time, description: "When the rollup last valued the day's rows: `emissions_usd` reflects the source exclusions in force then. An exclusion changed later re-values the day on the rollup's next cycle. Null when no USD is served or none was recorded." }
         emissions_apr: { type: [string, "null"], description: "`emissions_usd` × 365 ÷ the side's USD at the day's close; `0.0000` on a stored zero day only over a valued side." }
         emissions_apr_reason: { type: [string, "null"], description: "The tokens' reason, a price refusal, or the side's (also on a stored zero day): `reserve_unread`, `side_unpriced`, `side_empty`, `side_dust` (under $1), `no_price_within_bound`, `unfunded_credit` (the backstop was in backfill that day: credit, not yield), `backfill_unread` (its flag for that day is not read)." }
         emissions_lower_bound: { type: boolean, description: "Some hours of the day were unpriced, or the stream is a floor: the APR never overstates." }
         emissions_approximate: { type: boolean, description: "The stored schedule is approximate (BLNT's, rebuilt to dust)." }
-      required: [t, realised_from, realised_to, realised_span_seconds, realised_apr, realised_apr_reason, realised_apy, utilization, utilization_at, utilization_reason, emissions_tokens, emissions_tokens_lower_bound, emissions_tokens_reason, emissions_usd, emissions_valued_at, emissions_apr, emissions_apr_reason, emissions_lower_bound, emissions_approximate]
+      required: [t, realised_from, realised_to, realised_span_seconds, realised_apr, realised_apr_reason, realised_apy, utilization, utilization_at, utilization_reason, emissions_tokens, emissions_tokens_lower_bound, emissions_tokens_reason, emissions_tokens_funding_reason, emissions_usd, emissions_valued_at, emissions_apr, emissions_apr_reason, emissions_lower_bound, emissions_approximate]
     LendingBadDebtReserve:
       type: object
       description: One reserve's bad-debt parts and the d-token identity moved = covered + socialised + repaid + outstanding.

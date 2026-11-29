@@ -536,8 +536,11 @@ below was confirmed in the lake.
   `swap` to `CAQQR5SW…` at 57,467,277 and its `drop` at 57,467,292 paid `CBBUMX75…` 1,000,000, `CBF5LTJ5…` 1,000,000
   and, last, `CAQQR5SW…` 4,709,269 BLND; V2's flag was then cleared at 57,467,326. So a backstop whose own drop entry
   is recorded in `blend_emitter_events` (`BlendEmitterDroppedTo`, the drop's last recipient only) is funded for every
-  backfill day; v2.1 (no swap, no drop; the emitter still pays V2) is not. A failed drop read turns
-  `unfunded_credit` into `backfill_unread`. No contract id is part of the rule.
+  backfill day; v2.1 (no swap, no drop; the emitter still pays V2) is not. A missing drop row proves no drop only
+  while the `blend_emitter` projection is verified from its genesis (its ADR-0033 verdict; the emitter predates every
+  backstop); otherwise, or with no drop reader, a set flag is `backfill_unread`, stored and re-valued by the daily sweep
+  once the verdict holds. A failed drop or verdict read is `backfill_unread` and degraded: the rollup does not store
+  the day and retries it. No contract id is part of the rule.
 - **Each past bucket takes the flag in force then.** `lending_state_hourly` captures each Blend backstop's `Backfill`
   key; the history (each 1h or 1d bucket) and the rollup (each day) read its seed and changes: cleared throughout the
   bucket is funded, set at any hour of it is `unfunded_credit`, and an hour with no readable flag is
@@ -546,12 +549,17 @@ below was confirmed in the lake.
   (`internal/cometlp/valuation_test.go`).
 - **Catch-up** (the [replay decision rule](../architecture/ingest-pipeline.md#the-replay-decision-rule); every source
   here is projected):
-  1. `stellarindex-ops projector-replay -config PATH -source comet -from 64698888 -write` (trades and liquidity of
-     `CASYAKK3…`; the command refreshes the price aggregates over the range). This changes the served BLND price
-     buckets from 30 Sep 2026 on, and so the stored USD valued against them, which the rollups' daily sweeps re-value.
-  2. `stellarindex-ops projector-replay -config PATH -source blend -from 64698890 -write` (the v2.1 `deploy`, then
-     `CBAKAZUE…`'s ~20k events from 64,698,892).
-  3. `stellarindex-ops projector-replay -config PATH -source blend_backstop -from 64698891 -write`. The WASM replay
+  `projector-replay` rewinds the live cursor, waits for the projector to re-walk the range, then refreshes the price
+  aggregates over it. Each of steps 1-3 re-walks ~1M ledgers, longer than the default `-wait-timeout` (30m); on a
+  timeout the rewind stands but the aggregates are NOT refreshed. So pass `-wait-timeout 12h`, and if one still times
+  out, do not re-run it: recover with `stellarindex-ops projector-replay -config PATH -source <source> -refresh-only
+  -from <its -from> -refresh-to <the tip ledger> -write`.
+  1. `stellarindex-ops projector-replay -config PATH -source comet -from 64698888 -wait-timeout 12h -write` (trades
+     and liquidity of `CASYAKK3…`). This changes the served BLND price buckets from 30 Sep 2026 on, and so the stored
+     USD valued against them, which the rollups' daily sweeps re-value.
+  2. `stellarindex-ops projector-replay -config PATH -source blend -from 64698890 -wait-timeout 12h -write` (the v2.1
+     `deploy`, then `CBAKAZUE…`'s ~20k events from 64,698,892).
+  3. `stellarindex-ops projector-replay -config PATH -source blend_backstop -from 64698891 -wait-timeout 12h -write`. The WASM replay
      gate checks every backstop the decoder claims; with Backstop V1's WASM `62f61b32…` now audited
      ([wasm audit](../operations/wasm-audits/blend.md#backstop-v1-wasm-62f61b32--audited-2026-11-28)) it admits this
      range (`TestGate_BlendBackstopV1Admitted`). Until it has run, Backstop v2.1 events from before the deploy of this
@@ -565,9 +573,9 @@ below was confirmed in the lake.
      emission figure reads V1 backstop events), but it is not cheap: `projector-replay` rewinds the LIVE
      `blend_backstop` cursor to 51,499,546 and the live projector re-projects ~15M ledgers to the tip, so new backstop
      rows stall until it is back. The default `-wait-timeout` (30m) is far too short; run it as
-     `projector-replay -config PATH -source blend_backstop -from 51499546 -write -wait=false` (returns once the cursor
-     is rewound; watch the projector's lag) or with `-wait-timeout` set past the measured catch-up time.
-  4. Two scoped walks, so the Comet pool's can resume (a scoped walk resumes only when every contract in it is a Comet
+     `projector-replay -config PATH -source blend_backstop -from 51499546 -wait=false -write` (returns once the cursor is
+     rewound; watch the projector's lag) or with `-wait-timeout` set past the measured catch-up time.
+  4. `systemctl stop lending-state.timer`, then two scoped walks, so the Comet pool's can resume (a scoped walk resumes only when every contract in it is a Comet
      pool) and earns its walked marker, without which its LP tier serves no `lp_value`:
      `stellarindex-ops ch-entry-history -lending-only -from 64698888 -lending-contract CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE -write`
      (re-run the same command after a failure: it resumes after `lending_state_walk_progress:v1:CASYAKK3…`, and marks
@@ -580,10 +588,11 @@ below was confirmed in the lake.
      -lending-contract CDQMIKIH… -write` and `-from 65134032 -lending-contract CA5HX3D4… -write`.
   5. Walk the Blend backstops' `Backfill` history (a key this change starts capturing):
      `stellarindex-ops ch-entry-history -lending-only -from 51499546 -lending-contract
-     CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7 -write` with the timer stopped, as step 4 (v2.1's backstop
-     is already in step 4's list), then `ch-entry-history -lending-only -prove -from 51499546 -lending-contract
-     CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` (reads only). Until it has run, a V2 day the rollup
-     re-values is stored as `backfill_unread`.
+     CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7 -write` with the timer still stopped (v2.1's backstop is
+     already in step 4's list), then `ch-entry-history -lending-only -prove -from 51499546` (reads only; `-prove`
+     takes no `-lending-contract` and checks every registered contract over the range), then
+     `systemctl start lending-state.timer`. Until the walk has run, a V2 day the rollup re-values is stored as
+     `backfill_unread`.
   6. The emissions and revenue rollups need no command: their daily sweeps value the new pool's days once its writers
      and the lake have passed them, and re-value the refused `backfill_unread` days after step 5. The stored valuation
      revision is bumped (`lendingEmissionsValuationRev` 2): the rollup re-values every row of the old revision under the
