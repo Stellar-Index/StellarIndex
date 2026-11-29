@@ -15839,6 +15839,104 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /contracts/{contract_id}/invocations:
+    get:
+      operationId: getContractInvocations
+      x-stability: experimental
+      tags: [explorer]
+      summary: Executed calls into a contract, newest first.
+      description: |
+        Every executed call whose callee is this contract, from the lake's
+        `contract_invocations` table: top-level calls and sub-calls from other
+        contracts. This is the execution trace reported by the node, not
+        consensus-hashed. `coverage.history` says whether the list is proven
+        complete through a ledger (`proven_through`) or only holds what the
+        live sink captured (`not_loaded`). A host without the table answers 200
+        with an empty list and `not_loaded`. Read each row's `outcome`, not
+        `success`: a call that never returned in a truncated trace is
+        `unknown_truncated`.
+      parameters:
+        - { name: contract_id, in: path, required: true, description: C-strkey contract id., schema: { type: string } }
+        - { name: function, in: query, description: "Only calls to this function (1-32 characters of [A-Za-z0-9_]).", schema: { type: string } }
+        - { name: limit, in: query, description: "Maximum rows to return (1-200, default 50). Out-of-range values return 400.", schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, description: Opaque `next_cursor` from a prior page., schema: { type: string } }
+      responses:
+        "200":
+          description: A page of calls and the coverage they carry.
+          content:
+            application/json:
+              example:
+                data:
+                  contract_id: CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75
+                  invocations: []
+                  coverage:
+                    history: not_loaded
+                    proven_through_ledger: null
+                    trace_source: execution trace reported by the node, not consensus-hashed
+                    note: "invocation history is not loaded on this deployment: the list holds only the calls the live lake sink captured and is not complete"
+                as_of: '2026-11-29T12:00:00Z'
+                flags:
+                  stale: false
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/EnvelopeMeta" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          contract_id: { type: string }
+                          function: { type: string }
+                          invocations: { type: array, items: { $ref: "#/components/schemas/ContractInvocation" } }
+                          next_cursor: { type: string, description: Set only on a full page. }
+                          coverage: { $ref: "#/components/schemas/InvocationsCoverage" }
+                        required: [contract_id, invocations, coverage]
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /tx/{hash}/invocations:
+    get:
+      operationId: getTransactionInvocations
+      x-stability: experimental
+      tags: [explorer]
+      summary: A transaction's executed call tree, as a flat pre-order list.
+      description: |
+        Every executed contract call in the transaction, ordered by
+        (op_index, call_index); `depth` and `call_path` rebuild the tree. Read
+        by the transaction's ledger and position, from the execution trace
+        reported by the node (not consensus-hashed). `coverage.state` is
+        `proven` at or below the proven watermark, `derived_unproven` above it
+        when the ledger's census and rows exist, and `not_derived` otherwise —
+        an empty list is "no calls" only when `proven`. When
+        `coverage.trace_truncated` is true the host dropped the trace's tail:
+        later calls are missing and an unreturned call's `outcome` is
+        `unknown_truncated`, not `failed`.
+      parameters:
+        - { name: hash, in: path, required: true, description: 64-char hex transaction hash., schema: { type: string } }
+      responses:
+        "200":
+          description: The call list and its coverage.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/EnvelopeMeta" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          tx_hash: { type: string }
+                          ledger: { type: integer, format: int64 }
+                          invocations: { type: array, items: { $ref: "#/components/schemas/ContractInvocation" } }
+                          coverage: { $ref: "#/components/schemas/InvocationsCoverage" }
+                        required: [tx_hash, ledger, invocations, coverage]
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /accounts:
     get:
       operationId: listAccounts
@@ -18394,6 +18492,41 @@ components:
                 instance: "/v1/assets"
 
   schemas:
+    ContractInvocation:
+      type: object
+      description: "One executed contract call from the node's diagnostic events: an execution trace reported by the node, not consensus-hashed."
+      properties:
+        ledger: { type: integer, format: int64 }
+        close_time: { type: string, format: date-time }
+        tx_hash: { type: string }
+        op_index: { type: integer, format: int64 }
+        call_index: { type: integer, format: int64, description: "Pre-order position of the call within its operation." }
+        depth: { type: integer, description: "0 for the top-level call." }
+        call_path: { type: array, items: { type: integer }, description: "Child positions from the root to this call; with depth, rebuilds the tree." }
+        caller: { type: string, description: "Calling contract; empty for a top-level call. The invoking account is not recorded." }
+        contract: { type: string, description: "The callee contract." }
+        function: { type: string }
+        success: { type: boolean, description: "The call returned. Read `outcome`: under a truncated trace false is not a failure." }
+        outcome: { type: string, enum: [succeeded, failed, unknown_truncated], description: "`unknown_truncated`: the call never returned in a trace the host truncated, so it may have succeeded." }
+        in_successful_tx: { type: boolean, description: "False when the transaction failed, so every call in it was rolled back." }
+        trace_truncated: { type: boolean, description: "The host dropped the tail of this transaction's trace: later calls are missing." }
+        root_return_verified: { type: string, enum: [verified, mismatch, not_checked], description: "A top-level return value checked against the consensus result hash; not_checked on every sub-call." }
+        args_xdr: { type: string, description: "Base64 SCVal of the call arguments as emitted: one argument bare, several as a Vec." }
+        args_display: { type: string, description: "Human-readable rendering of args_xdr; display only, lossy." }
+        return_xdr: { type: string, description: "Base64 SCVal return value; absent when the call never returned." }
+        return_display: { type: string, description: "Human-readable rendering of return_xdr; display only, lossy." }
+      required: [ledger, close_time, tx_hash, op_index, call_index, depth, call_path, caller, contract, function, success, outcome, in_successful_tx, trace_truncated, root_return_verified, args_xdr]
+    InvocationsCoverage:
+      type: object
+      description: How far an invocations list can be trusted.
+      properties:
+        history: { type: string, enum: [proven_through, not_loaded], description: "`proven_through`: every ledger through proven_through_ledger is loaded and matches its per-ledger census. `not_loaded`: no proof yet; rows come from the live lake sink only." }
+        proven_through_ledger: { type: [integer, "null"], format: int64 }
+        trace_source: { type: string, description: "Always `execution trace reported by the node, not consensus-hashed`." }
+        state: { type: string, enum: [proven, derived_unproven, not_derived], description: "Transaction route only. `proven`: the ledger is at or below the watermark. `derived_unproven`: above it, with a census and rows. `not_derived`: otherwise; an empty list then does not mean no calls." }
+        trace_truncated: { type: boolean, description: "Transaction route only: the trace was truncated, so later calls are missing." }
+        note: { type: string }
+      required: [history, proven_through_ledger, trace_source, note]
     LendingAuctionUnvaluedLeg:
       type: object
       description: One auction bid or lot entry left out of its side's USD sum.

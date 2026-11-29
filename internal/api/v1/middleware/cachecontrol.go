@@ -99,13 +99,13 @@ func sharedCacheReusable(values []string) bool {
 // can be served before every projection for it has landed, so a long TTL could pin a partial view.
 var (
 	ledgerDetailPath = regexp.MustCompile(`^/v1/ledgers/[0-9]+(/transactions|/operations)?$`)
-	txDetailPath     = regexp.MustCompile(`^/v1/tx/[0-9a-fA-F]{64}$`)
+	txDetailPath     = regexp.MustCompile(`^/v1/tx/[0-9a-fA-F]{64}(/invocations)?$`)
 	// protocolTVLPath is /v1/protocols/{name}/tvl only, so the sibling directory and detail routes
 	// keep their handler-set policy.
 	protocolTVLPath = regexp.MustCompile(`^/v1/protocols/[^/]+/tvl$`)
-	// contractDetailPath is /v1/contracts/{id} and its /interactions, /code-history and
-	// /transfers children. /wasm is excluded: its handler sets its own directive.
-	contractDetailPath = regexp.MustCompile(`^/v1/contracts/[^/]+(/interactions|/code-history|/transfers)?$`)
+	// contractDetailPath is /v1/contracts/{id} and its /interactions, /code-history, /invocations
+	// and /transfers children. /wasm is excluded: its handler sets its own directive.
+	contractDetailPath = regexp.MustCompile(`^/v1/contracts/[^/]+(/interactions|/code-history|/invocations|/transfers)?$`)
 	// lendingReservesPath is /v1/lending/pools/{pool}/reserves and its /config-history, /backstop, /auctions, /liquidations,
 	// /emissions, /top-accounts, /health, /revenue, /bad-debt and history siblings.
 	lendingReservesPath = regexp.MustCompile(`^/v1/lending/pools/[^/]+/(reserves|reserves/[^/]+/history|history|config-history|backstop|backstop/history|auctions|liquidations|bad-debt|emissions|emissions/history|top-accounts|health|revenue)$`)
