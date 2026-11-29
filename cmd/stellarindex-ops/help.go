@@ -23,6 +23,12 @@ Subcommands:
                           secrets are not applied (structure, not credentials).
   rpc-probe [endpoint]    Diagnostic probe against a stellar-rpc endpoint.
                           Default: http://127.0.0.1:8000.
+  fx-flip-check -config PATH
+                          Exit non-zero unless forex.primary can switch to
+                          frankfurter: schema, policy coverage of every
+                          stored ticker, a live resolve compared with the
+                          stored rates, and ECB entries against ECB's own
+                          EUR base (1e-4 tolerance). Read-only.
   list-cursors -config PATH
                           Print every source's last-indexed ledger + age.
   reap-cursors -config PATH [-older-than DUR] [-source NAME] [-write]

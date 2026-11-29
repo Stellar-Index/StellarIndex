@@ -31,6 +31,8 @@ func Run(args []string) error {
 		return hubbleCheck(args[1:])
 	case "hubble-soroban-events":
 		return hubbleSorobanEvents(args[1:])
+	case "fx-flip-check":
+		return fxFlipCheck(args[1:])
 	default:
 		return fmt.Errorf("internal/ops/diagnostics: unknown subcommand %q", args[0])
 	}

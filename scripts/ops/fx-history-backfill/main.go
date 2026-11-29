@@ -41,6 +41,12 @@
 //	                       default to every fx_quotes ticker
 //	--generation=N         fixings only: write at correction generation N
 //	                       (default 0, the live appender's generation)
+//	--source=frankfurter-v2
+//	                       re-derive fx_quotes from ECB's EUR-base series
+//	                       under fx_source_policy, in two steps:
+//	--snapshot-out=FILE    fetch and resolve into a CSV (reads policy only)
+//	--apply=FILE           copy each row it changes to fx_quotes_archive
+//	                       (run = the file's sha256), then overwrite it
 //
 // The script logs one line per chunk to stderr; final summary writes
 // total rows + elapsed. Exit status is non-zero if any chunk failed or the
@@ -76,6 +82,9 @@ func run() int {
 
 	if cfg.series == seriesFixings {
 		return runFixingsMain(ctx, logger, cfg)
+	}
+	if cfg.source == sourceV2 {
+		return runV2Main(ctx, logger, cfg)
 	}
 
 	client := frankfurter.NewClient()
@@ -160,6 +169,9 @@ type backfillConfig struct {
 	tickerFilter map[string]struct{}
 	series       string
 	generation   int64
+	source       string
+	snapshotOut  string
+	apply        string
 }
 
 const (
@@ -188,6 +200,9 @@ func parseFlags() (backfillConfig, *slog.Logger) {
 	flag.StringVar(&tickerCSV, "ticker", "", "comma-separated ticker subset (default: all)")
 	flag.StringVar(&series, "series", seriesQuotes, "quotes (Frankfurter → fx_quotes) or fixings (Massive → fx_fixings)")
 	flag.Int64Var(&generation, "generation", 0, "fixings only: correction generation to write at (default 0)")
+	source := flag.String("source", sourceV1, "quotes only: frankfurter (v1 blend, direct write) or frankfurter-v2 (policy re-derive)")
+	snapshotOut := flag.String("snapshot-out", "", "frankfurter-v2: write the re-derived rows to this CSV; no DB write")
+	apply := flag.String("apply", "", "frankfurter-v2: archive and overwrite fx_quotes from this snapshot CSV")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -250,6 +265,9 @@ func parseFlags() (backfillConfig, *slog.Logger) {
 		tickerFilter: tickerFilter,
 		series:       series,
 		generation:   generation,
+		source:       *source,
+		snapshotOut:  *snapshotOut,
+		apply:        *apply,
 	}, logger
 }
 
