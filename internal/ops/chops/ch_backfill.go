@@ -273,7 +273,7 @@ func backfillCoverage(from, to uint32, streamed int64, bucket string, interrupte
 		return fmt.Errorf("streamed ZERO of %d ledgers for [%d,%d] from %q — that bucket does not hold this range (wrong bucket for a historic range is the usual cause: pass -bucket <archive bucket>); NOT recording this range as backfilled",
 			want, from, to, bucket)
 	case streamed < want:
-		return fmt.Errorf("streamed only %d of %d ledgers for [%d,%d] from %q — %d ledgers are missing from the bucket or failed to extract (see the per-ledger errors above); the range is NOT complete",
+		return fmt.Errorf("streamed only %d of %d ledgers for [%d,%d] from %q — %d ledgers are missing from the bucket; the range is NOT complete",
 			streamed, want, from, to, bucket, want-streamed)
 	}
 	return nil
@@ -342,14 +342,15 @@ func (w backfillWorker) run(ctx context.Context, idx int, ranges []opsutil.Range
 }
 
 // ledger extracts and writes one ledger; a ledger outside a -ledgers list is skipped before extraction.
+// A run succeeds only if every planned ledger was extracted and written: an extract failure stops the walk at that
+// ledger, so nothing past it is written by this run and the range is not certified.
 func (w backfillWorker) ledger(ctx context.Context, idx int, sink extractSink, lcm sdkxdr.LedgerCloseMeta) error {
 	if !w.plan.writes(lcm.LedgerSequence()) {
 		return nil
 	}
 	ext, eerr := clickhouse.ExtractLedger(lcm, w.passphrase)
 	if eerr != nil {
-		fmt.Fprintf(os.Stderr, "ch-backfill: worker %d extract ledger %d: %v\n", idx, lcm.LedgerSequence(), eerr)
-		return nil
+		return fmt.Errorf("worker %d extract ledger %d: %w — ledger NOT written; the range is NOT complete", idx, lcm.LedgerSequence(), eerr)
 	}
 	if w.loss.record(ext, w.scope) {
 		fmt.Fprintf(os.Stderr, "ch-backfill: worker %d ledger %d extracted with a read undercount: tx_read=%d tx_event_read=%d entry_meta_unsupported=%d soroban_fee_meta_unsupported=%d evicted_keys_unreadable=%d entry_changes_unencodable=%d invocation_events_malformed=%d\n",
