@@ -249,7 +249,7 @@ func emisRollupServer(t *testing.T, lr *windowEmisLending, token string, prices 
 	opts.LakeWatermark = fixedWatermark{at: now}
 	opts.Cursors = emisCursors{"blend": emisAtTip, "blend_backstop": emisAtTip, "blnt": emisAtTip}
 	opts.LendingWriters = allEmisWriters
-	opts.CompletenessReader = verifiedHistory("blend", "blend_backstop", "blnt")
+	opts.CompletenessReader = verifiedHistory("blend", "blend_backstop", "blnt", "blend_emitter")
 	srv := v1.New(opts)
 	srv.NetworkPassphrase = network.PublicNetworkPassphrase
 	return srv
@@ -498,7 +498,7 @@ func TestLendingEmissionsRollup_V1BLNTAndIdentity(t *testing.T) {
 	if d := store.row(t, pool, emisDay(0), "pool_claims", ""); d.AmountUSD != nil || *d.USDReason != "emission_token_unread" || d.EmissionToken != nil {
 		t.Errorf("v1 claims: %+v, want null usd, emission_token_unread", d)
 	}
-	if u := store.covs[pool].Unavailable; u["reserves"] != "v1_emission_schedule_unverified" || u["backstop_alloc"] != "v1_backstop_unaudited" {
+	if u := store.covs[pool].Unavailable; u["reserves"] != "v1_emission_schedule_unverified" || u["backstop_alloc"] != "v1_alloc_names_no_pool" {
 		t.Errorf("v1 coverage unavailable %v", u)
 	}
 	assertStoredEqualsServed(t, srv, store, pool, emisDay(0))

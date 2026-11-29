@@ -227,7 +227,7 @@ func ContractSet(ctx context.Context, d Deps, source string, tip uint32) ([]stri
 		}
 		add(children...)
 	case blend_backstop.SourceName:
-		add(blend_backstop.MainnetBackstopV2, blend_backstop.MainnetBackstopV1)
+		add(blend_backstop.MainnetBackstops()...)
 	case soroswap_router.SourceName:
 		add(soroswap_router.MainnetRouter)
 	case reflector.SourceDEX:

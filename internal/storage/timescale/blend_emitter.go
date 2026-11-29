@@ -223,3 +223,28 @@ func (s *Store) InsertBlendEmitterSwapConfig(ctx context.Context, e BlendEmitter
 		s.deriveGeneration,
 	)
 }
+
+// blendEmitterDroppedToQuery: the recipient is a drop's LAST entry, where a Blend V2 backstop's `drop` puts itself after
+// its configured list; an address merely listed in another backstop's drop list does not count.
+const blendEmitterDroppedToQuery = `
+    SELECT EXISTS (
+        SELECT 1 FROM blend_emitter_events d
+         WHERE d.event_kind = $1 AND d.recipient = $2
+           AND NOT EXISTS (
+               SELECT 1 FROM blend_emitter_events n
+                WHERE n.event_kind = d.event_kind AND n.ledger_close_time = d.ledger_close_time
+                  AND n.contract_id = d.contract_id AND n.ledger = d.ledger AND n.tx_hash = d.tx_hash
+                  AND n.op_index = d.op_index AND n.event_index = d.event_index
+                  AND n.recipient_index > d.recipient_index))
+`
+
+// BlendEmitterDroppedTo reports whether the emitter's `drop` has paid backstop its own entry: a Blend V2 backstop calls
+// it once it is the emitter's backstop, and that entry carries the BLND for everything it credited in backfill.
+func (s *Store) BlendEmitterDroppedTo(ctx context.Context, backstop string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, blendEmitterDroppedToQuery, string(BlendEmitterDrop), backstop).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("timescale: BlendEmitterDroppedTo: %w", err)
+	}
+	return found, nil
+}

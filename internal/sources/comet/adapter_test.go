@@ -397,6 +397,7 @@ func TestMainnetGatedSetIncludesBLNTPools(t *testing.T) {
 		MainnetBackstopPool: false,
 		MainnetBLNTUSDCPool: false,
 		MainnetBLNTXLMPool:  false,
+		MainnetBlendV21Pool: false,
 	}
 	got := MainnetGatedSet()
 	if len(got) != len(want) {

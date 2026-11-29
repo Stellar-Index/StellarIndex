@@ -193,9 +193,9 @@ func TestHandleProtocolsList_Happy(t *testing.T) {
 	if len(blend.Factories) == 0 {
 		t.Errorf("blend.Factories empty, want the pool-factory set")
 	}
-	// Roster = 2 pools + 2 folded-in Backstop module contracts + 1 folded-in Emitter contract; events_24h = blend (1234) +
-	// blend_backstop (42); the mock has no blend_emitter entry, so it contributes 0.
-	if blend.ContractCount != 5 || events24hOrNeg(blend.Events24h) != 1276 {
+	// Roster = 2 pools + 3 folded-in Backstop module contracts (V1, V2, v2.1) + 1 folded-in Emitter contract; events_24h =
+	// blend (1234) + blend_backstop (42); the mock has no blend_emitter entry, so it contributes 0.
+	if blend.ContractCount != 6 || events24hOrNeg(blend.Events24h) != 1276 {
 		t.Errorf("blend joins wrong: count=%d events=%d", blend.ContractCount, events24hOrNeg(blend.Events24h))
 	}
 	if blend.Completeness == nil || !blend.Completeness.Complete || blend.Completeness.WatermarkLedger != 62_999_000 {
@@ -325,9 +325,9 @@ func TestHandleProtocolDetail_Blend(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	d := env.Data
-	// 2 pool instances + 2 folded-in Backstop module contracts + 1
+	// 2 pool instances + 3 folded-in Backstop module contracts (V1, V2, v2.1) + 1
 	// folded-in Emitter module contract.
-	if d.Name != "blend" || d.ContractCount != 5 || len(d.Contracts) != 5 {
+	if d.Name != "blend" || d.ContractCount != 6 || len(d.Contracts) != 6 {
 		t.Fatalf("blend detail identity/contracts wrong: %+v", d)
 	}
 	c0 := d.Contracts[0]
@@ -344,8 +344,8 @@ func TestHandleProtocolDetail_Blend(t *testing.T) {
 			modules++
 		}
 	}
-	if modules != 3 {
-		t.Errorf("blend roster should carry 3 module (Backstop + Emitter) contracts, got %d: %+v", modules, d.Contracts)
+	if modules != 4 {
+		t.Errorf("blend roster should carry 4 module (3 Backstops + Emitter) contracts, got %d: %+v", modules, d.Contracts)
 	}
 	// 6 pool/auction event kinds + the folded-in blend_backstop.event +
 	// the 3 folded-in blend_emitter.* kinds.
@@ -449,7 +449,7 @@ func TestHandleProtocols_NilReaderDegradation(t *testing.T) {
 		// Its dynamic joins (events, completeness) are absent: an unread count is not a zero.
 		wantContracts := 0
 		if p.Name == "blend" {
-			wantContracts = 3
+			wantContracts = 4 // backstops V1, V2, v2.1 + the Emitter
 		} else if p.Name == "blnt" {
 			wantContracts = 6
 		}

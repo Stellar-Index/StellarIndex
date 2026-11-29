@@ -16,7 +16,7 @@ export const LENDING_POOL_META: Record<string, PoolMeta> = {
   CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7: {
     protocol: 'blend',
     name: 'Backstop V2',
-    note: 'Holds the protocol-wide BLND-USDC LP shares that backstop pool insolvency. Receives auction proceeds when borrower positions liquidate at a loss.',
+    note: 'Backstops every pool from Pool Factory V2, permanently. Its BLND-USDC Comet pool was drained in the Comet pool exploit of 25 August 2026, and its reward zone is empty.',
     deployedAt: '2025-04-14',
     initiator: 'GAX2VVWVHU5YQY5J3NJBXKHI3FFKZN54BE6GRJCWSIKSBZTQWJJNJMPC',
   },
@@ -78,6 +78,24 @@ export const LENDING_POOL_META: Record<string, PoolMeta> = {
   // The tenth Pool Factory V2 child (docs/protocols/blend.md).
   CDZVHCO7LDUJZSME3PJPJXAKT7F6W5IXSOXTJ2QEK3Y2X2CDUREBUMUY: {
     protocol: 'blend',
+  },
+  CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ: {
+    protocol: 'blend',
+    name: 'Backstop v2.1',
+    note: 'The v2.1 deployment’s backstop: the audited V2 backstop code, holding LP shares of the new BLND-USDC Comet pool. Its emissions are credited but unfunded: it holds no BLND.',
+    deployedAt: '2026-09-30',
+  },
+  CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL: {
+    protocol: 'blend',
+    name: 'Pool Factory v2.1',
+    note: 'The audited V2 pool factory, redeployed; every pool it creates is backstopped by Backstop v2.1. Pools from the V2 factory keep Backstop V2.',
+    deployedAt: '2026-09-30',
+  },
+  CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO: {
+    protocol: 'blend',
+    name: 'Fixed v2.1',
+    note: 'The one pool deployed by Pool Factory v2.1, backstopped by Backstop v2.1.',
+    deployedAt: '2026-09-30',
   },
 
   CACSQWCMKG45TUHCQ3LXHOB7YEEJH4W376ZHQPXH2IZ3TE4NJHFZMCY7: {

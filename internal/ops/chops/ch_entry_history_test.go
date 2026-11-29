@@ -531,7 +531,10 @@ func TestLendingPoolFromDeploy_RealBLNTEvent(t *testing.T) {
 		t.Fatalf("BLNT deploy = %+v, want a known BLNT pool", got)
 	}
 	// The Blend factories emit the same deploy shape; the factory alone fixes the protocol.
-	for factory, want := range map[string]string{blend.MainnetPoolFactoryV1: clickhouse.LendingBlendV1, blend.MainnetPoolFactory: clickhouse.LendingBlendV2} {
+	for factory, want := range map[string]string{
+		blend.MainnetPoolFactoryV1: clickhouse.LendingBlendV1, blend.MainnetPoolFactory: clickhouse.LendingBlendV2,
+		blend.MainnetPoolFactoryV21: clickhouse.LendingBlendV2, // the V2 pool WASM behind its own backstop
+	} {
 		ev.ContractID = factory
 		c, err := lendingPoolFromDeploy(ev)
 		if err != nil || c.Protocol != want || c.ID != got.ID {

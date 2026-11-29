@@ -51,6 +51,10 @@ type LendingEmissionsState struct {
 	ReserveList   []string      // ResList; nil when unread
 	Reserves      []ReserveEmission
 	Backstop      []BackstopEmission // nil when the pool names no backstop
+	// BackstopBackfill is the Blend backstop's persistent Backfill flag; nil when unread, absent or undecodable, and for
+	// BLNT. While true the backstop credits emissions without receiving BLND from the emitter, to both its own and its
+	// pools' streams, so they are credit, not funded tokens.
+	BackstopBackfill *bool
 	// UndecodableTokenIDs are reserve token ids whose EmisData entry exists but failed to decode: their stream is unknown,
 	// not absent.
 	UndecodableTokenIDs []uint32
@@ -61,6 +65,7 @@ const (
 	emisKindResList  = "ResList"
 	emisKindReserve  = "EmisData"
 	emisKindBackstop = "BEmisData"
+	emisKindBackfill = "Backfill" // Blend backstop storage.rs: persistent Symbol("Backfill") -> bool
 )
 
 // emisRef maps a built key back to what it is; id is the reserve token id, tier the backstop tier.
@@ -176,6 +181,13 @@ func emissionStreamKeys(poolID xdr.ContractId, st LendingEmissionsState, tiered 
 		return nil, fmt.Errorf("clickhouse: backstop id %q: %w", st.Instance.Backstop, err)
 	}
 	args := map[string]xdr.ScVal{"": contractAddressVal(poolID)}
+	if !tiered {
+		k, err := contractDataScKeyXDR(backstopID, symbolScVal(emisKindBackfill))
+		if err != nil {
+			return nil, fmt.Errorf("clickhouse: Backfill key: %w", err)
+		}
+		refs[k] = emisRef{kind: emisKindBackfill}
+	}
 	if tiered {
 		args = map[string]xdr.ScVal{}
 		for _, t := range blntBackstopTiers {
@@ -199,6 +211,12 @@ func assembleEmissionStreams(out *LendingEmissionsState, vals map[string]xdr.ScV
 	backstop := map[string]BackstopEmission{}
 	for k, v := range vals {
 		ref := refs[k]
+		if ref.kind == emisKindBackfill {
+			if b, err := scval.AsBool(v); err == nil {
+				out.BackstopBackfill = &b
+			}
+			continue
+		}
 		d, err := decodeEmissionData(v)
 		if err != nil {
 			if ref.kind == emisKindReserve {

@@ -289,6 +289,40 @@ describe('insightText', () => {
       'Over 30 days: at least 25000000 BLND scheduled to the reserves.',
     );
   });
+
+  it('says the scheduled tokens include unfunded credit, or may', () => {
+    const d = history();
+    d.reserves.streams[0].usd = usd(null, { usd_reason: 'unfunded_credit' });
+    expect(
+      insightText(
+        emissionStreams(d).slice(0, 1),
+        'tokens',
+        '30 days',
+        tokenText,
+      ),
+    ).toBe(
+      'Over 30 days: 25000000 BLND (includes unfunded credit) scheduled to the reserves.',
+    );
+    d.reserves.streams[1].points[0].usd = usd(null, {
+      usd_reason: 'backfill_unread',
+    });
+    expect(
+      insightText(
+        emissionStreams(d).slice(0, 1),
+        'tokens',
+        '30 days',
+        tokenText,
+      ),
+    ).toContain('25000000 BLND (may include unfunded credit) scheduled');
+    expect(
+      insightText(
+        emissionStreams(history()).slice(0, 1),
+        'tokens',
+        '30 days',
+        tokenText,
+      ),
+    ).not.toContain('unfunded');
+  });
 });
 
 describe('EmissionsHistory', () => {

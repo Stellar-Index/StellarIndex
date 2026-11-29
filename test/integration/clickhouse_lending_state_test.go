@@ -40,8 +40,8 @@ func runLendingWrite(t *testing.T, addr string, from, to uint32) error {
 	})
 }
 
-// seedLendingDeploy writes the real deploy event at ledger seq, plus the same event announcing the yield pool so the
-// registry holds every known pool, and returns the pool the real event announces.
+// seedLendingDeploy writes the real deploy event at ledger seq, plus the same event announcing the yield pool and, from the
+// v2.1 factory, its pool, so the registry holds every known pool, and returns the pool the real event announces.
 func seedLendingDeploy(t *testing.T, ctx context.Context, addr string, seq uint32) string {
 	t.Helper()
 	raw, err := os.ReadFile(lendingDeployFixture)
@@ -75,19 +75,33 @@ func seedLendingDeploy(t *testing.T, ctx context.Context, addr string, seq uint3
 	if err != nil {
 		t.Fatal(err)
 	}
-	deploy := func(idx uint32, body string) chstore.ContractEventRow {
+	v21ID := xdr.ContractId(strkey.MustDecode(strkey.VersionByteContract, blend.MainnetPoolV21Fixed))
+	v21Body, err := xdr.MarshalBase64(xdr.ScVal{
+		Type:    xdr.ScValTypeScvAddress,
+		Address: &xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &v21ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployFrom := func(factory string, idx uint32, body string) chstore.ContractEventRow {
 		return chstore.ContractEventRow{
 			LedgerSeq: seq, CloseTime: closeTime, TxHash: f.TxHash, EventIndex: idx,
-			ContractID: blnt.MainnetPoolFactory, EventType: "contract", TopicCount: 1, Topic0Sym: "deploy",
+			ContractID: factory, EventType: "contract", TopicCount: 1, Topic0Sym: "deploy",
 			TopicsXDR: f.Topics, DataXDR: body, InSuccessfulCall: 1,
 		}
+	}
+	deploy := func(idx uint32, body string) chstore.ContractEventRow {
+		return deployFrom(blnt.MainnetPoolFactory, idx, body)
 	}
 	// The sink always writes the ledger row; it matches entryHistorySeedLedgers' so the duplicate collapses.
 	ext := chstore.LedgerExtract{Ledger: chstore.LedgerRow{
 		LedgerSeq: seq, CloseTime: closeTime,
 		LedgerHash: "aa04", PrevHash: "bb04", ProtocolVersion: 23, BucketListHash: "cc04",
 		TxCount: 1, TotalCoins: 1, FeePool: 1, BaseFee: 100, BaseReserve: 5_000_000,
-	}, Events: []chstore.ContractEventRow{deploy(0, f.Value), deploy(1, yieldBody)}}
+	}, Events: []chstore.ContractEventRow{
+		deploy(0, f.Value), deploy(1, yieldBody),
+		deployFrom(blend.MainnetPoolFactoryV21, 2, v21Body), // the v2.1 factory's known pool, the same deploy shape
+	}}
 	if err := sink.Add(ctx, ext); err != nil {
 		t.Fatalf("sink add deploy: %v", err)
 	}
@@ -1084,6 +1098,18 @@ func TestLendingInterest_StoragePathOverASyntheticLake(t *testing.T) {
 // liBLNTPoolWASM is the audited BLNT pool hash (docs/operations/wasm-audits/blnt.md).
 const liBLNTPoolWASM = "0e4f8f45b94e6b0d017a496ac5620ad0e3f866533cf45acd2b070bedda1e7356"
 
+// liBlendV2PoolWASM is the audited Blend V2 pool hash the v2.1 pool runs (docs/operations/wasm-audits/blend.md).
+const liBlendV2PoolWASM = "a41fc53d6753b6c04eb15b021c55052366a4c8e0e21bc72700f461264ec1350e"
+
+// liV21Instance is the created instance row of the v2.1 known pool seedLendingDeploy registers, so the interest
+// pass's WASM gate can prove what it ran.
+func liV21Instance(t *testing.T, change func(int, uint32, uint32, string, string, string) chstore.LedgerEntryChangeRow, oracle xdr.ContractId) chstore.LedgerEntryChangeRow {
+	t.Helper()
+	id := xdr.ContractId(strkey.MustDecode(strkey.VersionByteContract, blend.MainnetPoolV21Fixed))
+	return change(0, 1, 4, "created", lendingKeyB64(t, id, xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance}),
+		lendingPoolEntryB64(t, id, liInstanceVal(t, oracle, liBlendV2PoolWASM)))
+}
+
 // liInstanceVal is lendingPoolInstanceVal running WASM hash hexHash.
 func liInstanceVal(t *testing.T, oracle xdr.ContractId, hexHash string) xdr.ScVal {
 	t.Helper()
@@ -1187,6 +1213,7 @@ func TestChEntryHistoryLending_InterestPass(t *testing.T) {
 		change(0, 1, 1, "created", yieldInst, lendingPoolEntryB64(t, yieldID, liInstanceVal(t, asset, liBLNTPoolWASM))),
 		change(0, 2, 2, "created", resKey, entry(rs[0].val(t))),
 		change(0, 3, 3, "created", feeKey, entry(liFeesVal(t, asset, "0", "0"))),
+		liV21Instance(t, change, asset),
 	}
 	var want [6]liHour // hours 10..15
 	fee := blnt.ProtocolFee{Credit: big.NewInt(0), Carry: big.NewInt(0)}
@@ -1599,6 +1626,9 @@ func TestChEntryHistoryLending_InterestEvents(t *testing.T) {
 			lendingPoolEntryB64(t, yieldID, liInstanceVal(t, asset, liBLNTPoolWASM))),
 		change(0, 2, 2, "created", resKey, entry(rs[0].val(t))),
 		change(0, 3, 3, "created", feeKey, entry(liFeesVal(t, asset, "0", "0"))),
+		liV21Instance(t, func(i int, intra, idx uint32, ct, k, e string) chstore.LedgerEntryChangeRow {
+			return change(uint32(i), intra, idx, ct, k, e) //nolint:gosec // i is 0
+		}, asset),
 	}
 	// Ledger base+1 draws the fill's lot, base+2 an amount no event states, base+3 reconciles. b_rate and the fee
 	// entry follow accrual, so only backstop_credit carries a residual.

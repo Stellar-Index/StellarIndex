@@ -689,14 +689,16 @@ func (r lendingRun) proveLendingCounts(ctx context.Context, ps []clickhouse.Lend
 // are not verified against a contract source, and a wrong prefix would match nothing and look complete.
 var lendingBackstops = []clickhouse.LendingContract{
 	{ID: blend.MainnetBackstop, Protocol: clickhouse.LendingBlendV2, Backstop: true},
+	{ID: blend.MainnetBackstopV21, Protocol: clickhouse.LendingBlendV2, Backstop: true}, // the V2 backstop WASM, redeployed
 	{ID: blnt.MainnetBackstop, Protocol: clickhouse.LendingBLNT, Backstop: true},
 }
 
 // lendingFactories maps each pool factory to the protocol of the pools it deploys.
 var lendingFactories = map[string]string{
-	blend.MainnetPoolFactoryV1: clickhouse.LendingBlendV1,
-	blend.MainnetPoolFactory:   clickhouse.LendingBlendV2,
-	blnt.MainnetPoolFactory:    clickhouse.LendingBLNT,
+	blend.MainnetPoolFactoryV1:  clickhouse.LendingBlendV1,
+	blend.MainnetPoolFactory:    clickhouse.LendingBlendV2,
+	blend.MainnetPoolFactoryV21: clickhouse.LendingBlendV2,
+	blnt.MainnetPoolFactory:     clickhouse.LendingBLNT,
 }
 
 // lendingKnownPools are the pools the code already names, with their deploy ledgers; a registry through a later
@@ -705,6 +707,7 @@ var lendingKnownPools = []struct {
 	id, protocol string
 	deployed     uint32
 }{
+	{blend.MainnetPoolV21Fixed, clickhouse.LendingBlendV2, 64_698_892},
 	{blnt.MainnetFixedPool, clickhouse.LendingBLNT, 65_134_362},
 	{blnt.MainnetYieldBlentPool, clickhouse.LendingBLNT, 65_327_498},
 }
