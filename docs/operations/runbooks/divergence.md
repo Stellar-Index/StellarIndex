@@ -103,7 +103,7 @@ Compare with the forms `internal/canonical` accepts: `native`; classic `USDC-GA5
 2. Re-read `/v1/oracle/streams` and confirm the row is back (the alert clearing only means no new drops).
 3. Text correct but rejected: compare the deployed version with `internal/canonical` before editing data.
 
-Related: [`ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols`](ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols).
+Related: [`ingestion-events.md#stellarindex_oracle_stream_unmapped`](ingestion-events.md#stellarindex_oracle_stream_unmapped).
 
 ## stellarindex_oracle_stale
 

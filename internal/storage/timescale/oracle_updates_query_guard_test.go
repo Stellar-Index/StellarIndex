@@ -59,6 +59,11 @@ var scanningOracleReads = map[string]string{
 		"CountOracleUpdates, undercounting by excluding raw rows would " +
 		"misreport what was actually captured.",
 
+	"oracle_stream_registry.go:OracleStreamsObserved": "the oracle stream " +
+		"registry must see unmapped streams: a new raw:<symbol> stream is the " +
+		"ticket it exists to raise. It reads stream identities and times only, " +
+		"never a price, and the writer marks each row mapped or not.",
+
 	"protocol_stats.go:<package level>": "countRecentEventsQuery: the trailing-" +
 		"24h events_24h census is a bare per-source row count feeding " +
 		"/v1/protocols — excluding unmapped rows would undercount what the " +
@@ -74,6 +79,7 @@ var oracleUpdatesReaderFiles = []string{
 	"bespoke_oracle.go",
 	"diagnostics.go",
 	"mev.go",
+	"oracle_stream_registry.go",
 	"protocol_stats.go",
 }
 

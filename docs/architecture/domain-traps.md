@@ -140,9 +140,10 @@ linked design doc has the full detail.
   returns one only when asked for by its exact `raw:` key).
   `stellarindex_source_unknown_symbols_total` still counts them —
   it now means "recorded as raw", a mapping gap for the allow-list
-  owner, and `stellarindex_ingestion_oracle_unknown_symbols` reports
-  it — `informational` since 2026-09-08, not a ticket: a source listing
-  a new token is routine and the observation is captured either way.
+  owner. The aggregator's oracle stream registry
+  (`oracle_stream_registry`, migration 0242) reports each new stream
+  once: `stellarindex_oracle_stream_unmapped` is a ticket per source
+  until acknowledged, since anything an oracle prices we should price.
   (Its sibling `stellarindex_ingestion_oracle_unrepresentable_symbols`
   stays a ticket, because there no row is written at all.)
   Widening the allow-list re-derives the same PK and promotes

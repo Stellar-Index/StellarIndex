@@ -7,12 +7,14 @@ severity: P3
 
 # Runbook — ingestion-events alerts
 
-Ingestion event-quality alerts: orphan events, oracle symbols, uncorroborated calls. Rules: `configs/prometheus/rules.r1/ingestion.yml` (group `stellarindex.ingestion`; twin `deploy/monitoring/rules/ingestion.yml`). Indexer metrics port on r1 is `:9464` (`:9100` is node_exporter).
+Ingestion event-quality alerts: orphan events, oracle streams and symbols, uncorroborated calls. Rules: `configs/prometheus/rules.r1/ingestion.yml` (group `stellarindex.ingestion`; twin `deploy/monitoring/rules/ingestion.yml`); the oracle stream alerts are in `pricing-coverage.yml` (group `stellarindex.oracle_streams`) in the same two trees. Indexer metrics port on r1 is `:9464` (`:9100` is node_exporter).
 
 ## At a glance
 
 - [`stellarindex_ingestion_orphan_events`](#stellarindex_ingestion_orphan_events)
-- [`stellarindex_ingestion_oracle_unknown_symbols`](#stellarindex_ingestion_oracle_unknown_symbols)
+- [`stellarindex_oracle_stream_unmapped`](#stellarindex_oracle_stream_unmapped)
+- [`stellarindex_oracle_stream_new_mapped`](#stellarindex_oracle_stream_new_mapped)
+- [`stellarindex_oracle_stream_registry_stale`](#stellarindex_oracle_stream_registry_stale)
 - [`stellarindex_ingestion_oracle_unrepresentable_symbols`](#stellarindex_ingestion_oracle_unrepresentable_symbols)
 - [`stellarindex_ingestion_uncorroborated_calls`](#stellarindex_ingestion_uncorroborated_calls)
 
@@ -57,62 +59,52 @@ Fix (no live fix; do not restart or roll back on orphans alone):
 
 Escalate: > 100/s sustained (treat as `source-stopped`), or orphan rate equal to event rate (correlation broken; revert the latest source-package change).
 
-## stellarindex_ingestion_oracle_unknown_symbols
+## stellarindex_oracle_stream_unmapped
 
-Covers `unknown_symbols` and its sibling `unrepresentable_symbols`; read the alert name first.
+Ticket, one per source, MTTR one business day. The aggregator's oracle stream registry job (`internal/aggregate/oraclestreams`, every 5 min) found a stream (source, contract, asset, quote) that `oracle_updates` never held before, and its asset or quote is a `raw:<symbol>` id: an oracle prices something we cannot name yet. Nothing is lost (the decoders write every slot, `raw:` included), but nothing prices the asset either, and the owner's rule is that anything an oracle prices we price too. The raw row is record-layer only (not a pair leg, not a VWAP input).
 
-| | `unknown_symbols` | `unrepresentable_symbols` |
-| --- | --- | --- |
-| What happened | Symbol/feed_id maps to no canonical asset | Symbol/feed_id fails even the permissive `raw:` validator |
-| Row written | Yes: `raw:<symbol>` at the slot's own position | No: the slot is skipped |
-| Recoverable later | In place: registry entry plus re-derive rewrites the same PK | Only a replay creates the row |
-| Severity / channel | `informational`, Discord #stellarindex-informational | `ticket`, #stellarindex-alerts |
-| Emitters | `reflector`, `redstone`, `band` | `redstone` only, in practice |
+Symptom: `max by (source) (stellarindex_oracle_unmapped_streams) > 0`. The value is the number of the source's unacknowledged unmapped streams, so a provider adding 11 feeds is one ticket reading 11. It stays open until every one is acknowledged, survives restarts (the gauge is re-read from `oracle_stream_registry` each run) and never lapses on its own. Streams that existed when the registry was first seeded are pre-acknowledged. A co-firing decode-error alert is a different cause: [decode-errors](ingestion.md#stellarindex_ingestion_decode_error).
 
-Neither pages. `unknown_symbols` is not an incident: an oracle listing a new token is routine, nothing is lost (all three decoders write `raw:<symbol>`: `internal/sources/reflector/decode.go`, `band/decode.go`, `redstone/decode.go`), and it earns a mapping at leisure. The raw row is record-layer only (not a pair leg, not a VWAP input). Severity and delivery source of truth: [alerts-catalog.md](../alerts-catalog.md).
+Steps, in order. Acknowledge last: mapping creates a new, mapped registry row and leaves the raw one in place as history.
 
-Symptom: `sum by (source) (increase(stellarindex_source_unknown_symbols_total[25h])) > 0` for 30 min on `reflector`, `redstone` or `band` (the Reflector decoder uses the generic `reflector` label). There is no log line to grep on the unmapped branch and the counter has no `symbol` label; the identity comes from the record layer. A co-firing decode-error alert is a different cause: [decode-errors](ingestion.md#stellarindex_ingestion_decode_error).
-
-Check:
-
-1. Which source, still growing?
+1. Find the symbol. The aggregator logs each first sighting with every key field:
 
    ```sh
-   curl -s http://localhost:9464/metrics | grep source_unknown_symbols_total
+   journalctl -u stellarindex-aggregator --since -2d --no-pager \
+     | grep 'oracle stream first seen' | grep 'mapped=false'
    ```
 
-2. Which symbol? Either read; the SQL is authoritative (the API covers the trailing 7 d and is cacheable):
-
-   ```sh
-   # No DB access needed. Rows with "mapped": false are the unmapped ones.
-   curl -s 'http://localhost:3000/v1/oracle/streams?include_unmapped=true' \
-     | python3 -c 'import sys,json;[print(r["source"], r["asset"], r["ts"]) for r in json.load(sys.stdin)["data"] if not r["mapped"]]'
-   ```
+   The registry is authoritative:
 
    ```sql
-   -- Authoritative, and it also sizes the gap. Widen the window if the
-   -- counter has been climbing longer than a week.
-   SELECT source, asset, count(*), min(ledger), max(ledger),
-          min(ts) AS first_seen, max(ts) AS last_seen
-     FROM oracle_updates
-    WHERE asset LIKE 'raw:%'
-      AND ts > now() - interval '7 days'
-    GROUP BY 1, 2
-    ORDER BY 3 DESC;
+   SELECT source, contract_id, asset, quote, first_seen_ledger, first_seen_ts, last_seen_ts
+     FROM oracle_stream_registry
+    WHERE NOT mapped AND acknowledged_at IS NULL
+    ORDER BY source, first_seen_ts;
    ```
 
-   `include_unmapped=true` is literal (`=1` does not opt in).
-3. Is it a symbol we want, and as what? Reflector/Band symbols are `ScSymbol` tickers; RedStone feed_ids are `ScString` and may carry suffixes (`_FUNDAMENTAL`, `/USD`) kept verbatim. Pick the variant: fiat (ADR-0010), crypto (ADR-0014), RWA (ADR-0028). Many different symbols on one event means a schema change: a decoder regression.
+   `contract_id` is `''` for an off-chain source. Size the gap (rows to re-derive) from the stream's own rows:
 
-Fix (nothing degrades while open; no runtime mitigation). There are three outcomes: map it (steps below), recognise and keep raw, or leave it open.
+   ```sql
+   SELECT count(*), min(ledger), max(ledger)
+     FROM oracle_updates
+    WHERE source = '<source>' AND asset = '<asset>' AND quote = '<quote>'
+      AND ts >= '<first_seen_ts>'::timestamptz - interval '1 hour';
+   ```
 
-Recognise and keep raw (RedStone only): when the feed is known but no mapping is honest, e.g. it would share a `(base, quote)` pair with another feed because `oracle_updates` has no feed dimension, add its exact feed_id with a one-line reason to `keptRawFeeds` in `internal/sources/redstone/feeds.go`. It keeps writing the same `raw:<feed_id>` row but no longer counts here. No re-derive is needed. See [redstone.md](../../protocols/redstone.md#earnusdc_pps_fundamentalusd-kept-raw).
+2. Identify the asset from the provider's public feed list, never from the ticker alone: a scam token can claim any code, and one ticker can name two instruments (RedStone's `SPXU` is an ETF, not our SPXU token). RedStone: its feed-id list and [redstone.md](../../protocols/redstone.md). Reflector: the contract's `assets()` (symbols are `ScSymbol` tickers). Band: its symbol list. Chainlink: the feed id in [data.chain.link](https://data.chain.link) (the hex is the feed id). RedStone feed_ids are `ScString` and may carry suffixes (`_FUNDAMENTAL`, `/USD`) kept verbatim. Pick the variant: fiat (ADR-0010), crypto (ADR-0014), RWA (ADR-0028). Many different symbols on one event means a schema change: a decoder regression.
 
-To map it:
+3. Map it in the registry file for its source, then ship the indexer:
 
-1. Add the symbol to `internal/canonical/asset_fiat.go` / `asset_crypto.go` / `asset_rwa.go` with a one-line ADR amendment, or to the feed_id map in `internal/sources/redstone/feeds.go`.
-2. Ship the indexer. The alert is `increase[25h]`, so it stays open up to a day after the fix.
-3. Promote recorded history: the oracle writer's `ON CONFLICT ... DO UPDATE ... WHERE oracle_updates.derive_generation <= EXCLUDED.derive_generation` (`internal/storage/timescale/oracle.go`) lets a re-derive rewrite `raw:X` to `crypto:X` on the same PK. All oracle sources are PROJECTED except `band` (see the [replay decision rule](../../architecture/ingest-pipeline.md#the-replay-decision-rule)). Run bulk forms under `run-heavy-job.sh` on r1:
+   | Source | File |
+   | --- | --- |
+   | `reflector*`, `band` | `internal/canonical/asset_fiat.go` / `asset_crypto.go` / `asset_rwa.go` (read by `canonical.MapOracleSymbol`), with a one-line ADR amendment |
+   | `redstone` | the feed_id map in `internal/sources/redstone/feeds.go` |
+   | `chainlink-stellar` | the feed map in `internal/sources/chainlink_stellar/feeds.go` |
+
+   No honest mapping (no Stellar asset, as for `raw:USPC`, or a feed that would share a `(base, quote)` pair because `oracle_updates` has no feed dimension): leave it raw. For RedStone add the exact feed_id with a one-line reason to `keptRawFeeds` in `internal/sources/redstone/feeds.go` ([redstone.md](../../protocols/redstone.md#earnusdc_pps_fundamentalusd-kept-raw)); for any source write the reason on the ticket. Skip to step 5.
+
+4. Re-derive the recorded history so it moves to the mapped identity: the oracle writer's `ON CONFLICT ... DO UPDATE ... WHERE oracle_updates.derive_generation <= EXCLUDED.derive_generation` (`internal/storage/timescale/oracle.go`) lets a re-derive rewrite `raw:X` to `crypto:X` on the same PK. All oracle sources are PROJECTED except `band` (see the [replay decision rule](../../architecture/ingest-pipeline.md#the-replay-decision-rule)). Run bulk forms under `run-heavy-job.sh` on r1:
 
    ```sh
    # rewind under ~1M ledgers. -config, -source, -from are required; without
@@ -132,20 +124,52 @@ To map it:
    ```
 
    `projector-replay` rewinds the LIVE projector (`derive_generation` 0): it will not overwrite a row an earlier re-derive stamped with a positive generation; use `projected-rebuild` then.
-4. Verify `increase(stellarindex_source_unknown_symbols_total{source="<src>"}[1h]) == 0` and no `asset LIKE 'raw:%'` rows remain for that symbol.
 
-False positives: none. Counter resets are handled by `increase()`; Band `USD` self-quote and zero-rate entries are skipped by design and not counted.
+   Verify: `increase(stellarindex_source_unknown_symbols_total{source="<src>"}[1h]) == 0`, no `oracle_updates` row of that source still has `asset = '<raw id>'`, and the registry holds a new mapped row for the stream (which raises the informational `stellarindex_oracle_stream_new_mapped`, as expected).
 
-### stellarindex_ingestion_oracle_unrepresentable_symbols
+5. Acknowledge the raw stream, as the `stellarindex` role (the DSN in `STELLARINDEX_POSTGRES_DSN`). There is no ops subcommand for this; the statement is the mechanism:
 
-Ticket. The slot was **dropped with no row**: the symbol/feed_id fails `canonical.NewOracleRawAsset` (empty, > 64 bytes, or a byte outside printable ASCII `0x21-0x7E`). Realistically only RedStone (`ScString` feed_ids). The refusal is per slot, not per event. This path does log, and the WARN line is the only place the identity exists:
+   ```sql
+   UPDATE oracle_stream_registry
+      SET acknowledged_at = now()
+    WHERE source = '<source>' AND contract_id = '<contract_id or empty>'
+      AND asset = '<asset>' AND quote = '<quote>'
+      AND acknowledged_at IS NULL;
+   ```
+
+   It must report `UPDATE 1` per stream. The gauge drops on the job's next run (at most 5 min) and the ticket resolves once every stream of the source is acknowledged.
+
+False positives: a stream that published nothing in the 7 days before the registry was first seeded is not in the seed, so its next publication reads as new. Acknowledge it with step 5 and note it on the ticket.
+
+## stellarindex_oracle_stream_new_mapped
+
+Informational. An oracle started publishing a stream whose asset and quote we already map: a new contract for a known pair, a new quote, or an allow-listed asset appearing for the first time. Nothing is broken. It lapses 25 h after the sighting; there is nothing to acknowledge (only unmapped rows count towards the ticket).
+
+Check that we serve our own price for it: find the stream in the aggregator's `oracle stream first seen` log line (`mapped=true`), then ask `/v1/price?asset=<asset>&quote=<quote>`. A withheld price or no market is expected for an asset without a Stellar or CEX market; an oracle's number is never served as ours.
+
+## stellarindex_oracle_stream_registry_stale
+
+Ticket. `time() - stellarindex_oracle_stream_registry_last_success_unix > 1200` for 10 min: the registry job has not completed a run in 30 min, so a new oracle stream, mapped or not, goes unreported. A failed run never stamps the gauge, so this covers a failing job and a wedged one.
+
+Check:
+
+```sh
+journalctl -u stellarindex-aggregator --since -1h --no-pager | grep 'oracle stream registry'
+curl -s localhost:<aggregator metrics port>/metrics | grep oracle_stream_registry_runs_total
+```
+
+Likely causes: Postgres unreachable or slow (each run has 2 min; the read is one bounded `oracle_updates` scan), `oracle_stream_registry` missing (migration 0242 not applied: `stellarindex-migrate` status), or the aggregator not running (`oracle stream registry: wired` absent from its startup log). Nothing is lost while it is down: the next good run reads from an hour before the registry's newest `last_seen_ts`, up to 7 days back.
+
+## stellarindex_ingestion_oracle_unrepresentable_symbols
+
+Ticket. The slot was **dropped with no row**: the symbol/feed_id fails `canonical.NewOracleRawAsset` (empty, > 64 bytes, or a byte outside printable ASCII `0x21-0x7E`). Realistically only RedStone (`ScString` feed_ids). The refusal is per slot, not per event. Unlike an unmapped stream, no `raw:` row exists, so the oracle stream registry never sees it. This path does log, and the WARN line is the only place the identity exists:
 
 ```sh
 curl -s http://localhost:9464/metrics | grep source_unrepresentable_symbols_total
 journalctl -u stellarindex-indexer --since -1d | grep 'unrepresentable feed_id' | tail
 ```
 
-Fix is the unknown-symbols checklist with two differences: the `raw:%` query finds nothing (size the gap from the WARN line's ledger range), and the replay is mandatory since no row exists to promote. If the feed_id is relayer garbage, leave the counter rising and record that decision on the ticket; do not widen `canonical.validateRawSymbol`.
+Fix is steps 2-4 of [the unmapped-stream checklist](#stellarindex_oracle_stream_unmapped) with two differences: the `raw:%` query finds nothing (size the gap from the WARN line's ledger range), and the replay is mandatory since no row exists to promote. If the feed_id is relayer garbage, leave the counter rising and record that decision on the ticket; do not widen `canonical.validateRawSymbol`.
 
 ## stellarindex_ingestion_uncorroborated_calls
 

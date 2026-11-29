@@ -16,8 +16,7 @@ func TestMapOracleSymbol(t *testing.T) {
 		{"USD", AssetFiat, true},
 		{"EUR", AssetFiat, true},
 		{"BTC", AssetCrypto, true},
-		// The two reflector-fx slots that paged
-		// stellarindex_ingestion_oracle_unknown_symbols
+		// The two reflector-fx slots once recorded unmapped
 		// (raw:VES / raw:XAU). VES is fiat (ADR-0010); XAU is the spot
 		// gold commodity and lands in the rwa: namespace (ADR-0028),
 		// NOT fiat — TestIsKnownFiat_AllowList pins the exclusion.

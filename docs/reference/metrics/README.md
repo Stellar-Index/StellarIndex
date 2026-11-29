@@ -282,9 +282,35 @@ Counter, label `source`.
 
 Oracle slots whose symbol or feed-id is not in the canonical allow-list. The slot is kept as a `raw:<symbol>` row (`canonical.AssetOracleRaw`), so it means "recorded as raw", not "lost". A sustained rate means the allow-list or feed registry needs amending; a re-derive then promotes the raw rows.
 
-Alert: `stellarindex_ingestion_oracle_unknown_symbols`, runbook [oracle-unknown-symbols](../../operations/runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols).
+No alert of its own: it counts every decode of a raw slot, so it keeps rising for as long as a known raw feed publishes. A new unmapped stream is reported once by `stellarindex_oracle_unmapped_streams` below. Chart it to see which source still publishes raw slots.
 
-There is no log and no `symbol` label; find the symbol via `asset LIKE 'raw:%'` or `/v1/oracle/streams?include_unmapped=true`.
+### `stellarindex_oracle_stream_first_seen_total`
+
+Counter, labels `source`, `mapped`. Emitted by the aggregator only.
+
+Oracle streams (source, contract, asset, quote) the registry job saw for the first time; `mapped="false"` when the asset or quote is a `raw:` id. The registry's first-run seed is not counted. Look at it after `stellarindex_oracle_stream_new_mapped` fires; the aggregator's `oracle stream first seen` log line names each stream.
+
+Alert: `stellarindex_oracle_stream_new_mapped` (`mapped="true"`), runbook [oracle-stream-new-mapped](../../operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped).
+
+### `stellarindex_oracle_unmapped_streams`
+
+Gauge, label `source`. Emitted by the aggregator only.
+
+Unacknowledged unmapped rows in `oracle_stream_registry`, re-read from the table every run. It falls only when an operator acknowledges the streams, so a ticket on it stays open until the stream is handled.
+
+Alert: `stellarindex_oracle_stream_unmapped`, runbook [oracle-stream-unmapped](../../operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped).
+
+### `stellarindex_oracle_stream_registry_runs_total`
+
+Counter, label `outcome` (`ok`, `error`). Emitted by the aggregator only.
+
+Registry job runs, every 5 minutes. Read the `error` rate when `stellarindex_oracle_stream_registry_stale` fires.
+
+### `stellarindex_oracle_stream_registry_last_success_unix`
+
+Gauge. Emitted by the aggregator only; 0 until its first successful run.
+
+Alert: `stellarindex_oracle_stream_registry_stale`, runbook [oracle-stream-registry-stale](../../operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_registry_stale).
 
 ### `stellarindex_source_unrepresentable_symbols_total`
 
@@ -294,7 +320,7 @@ Oracle slots **dropped** because the symbol / feed-id cannot be held even as `ra
 
 Separate from `stellarindex_source_unknown_symbols_total`: this is a hole. Nothing was written, so closing it needs a registry entry and a replay. Only RedStone can reach it. The dropped slot is named in the WARN log (`redstone: dropping slot with unrepresentable feed_id`).
 
-Alert: `stellarindex_ingestion_oracle_unrepresentable_symbols`, runbook [oracle-unknown-symbols](../../operations/runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols).
+Alert: `stellarindex_ingestion_oracle_unrepresentable_symbols`, runbook [oracle-unrepresentable-symbols](../../operations/runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unrepresentable_symbols).
 
 ### `stellarindex_source_orphan_events_total`
 

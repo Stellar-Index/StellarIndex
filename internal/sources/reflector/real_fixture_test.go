@@ -110,8 +110,8 @@ func runOneFixture(t *testing.T, path string) {
 	//
 	// Every real FX event also carries VES and XAU. Both are allow-listed (fiat:VES per ADR-0010;
 	// rwa:XAU per ADR-0028), so the FX variant tolerates NO raw row on these fixtures and its only
-	// non-fiat mapped slot is exactly rwa:XAU. Unmapped, they would page
-	// stellarindex_ingestion_oracle_unknown_symbols.
+	// non-fiat mapped slot is exactly rwa:XAU. Unmapped, they would ticket
+	// stellarindex_oracle_stream_unmapped.
 	expectedAssetType := map[Variant]canonical.AssetType{
 		VariantDEX: canonical.AssetSoroban,
 		VariantCEX: canonical.AssetCrypto,

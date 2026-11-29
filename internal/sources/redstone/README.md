@@ -102,7 +102,7 @@ NAV-quoted RWA reference never feeds market VWAP. A feed_id outside
 the registry is RECORDED verbatim as a `raw:<feed_id>` row at its own
 vector slot (oracle capture-totality, PR-2) and counted
 on `stellarindex_source_unknown_symbols_total{source="redstone"}`
-(alert `stellarindex_ingestion_oracle_unknown_symbols`) — the 2026-07-24 relayer
+(each new stream tickets once as `stellarindex_oracle_stream_unmapped`) — the 2026-07-24 relayer
 expansion hit exactly this path (then a per-entry SKIP, plus
 `ErrEmptyUpdates` for all-new batches) for ~5,600 events until the
 registry caught up.

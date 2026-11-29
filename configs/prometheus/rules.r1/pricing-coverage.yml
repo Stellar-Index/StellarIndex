@@ -101,3 +101,84 @@ groups:
             and a fresh coverage gap would go unseen. Check the
             aggregator's `candidate read failed` warn logs, then the
             runbook.
+
+  # Oracle stream registry. The aggregator's oraclestreams job records each
+  # (source, contract, asset, quote) stream the first time oracle_updates
+  # holds it. Anything an oracle prices we want to price too, so a stream we
+  # cannot map is a ticket. These replace the old per-decode informational
+  # stellarindex_ingestion_oracle_unknown_symbols: one cause, one alert.
+  - name: stellarindex.oracle_streams
+    interval: 60s
+    rules:
+
+      # Driven by the registry's unacknowledged unmapped rows, not by the
+      # first-seen counter: the ticket stays open until an operator maps the
+      # stream or acknowledges it, survives an aggregator restart (the gauge
+      # is re-read from the table each run), and resolves on acknowledge
+      # rather than silently after a window. One series per source, so one
+      # provider adding 11 feeds is one ticket with value 11. Job-scoped for
+      # the reason given on stellarindex_priceless_coverage_check_stale.
+      - alert: stellarindex_oracle_stream_unmapped
+        expr: max by (source) (stellarindex_oracle_unmapped_streams{job="stellarindex-aggregator"}) > 0
+        for: 1m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: pricing-coverage
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
+          summary: "Oracle {{ $labels.source }} publishes {{ $value }} stream(s) we cannot map yet"
+          description: |
+            oracle_stream_registry holds {{ $value }} unacknowledged stream(s)
+            from {{ $labels.source }} whose asset or quote is a raw: id. The
+            observations are captured, but nothing prices the asset until it
+            is mapped. The aggregator logged each one as
+            `oracle stream first seen` with mapped=false; map it, re-derive,
+            then acknowledge it as the runbook says. Resolves on acknowledge.
+
+      # A new stream we already map: worth knowing (we should start pricing
+      # it), not a fault. increase() over 25h groups a provider's burst into
+      # one notice per source and lets it lapse by itself. The second arm
+      # catches a source's first-ever stream, whose counter series is born at
+      # 1 and so shows no increase; its last term keeps a fresh Prometheus
+      # from reading every series as new.
+      - alert: stellarindex_oracle_stream_new_mapped
+        expr: |
+          sum by (source) (increase(stellarindex_oracle_stream_first_seen_total{job="stellarindex-aggregator",mapped="true"}[25h])) > 0
+          or sum by (source) (
+            stellarindex_oracle_stream_first_seen_total{job="stellarindex-aggregator",mapped="true"}
+            unless max_over_time(stellarindex_oracle_stream_first_seen_total{job="stellarindex-aggregator",mapped="true"}[1d] offset 25h)
+          ) > 0 and on() (time() - prometheus_tsdb_lowest_timestamp_seconds > 176400)
+        for: 1m
+        labels:
+          severity: informational
+          team: stellarindex
+          component: pricing-coverage
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped
+          summary: "Oracle {{ $labels.source }} started publishing a stream we map"
+          description: |
+            The oracle stream registry saw a new mapped stream from
+            {{ $labels.source }} in the last 25 h. Nothing is broken; check
+            that we serve our own price for it. The aggregator's
+            `oracle stream first seen` log line names the asset and quote.
+
+      # The registry job has stopped succeeding, so a new stream would go
+      # unreported. A failing run never stamps last_success, so this one rule
+      # covers failing and wedged: four missed 5-minute runs, then 10m.
+      - alert: stellarindex_oracle_stream_registry_stale
+        expr: (time() - stellarindex_oracle_stream_registry_last_success_unix{job="stellarindex-aggregator"}) > 1200
+        for: 10m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: pricing-coverage
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_registry_stale
+          summary: "Oracle stream registry job has not succeeded in 30 min"
+          description: |
+            stellarindex_oracle_stream_registry_last_success_unix is over
+            20 min old and has stayed so for 10 min: a new oracle stream, mapped
+            or not, would go unreported. Check the aggregator's
+            `oracle stream registry: run failed` warn logs and
+            stellarindex_oracle_stream_registry_runs_total{outcome="error"}.

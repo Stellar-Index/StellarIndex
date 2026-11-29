@@ -1,0 +1,151 @@
+---
+# promtool unit tests for the oracle stream registry alerts in the r1
+# overlay's pricing-coverage.yml (group stellarindex.oracle_streams).
+#
+#   promtool test rules deploy/monitoring/rule-tests/oracle-streams-r1_test.yml
+#
+# The r1 copy of oracle-streams_test.yml, with r1's hyphenated job names;
+# keep the cases in step.
+
+rule_files:
+  - ../../../configs/prometheus/rules.r1/pricing-coverage.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: eleven new unmapped feeds from one source are one ticket that clears on acknowledge
+    input_series:
+      - series: 'stellarindex_oracle_unmapped_streams{job="stellarindex-aggregator",instance="agg:9101",source="redstone"}'
+        values: '0x5 11x30 0x10'
+      - series: 'stellarindex_oracle_unmapped_streams{job="stellarindex-aggregator",instance="agg:9101",source="reflector"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts:
+          - exp_labels:
+              source: redstone
+              severity: ticket
+              team: stellarindex
+              component: pricing-coverage
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
+              summary: "Oracle redstone publishes 11 stream(s) we cannot map yet"
+              description: |
+                oracle_stream_registry holds 11 unacknowledged stream(s)
+                from redstone whose asset or quote is a raw: id. The
+                observations are captured, but nothing prices the asset until it
+                is mapped. The aggregator logged each one as
+                `oracle stream first seen` with mapped=false; map it, re-derive,
+                then acknowledge it as the runbook says. Resolves on acknowledge.
+      - eval_time: 40m
+        alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts: []
+
+  - interval: 1m
+    name: an unmapped gauge from another binary does not ticket
+    input_series:
+      - series: 'stellarindex_oracle_unmapped_streams{job="stellarindex-api",instance="api:8080",source="redstone"}'
+        values: '3x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts: []
+
+  - interval: 1m
+    name: a new mapped stream is one informational notice that lapses after 25h
+    input_series:
+      - series: 'stellarindex_oracle_stream_first_seen_total{job="stellarindex-aggregator",instance="agg:9101",source="reflector",mapped="true"}'
+        values: '0x10 1x1600'
+      - series: 'stellarindex_oracle_stream_first_seen_total{job="stellarindex-aggregator",instance="agg:9101",source="reflector",mapped="false"}'
+        values: '0x10 4x1600'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: stellarindex_oracle_stream_new_mapped
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: stellarindex_oracle_stream_new_mapped
+        exp_alerts:
+          - exp_labels:
+              source: reflector
+              severity: informational
+              team: stellarindex
+              component: pricing-coverage
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped
+              summary: "Oracle reflector started publishing a stream we map"
+              description: |
+                The oracle stream registry saw a new mapped stream from
+                reflector in the last 25 h. Nothing is broken; check
+                that we serve our own price for it. The aggregator's
+                `oracle stream first seen` log line names the asset and quote.
+      - eval_time: 1580m
+        alertname: stellarindex_oracle_stream_new_mapped
+        exp_alerts: []
+
+  - interval: 1m
+    name: a new source's first mapped stream notifies even though increase reads zero
+    input_series:
+      - series: 'prometheus_tsdb_lowest_timestamp_seconds'
+        values: '0x3100'
+      - series: 'stellarindex_oracle_stream_first_seen_total{job="stellarindex-aggregator",instance="agg:9101",source="pyth",mapped="true"}'
+        values: '_x3000 1x100'
+    alert_rule_test:
+      - eval_time: 3010m
+        alertname: stellarindex_oracle_stream_new_mapped
+        exp_alerts:
+          - exp_labels:
+              source: pyth
+              severity: informational
+              team: stellarindex
+              component: pricing-coverage
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped
+              summary: "Oracle pyth started publishing a stream we map"
+              description: |
+                The oracle stream registry saw a new mapped stream from
+                pyth in the last 25 h. Nothing is broken; check
+                that we serve our own price for it. The aggregator's
+                `oracle stream first seen` log line names the asset and quote.
+
+  - interval: 1m
+    name: a registry job that never succeeds tickets
+    input_series:
+      - series: 'stellarindex_oracle_stream_registry_last_success_unix{job="stellarindex-aggregator",instance="agg:9101"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: stellarindex_oracle_stream_registry_stale
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: stellarindex_oracle_stream_registry_stale
+        exp_alerts:
+          - exp_labels:
+              job: stellarindex-aggregator
+              instance: agg:9101
+              severity: ticket
+              team: stellarindex
+              component: pricing-coverage
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_registry_stale
+              summary: "Oracle stream registry job has not succeeded in 30 min"
+              description: |
+                stellarindex_oracle_stream_registry_last_success_unix is over
+                20 min old and has stayed so for 10 min: a new oracle stream, mapped
+                or not, would go unreported. Check the aggregator's
+                `oracle stream registry: run failed` warn logs and
+                stellarindex_oracle_stream_registry_runs_total{outcome="error"}.
+
+  - interval: 1m
+    name: a registry job succeeding every 5 minutes stays quiet
+    input_series:
+      - series: 'stellarindex_oracle_stream_registry_last_success_unix{job="stellarindex-aggregator",instance="agg:9101"}'
+        values: '0x4 300x5 600x5 900x5 1200x5 1500x5 1800x5 2100x5 2400x5 2700x5 3000x5 3300x5'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: stellarindex_oracle_stream_registry_stale
+        exp_alerts: []

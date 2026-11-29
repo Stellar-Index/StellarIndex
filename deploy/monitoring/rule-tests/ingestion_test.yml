@@ -387,138 +387,6 @@ tests:
     alertname: stellarindex_ingest_gap_detector_silent
     exp_alerts: []
 - interval: 1m
-  name: a flat counter does not ticket
-  input_series:
-  - series: stellarindex_source_unknown_symbols_total{job="stellarindex_indexer",instance="r1:9100",source="reflector"}
-    values: 7794+0x1700
-  alert_rule_test:
-  - eval_time: 1600m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts: []
-- interval: 1m
-  name: a recurring unmapped reflector symbol tickets
-  input_series:
-  - series: stellarindex_source_unknown_symbols_total{job="stellarindex_indexer",instance="r1:9100",source="reflector"}
-    values: 0+0x4 1+0x4 2+0x4 3+0x4 4+0x4 5+0x4 6+0x4 7+0x4 8+0x4 9+0x4 10+0x4 11+0x4 12+0x4
-  alert_rule_test:
-  - eval_time: 60m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts:
-    - exp_labels:
-        source: reflector
-        severity: informational
-        team: stellarindex
-        component: ingestion
-      exp_annotations:
-        runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols
-        summary: Oracle reflector is publishing a ticker we do not map yet — captured, not lost
-        description: 'stellarindex_source_unknown_symbols_total{source="reflector"}
-
-          increased in the trailing 25 h: the decoder met a symbol / feed_id
-
-          with no canonical asset mapping. This is NOT a fault — an oracle
-
-          listing a new token is routine, and the observations ARE captured
-
-          under `raw:<symbol>`, readable via
-
-          /v1/oracle/streams?include_unmapped=true, so nothing is lost while
-
-          this is open. What it earns is a mapping, so the token gets a real
-
-          identity rather than a raw one: extend the allow-list (ADR-0010 /
-
-          0014 / 0028) or the RedStone feed registry, then replay the affected
-
-          ledgers so existing history moves to the mapped identity. Worth
-
-          doing at leisure, which is why this is informational rather than a
-
-          ticket. See the runbook.
-
-          '
-- interval: 1m
-  name: a daily-cadence band symbol keeps the alert firing across the day boundary
-  input_series:
-  - series: stellarindex_source_unknown_symbols_total{job="stellarindex_indexer",instance="r1:9100",source="band"}
-    values: 0+0x1440 1+0x1440 2+0x200
-  alert_rule_test:
-  - eval_time: 1000m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts: []
-  - eval_time: 2820m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts:
-    - exp_labels:
-        source: band
-        severity: informational
-        team: stellarindex
-        component: ingestion
-      exp_annotations:
-        runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols
-        summary: Oracle band is publishing a ticker we do not map yet — captured, not lost
-        description: 'stellarindex_source_unknown_symbols_total{source="band"}
-
-          increased in the trailing 25 h: the decoder met a symbol / feed_id
-
-          with no canonical asset mapping. This is NOT a fault — an oracle
-
-          listing a new token is routine, and the observations ARE captured
-
-          under `raw:<symbol>`, readable via
-
-          /v1/oracle/streams?include_unmapped=true, so nothing is lost while
-
-          this is open. What it earns is a mapping, so the token gets a real
-
-          identity rather than a raw one: extend the allow-list (ADR-0010 /
-
-          0014 / 0028) or the RedStone feed registry, then replay the affected
-
-          ledgers so existing history moves to the mapped identity. Worth
-
-          doing at leisure, which is why this is informational rather than a
-
-          ticket. See the runbook.
-
-          '
-  - eval_time: 3000m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts:
-    - exp_labels:
-        source: band
-        severity: informational
-        team: stellarindex
-        component: ingestion
-      exp_annotations:
-        runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols
-        summary: Oracle band is publishing a ticker we do not map yet — captured, not lost
-        description: 'stellarindex_source_unknown_symbols_total{source="band"}
-
-          increased in the trailing 25 h: the decoder met a symbol / feed_id
-
-          with no canonical asset mapping. This is NOT a fault — an oracle
-
-          listing a new token is routine, and the observations ARE captured
-
-          under `raw:<symbol>`, readable via
-
-          /v1/oracle/streams?include_unmapped=true, so nothing is lost while
-
-          this is open. What it earns is a mapping, so the token gets a real
-
-          identity rather than a raw one: extend the allow-list (ADR-0010 /
-
-          0014 / 0028) or the RedStone feed registry, then replay the affected
-
-          ledgers so existing history moves to the mapped identity. Worth
-
-          doing at leisure, which is why this is informational rather than a
-
-          ticket. See the runbook.
-
-          '
-- interval: 1m
   name: a flat unrepresentable-symbol counter does not ticket
   input_series:
   - series: stellarindex_source_unrepresentable_symbols_total{job="stellarindex_indexer",instance="r1:9100",source="redstone"}
@@ -553,12 +421,6 @@ tests:
           the unknown-symbols case, there is no raw: row to promote
           later. Closing it needs a feed-registry / allow-list entry AND
           a replay of the affected ledgers. See the runbook.
-  # The two counters are independent series: a dropped (unstorable)
-  # slot must NOT masquerade as a recorded raw: row, which is exactly
-  # the operator confusion the separate counter exists to prevent.
-  - eval_time: 60m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts: []
 # The counter is an unseeded CounterVec, so a source's FIRST
 # unrepresentable feed_id BORNS the `{source}` child rather than
 # stepping it: the series appears at 1 and, if the source publishes
@@ -596,11 +458,6 @@ tests:
           the unknown-symbols case, there is no raw: row to promote
           later. Closing it needs a feed-registry / allow-list entry AND
           a replay of the affected ledgers. See the runbook.
-  # The sibling counter is untouched: a slot the record layer cannot
-  # store must not also read as a slot with no canonical mapping.
-  - eval_time: 60m
-    alertname: stellarindex_ingestion_oracle_unknown_symbols
-    exp_alerts: []
 - interval: 1m
   name: a gate admission still unpersisted after 5m tickets; one the retry lands stays quiet
   input_series:
