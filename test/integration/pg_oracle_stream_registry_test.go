@@ -146,6 +146,45 @@ func TestOracleStreamRegistry_SeedThenFirstSightings(t *testing.T) {
 	}
 }
 
+// OracleStreamFirstSeen returns each registry row's first_seen_ts under its (source, contract, asset, quote) key (empty
+// contract for an off-chain source), and omits a stream the registry never held.
+func TestOracleStreamRegistry_FirstSeenRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	first := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	_, err = store.RegisterOracleStreams(ctx, []timescale.OracleStream{
+		{Source: regSource, ContractID: regC1, Asset: "crypto:BTC", Quote: "fiat:USD", FirstLedger: 10, FirstTS: first, LastTS: first.Add(time.Hour), Mapped: true},
+		{Source: regOffchain, Asset: "raw:NOTACOIN", Quote: "fiat:USD", FirstLedger: 0, FirstTS: first.Add(time.Minute), LastTS: first.Add(time.Minute)},
+	}, nil)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	got, err := store.OracleStreamFirstSeen(ctx)
+	if err != nil {
+		t.Fatalf("OracleStreamFirstSeen: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("read %d rows, want 2: %v", len(got), got)
+	}
+	if ts := got[timescale.OracleStreamKey{Source: regSource, ContractID: regC1, Asset: "crypto:BTC", Quote: "fiat:USD"}]; !ts.Equal(first) {
+		t.Errorf("on-chain first_seen = %s, want %s (not last_seen_ts)", ts, first)
+	}
+	if ts := got[timescale.OracleStreamKey{Source: regOffchain, Asset: "raw:NOTACOIN", Quote: "fiat:USD"}]; !ts.Equal(first.Add(time.Minute)) {
+		t.Errorf("off-chain first_seen = %s, want %s", ts, first.Add(time.Minute))
+	}
+	if _, ok := got[timescale.OracleStreamKey{Source: regSource, ContractID: regC1, Asset: "crypto:ETH", Quote: "fiat:USD"}]; ok {
+		t.Error("a stream the registry never held was returned")
+	}
+}
+
 // RETURNING yields only rows the call inserted, the read honours its bounds, and the CHECK refuses a raw row marked mapped.
 func checkRegistryInsertReturning(t *testing.T, ctx context.Context, store *timescale.Store, now time.Time) {
 	t.Helper()

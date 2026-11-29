@@ -10,6 +10,7 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 	"github.com/Stellar-Index/StellarIndex/internal/worker"
 )
 
@@ -20,6 +21,10 @@ type CachedOracleReader struct {
 
 	mu      sync.Mutex
 	entries map[string]*oracleCacheEntry
+
+	firstSeenMu sync.Mutex
+	firstSeen   map[timescale.OracleStreamKey]time.Time
+	firstSeenAt time.Time
 }
 
 type oracleCacheEntry struct {
@@ -133,6 +138,26 @@ func (c *CachedOracleReader) LatestOracleStreamsAt(ctx context.Context) ([]canon
 		rows, err := c.upstream.LatestOracleStreams(ctx)
 		return rows, time.Time{}, err
 	})
+}
+
+// OracleStreamFirstSeen serves the registry's first-seen times, held for the TTL so a polled /v1/oracle/streams does not
+// re-read the table per request. A failed read is not cached; with no registry upstream it returns nil.
+func (c *CachedOracleReader) OracleStreamFirstSeen(ctx context.Context) (map[timescale.OracleStreamKey]time.Time, error) {
+	up, ok := c.upstream.(OracleFirstSeenReader)
+	if !ok {
+		return nil, nil
+	}
+	c.firstSeenMu.Lock()
+	defer c.firstSeenMu.Unlock()
+	if c.firstSeen != nil && time.Since(c.firstSeenAt) < c.ttl {
+		return c.firstSeen, nil
+	}
+	m, err := up.OracleStreamFirstSeen(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.firstSeen, c.firstSeenAt = m, time.Now()
+	return m, nil
 }
 
 // oracleFetchBudget bounds a fill goroutine's upstream call independently of any caller's ctx, so

@@ -13,6 +13,7 @@ import {
   rawOracleSymbol,
   shortAssetText,
 } from '@/lib/asset-label';
+import { fmtDateUTC } from '@/lib/account-format';
 import { formatOraclePrice, formatRelative } from '@/lib/format';
 // Wire shapes from the generated OpenAPI contract: /v1/sources rows via
 // the shared hooks alias; /v1/oracle/streams rows are the spec's
@@ -285,12 +286,15 @@ export function OraclesView() {
                 <Th align="right" className="hidden sm:table-cell">
                   Updated
                 </Th>
+                <Th align="right" className="hidden sm:table-cell">
+                  First seen
+                </Th>
               </tr>
             </THead>
             <TBody>
-              {streams.isLoading && <LoadingRow colSpan={5} />}
+              {streams.isLoading && <LoadingRow colSpan={6} />}
               {!streams.isLoading && !streamsAvailable && (
-                <NoteRow colSpan={5}>
+                <NoteRow colSpan={6}>
                   Oracle observations unavailable right now — the streams read
                   did not return.
                   <Button
@@ -306,7 +310,7 @@ export function OraclesView() {
               {!streams.isLoading &&
                 streamsAvailable &&
                 streamRows.length === 0 && (
-                  <NoteRow colSpan={5}>
+                  <NoteRow colSpan={6}>
                     No oracle observations in the last 7 days.
                   </NoteRow>
                 )}
@@ -334,6 +338,13 @@ export function OraclesView() {
                   >
                     {formatRelative(s.ts)}
                   </Td>
+                  <Td
+                    align="right"
+                    className="text-ink-muted hidden text-xs whitespace-nowrap sm:table-cell"
+                    title={s.first_seen_at}
+                  >
+                    {fmtDateUTC(s.first_seen_at)}
+                  </Td>
                 </TR>
               ))}
             </TBody>
@@ -360,11 +371,14 @@ export function OraclesView() {
                   <Th align="right" className="hidden sm:table-cell">
                     Updated
                   </Th>
+                  <Th align="right" className="hidden sm:table-cell">
+                    First seen
+                  </Th>
                 </tr>
               </THead>
               <TBody>
                 {unmappedRows.length === 0 && (
-                  <NoteRow colSpan={5}>
+                  <NoteRow colSpan={6}>
                     No unmapped feeds in the last 7 days — every published
                     symbol maps to a canonical asset.
                   </NoteRow>
@@ -383,6 +397,14 @@ export function OraclesView() {
                           ? rawOracleSymbol(s.asset)
                           : s.asset}
                       </span>
+                      {s.oracle_only && (
+                        <Badge
+                          className="ml-2"
+                          title="The oracle publishes this stream; we do not price it"
+                        >
+                          Oracle only
+                        </Badge>
+                      )}
                     </Td>
                     <Td>
                       {/* Not a link, and labelled "assumed": for an unmapped
@@ -405,6 +427,13 @@ export function OraclesView() {
                       title={s.ts}
                     >
                       {formatRelative(s.ts)}
+                    </Td>
+                    <Td
+                      align="right"
+                      className="text-ink-muted hidden text-xs whitespace-nowrap sm:table-cell"
+                      title={s.first_seen_at}
+                    >
+                      {fmtDateUTC(s.first_seen_at)}
                     </Td>
                   </TR>
                 ))}
