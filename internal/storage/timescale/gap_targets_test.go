@@ -100,6 +100,7 @@ var excludedObservationTables = map[string]string{
 	"lp_reserve_observations":  noWatermarkReason,
 	"sac_balance_observations": noWatermarkReason,
 	"divergence_observations":  "cross-source price divergence log keyed by pair and time, not a per-ledger ingest stream.",
+	"fx_observations":          "off-chain FX reference-rate cells keyed by value date, not a per-ledger stream; fx_observation_fetches records every fetch, so a dead poller shows as missing fetch rows.",
 }
 
 // TestObservationTablesHaveExplicitGapDetectorDecision fails when a `*_observations` table is neither a gap-

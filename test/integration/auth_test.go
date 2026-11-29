@@ -294,11 +294,12 @@ type apiWrite struct{ insert, update, delete bool }
 
 var (
 	writeIUD = apiWrite{true, true, true}
-	// apiWritableTables is the exact write set 0213, 0239 and 0240 grant stellarindex_api.
+	// apiWritableTables is the exact write set 0213, 0239, 0240 and 0244 grant stellarindex_api.
 	apiWritableTables = map[string]apiWrite{
 		"accounts": writeIUD, "api_keys": writeIUD, "api_usage_events": writeIUD,
 		"audit_log": {insert: true, update: true}, "customer_webhooks": writeIUD,
 		"erased_account_slugs": {insert: true}, "fx_fixings": writeIUD,
+		"fx_observation_fetches": {insert: true}, "fx_observations": {insert: true},
 		"fx_quotes": writeIUD, "invites": writeIUD, "login_code_lockouts": writeIUD,
 		"lending_emissions_usd_coverage": {insert: true, update: true},
 		"lending_emissions_usd_daily":    writeIUD,
