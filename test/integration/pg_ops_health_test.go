@@ -394,46 +394,49 @@ func TestDivergenceGroupedReads(t *testing.T) {
 		t.Errorf("coingecko cell = %+v, want our 100 vs ref 99 at %v", points[1], at)
 	}
 
-	testDivergenceSeriesOneSpelling(ctx, t, sink, store, at)
+	testDivergenceSeriesMergesSpellings(ctx, t, sink, store, at)
 }
 
-// crypto:XLM/fiat:USD (CEX book) and native/fiat:USD (SDEX book) are two configured markets in the same bucket; a
-// series reads exactly one of them, the requested spelling when it has rows, else the first alias that does.
-func testDivergenceSeriesOneSpelling(ctx context.Context, t *testing.T, sink *timescale.DivergenceSink, store *timescale.Store, at time.Time) {
+// The aggregator compared crypto:XLM and native against one VWAP, so history stored under either spelling is one market's:
+// every spelling reads the same merged series, and an observation written under both at one instant counts once.
+func testDivergenceSeriesMergesSpellings(ctx context.Context, t *testing.T, sink *timescale.DivergenceSink, store *timescale.Store, at time.Time) {
 	t.Helper()
-	cex, err := canonical.ParsePair("crypto:XLM/fiat:USD")
+	cryptoXLM, err := canonical.ParsePair("crypto:XLM/fiat:USD")
 	if err != nil {
 		t.Fatalf("ParsePair: %v", err)
 	}
-	sdex, err := canonical.ParsePair("native/fiat:USD")
+	native, err := canonical.ParsePair("native/fiat:USD")
 	if err != nil {
 		t.Fatalf("ParsePair: %v", err)
 	}
+	// Bucket-aligned so the three instants share one 30m bucket.
+	t0 := time.Now().UTC().Add(-2 * time.Hour).Truncate(30 * time.Minute)
 	for _, rec := range []domain.DivergenceObservationRecord{
-		{Pair: cex, Reference: "coingecko", OurPrice: "0.31", RefPrice: "0.31", DeltaPct: "0", ObservedAt: at},
-		{Pair: sdex, Reference: "coingecko", OurPrice: "0.25", RefPrice: "0.31", DeltaPct: "-19.35", Firing: true, ObservedAt: at.Add(time.Minute)},
+		{Pair: cryptoXLM, Reference: "coingecko", OurPrice: "0.31", RefPrice: "0.31", DeltaPct: "0", ObservedAt: t0},
+		{Pair: native, Reference: "coingecko", OurPrice: "0.31", RefPrice: "0.31", DeltaPct: "0", ObservedAt: t0},
+		{Pair: native, Reference: "chainlink", OurPrice: "0.32", RefPrice: "0.32", DeltaPct: "0", ObservedAt: t0.Add(time.Minute)},
+		{Pair: cryptoXLM, Reference: "coingecko", OurPrice: "0.33", RefPrice: "0.30", DeltaPct: "10", Firing: true, ObservedAt: t0.Add(2 * time.Minute)},
 	} {
 		if err := sink.RecordObservation(ctx, rec); err != nil {
 			t.Fatalf("RecordObservation %s: %v", rec.Pair, err)
 		}
 	}
 	sac := canonical.NativeSACContractID()
-	for _, tc := range []struct {
-		name     string
-		assets   []string
-		wantOur  string
-		wantFire bool
-	}{
-		{"crypto:XLM requested", []string{"crypto:XLM", "native", sac}, "0.31", false},
-		{"native requested", []string{"native", "crypto:XLM", sac}, "0.25", true},
-		{"SAC has no rows: first alias with rows", []string{sac, "native", "crypto:XLM"}, "0.25", true},
+	for _, assets := range [][]string{
+		{"crypto:XLM", "native", sac},
+		{"native", "crypto:XLM", sac},
+		{sac, "native", "crypto:XLM"},
 	} {
-		got, err := store.ListDivergenceSeries(ctx, tc.assets, []string{"fiat:USD"}, 7)
+		got, err := store.ListDivergenceSeries(ctx, assets, []string{"fiat:USD"}, 7)
 		if err != nil {
-			t.Fatalf("%s: ListDivergenceSeries: %v", tc.name, err)
+			t.Fatalf("%v: ListDivergenceSeries: %v", assets, err)
 		}
-		if len(got) != 1 || got[0].OurPrice != tc.wantOur || got[0].Firing != tc.wantFire {
-			t.Errorf("%s: series = %+v, want one coingecko cell with our %s, firing=%v", tc.name, got, tc.wantOur, tc.wantFire)
+		if len(got) != 2 || got[0].Reference != "chainlink" || got[1].Reference != "coingecko" ||
+			!got[0].Bucket.Equal(got[1].Bucket) {
+			t.Fatalf("%v: series = %+v, want chainlink (native rows) and coingecko (both spellings) in one bucket", assets, got)
+		}
+		if got[1].OurPrice != "0.33" || !got[1].Firing || !got[1].LastAt.Equal(t0.Add(2*time.Minute)) {
+			t.Errorf("%v: coingecko cell = %+v, want the newest crypto:XLM row, firing", assets, got[1])
 		}
 	}
 }

@@ -3242,8 +3242,9 @@ export interface paths {
         };
         /**
          * Cross-reference divergence board (ADR-0019).
-         * @description The current divergence board, one entry per (asset, quote) pair:
-         *     our VWAP beside the latest comparison against each external
+         * @description The current divergence board, one entry per (asset, quote) pair,
+         *     each leg in its canonical identity (XLM is `native`, never also
+         *     `crypto:XLM` or its SAC): our VWAP beside the latest comparison against each external
          *     reference (CoinGecko / Chainlink / Reflector DEX·CEX·FX /
          *     Redstone / Band) over the trailing window, from
          *     `divergence_observations`, with
@@ -3298,7 +3299,8 @@ export interface paths {
          *     (`divergence.threshold_pct`) — the band a chart shades;
          *     omitted when the deployment has none configured (draw no
          *     band). `?pair=` is `<asset_id>~<quote_id>` (the markets slug
-         *     convention); `?days=` ∈ {1, 7, 30} (default 7) — other values
+         *     convention); every identity of an asset (`native`, `crypto:XLM`,
+         *     the XLM SAC) reads the same merged history. `?days=` ∈ {1, 7, 30} (default 7) — other values
          *     return 400, as does a leg that is not a valid asset id. 200 +
          *     empty `points` when the reader isn't wired or the pair has no
          *     observations in the window. 404 `price-withheld` when

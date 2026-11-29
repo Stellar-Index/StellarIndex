@@ -63,6 +63,66 @@ func TestDivergence_ServesReferenceObservationTime(t *testing.T) {
 	}
 }
 
+// TestDivergence_OneRowPerAssetAcrossAliasSpellings: rows stored under crypto:XLM and native are one asset, served once
+// under the canonical spelling, each reference once with its newest comparison.
+func TestDivergence_OneRowPerAssetAcrossAliasSpellings(t *testing.T) {
+	newer := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	older := newer.Add(-5 * time.Minute)
+	s := withholdingServer()
+	s.Divergences = &withholdingDivergenceReader{latest: []timescale.DivergenceRow{
+		{
+			AssetID: "crypto:XLM", QuoteID: "fiat:USD", Reference: "coingecko", ObservedAt: newer,
+			OurPrice: "0.31", RefPrice: "0.30", DeltaPct: "3.3", Status: "clear",
+		},
+		{
+			AssetID: "crypto:XLM", QuoteID: "fiat:USD", Reference: "redstone", ObservedAt: older,
+			OurPrice: "0.29", RefPrice: "0.29", DeltaPct: "0", Status: "clear",
+		},
+		{
+			AssetID: "native", QuoteID: "fiat:USD", Reference: "coingecko", ObservedAt: older,
+			OurPrice: "0.29", RefPrice: "0.28", DeltaPct: "3.5", Status: "clear",
+		},
+		{
+			AssetID: "native", QuoteID: "fiat:USD", Reference: "chainlink", ObservedAt: newer,
+			OurPrice: "0.31", RefPrice: "0.31", DeltaPct: "0", Status: "clear",
+		},
+	}}
+	rec := httptest.NewRecorder()
+	s.handleDivergence(rec, httptest.NewRequest(http.MethodGet, "/v1/divergence", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Data DivergenceView `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Data.Pairs) != 1 {
+		t.Fatalf("pairs = %+v, want one XLM row", got.Data.Pairs)
+	}
+	p := got.Data.Pairs[0]
+	if p.AssetID != "native" || p.QuoteID != "fiat:USD" || p.OurPrice != "0.31" {
+		t.Errorf("row = (%s, %s, %s), want (native, fiat:USD, 0.31)", p.AssetID, p.QuoteID, p.OurPrice)
+	}
+	refs := map[string]string{}
+	for _, r := range p.References {
+		if _, dup := refs[r.Reference]; dup {
+			t.Errorf("reference %s served twice", r.Reference)
+		}
+		refs[r.Reference] = r.RefPrice
+	}
+	want := map[string]string{"coingecko": "0.30", "redstone": "0.29", "chainlink": "0.31"}
+	if len(refs) != len(want) {
+		t.Fatalf("references = %v, want %v", refs, want)
+	}
+	for k, v := range want {
+		if refs[k] != v {
+			t.Errorf("%s ref_price = %q, want %q (newest across spellings)", k, refs[k], v)
+		}
+	}
+}
+
 // TestDivergence_GroupsReferencesPerPair: a reference's price is served only inside its pair beside our price and the other
 // references; pair-level our_price/observed_at come from the newest comparison and the reader's pair order is kept.
 func TestDivergence_GroupsReferencesPerPair(t *testing.T) {

@@ -277,13 +277,19 @@ func divergencePairCount(rows []timescale.DivergenceRow) int {
 	return len(pairs)
 }
 
-// groupDivergenceRows folds per-reference rows into one entry per pair in reader order. A pair /v1/price withholds is omitted,
-// since our_price and each ref_price/delta_pct would restate it.
+// groupDivergenceRows folds per-reference rows into one entry per market in reader order, keyed and labelled by each leg's
+// canonical form so rows stored under two spellings of one asset (native, crypto:XLM) are one entry; per reference the
+// newest row wins. A pair /v1/price withholds is omitted, since our_price and each ref_price/delta_pct would restate it.
 func (s *Server) groupDivergenceRows(ctx context.Context, rows []timescale.DivergenceRow) DivergenceView {
 	withheld := s.storedMarketGate(divergenceGateSurface)
 	out := DivergenceView{Pairs: []DivergencePairV{}}
 	idx := make(map[[2]string]int)
 	newest := make(map[[2]string]time.Time)
+	type refSlot struct {
+		i  int
+		at time.Time
+	}
+	refAt := make(map[[3]string]refSlot)
 	for _, d := range rows {
 		// A redistribution-barred vendor's price may not be re-served, here as on /v1/oracle/latest.
 		if external.RedistributionBarred(d.Reference) {
@@ -292,12 +298,12 @@ func (s *Server) groupDivergenceRows(ctx context.Context, rows []timescale.Diver
 		if w, _ := withheld(ctx, d.AssetID, d.QuoteID); w {
 			continue
 		}
-		key := [2]string{d.AssetID, d.QuoteID}
+		key := [2]string{canonicalAssetID(d.AssetID), canonicalAssetID(d.QuoteID)}
 		i, seen := idx[key]
 		if !seen {
 			i = len(out.Pairs)
 			idx[key] = i
-			out.Pairs = append(out.Pairs, DivergencePairV{AssetID: d.AssetID, QuoteID: d.QuoteID})
+			out.Pairs = append(out.Pairs, DivergencePairV{AssetID: key[0], QuoteID: key[1]})
 		}
 		p := &out.Pairs[i]
 		if !seen || d.ObservedAt.After(newest[key]) {
@@ -306,7 +312,7 @@ func (s *Server) groupDivergenceRows(ctx context.Context, rows []timescale.Diver
 			p.ObservedAt = formatDivergenceTime(d.ObservedAt)
 			p.ObservedAtLedger = d.ObservedAtLedger
 		}
-		p.References = append(p.References, DivergenceRefV{
+		ref := DivergenceRefV{
 			Reference:     d.Reference,
 			Credit:        external.Credit(d.Reference),
 			RefPrice:      d.RefPrice,
@@ -314,7 +320,17 @@ func (s *Server) groupDivergenceRows(ctx context.Context, rows []timescale.Diver
 			Status:        d.Status,
 			ObservedAt:    formatDivergenceTime(d.ObservedAt),
 			RefObservedAt: divergenceRefObservedAt(d.RefObservedAt),
-		})
+		}
+		rk := [3]string{key[0], key[1], d.Reference}
+		prev, dup := refAt[rk]
+		switch {
+		case !dup:
+			refAt[rk] = refSlot{i: len(p.References), at: d.ObservedAt}
+			p.References = append(p.References, ref)
+		case d.ObservedAt.After(prev.at):
+			refAt[rk] = refSlot{i: prev.i, at: d.ObservedAt}
+			p.References[prev.i] = ref
+		}
 	}
 	return out
 }
