@@ -24,6 +24,8 @@ test/integration/clickhouse_rollups_test.go:stellar.movements_by_asset  1 read: 
 deploy/clickhouse/contract_event_shapes.sql:stellar.contract_events  2 reads: #2519669609 the shape table's cnt is a discovery weight, stated in the file as only ever raised by overlap; a materialized view cannot read FINAL
 deploy/clickhouse/tier1_schema.sql:stellar.contract_events  1 read: #1973409101 the same contract_event_shapes view as contract_event_shapes.sql
 internal/storage/clickhouse/recognition.go:stellar.contract_events  2 reads: #499891761 cnt only orders shapes for recognition and is never served as a count; FINAL over the whole window would more than double a bounded discovery scan
+test/integration/clickhouse_invocations_prune_test.go:stellar.contract_invocations  1 read: #238772580 counts the physical copies with merges stopped: the precondition that the duplicate storm exists before the Go collapse is tested
+test/integration/clickhouse_invocations_read_test.go:stellar.contract_invocations  1 read: #186469371 counts the physical copies with merges stopped: the precondition that each call is stored twice before the Go collapse is tested
 test/integration/clickhouse_reads_test.go:stellar.contract_events  1 read: #455781215 an EXPLAIN of the planner's granule pruning, not a count that is read
 internal/storage/clickhouse/contiguity_reader.go:stellar.ledgers  1 read: #3510307822 count() is the physical row total on purpose: DuplicateRows() = count() - uniqExact(ledger_seq) is the duplicate surplus the contiguity check reports
 internal/storage/clickhouse/contracts_census.go:stellar.%s  2 reads: #3097863473 the %s is the census's private staging copy of stellar.contracts_census_daily, a plain MergeTree filled by one INSERT
