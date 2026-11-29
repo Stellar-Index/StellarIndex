@@ -361,6 +361,7 @@ jobs:
               - 'internal/currency/data/seed.yaml'
               - 'internal/wasmaudit/audited_wasm.json'
               - 'internal/incidents/data/**'
+              - 'internal/protocolincidents/data/**'
               # testdata/ is Go's fixture convention; the clickhouse
               # package also go:embeds its .tsv/.wasm fixtures from there.
               - '**/testdata/**'
@@ -385,6 +386,7 @@ jobs:
               - 'docs/blog/*'
               - 'docs/operations/*'
               - 'internal/incidents/data/**'
+              - 'internal/protocolincidents/data/**'
               - 'internal/storage/timescale/cursors.go'
               - 'scripts/ci/explorer-file-budget.sh'
               - 'scripts/ci/explorer-seo-lint.sh'

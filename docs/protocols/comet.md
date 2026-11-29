@@ -90,7 +90,9 @@ Notes:
   `stellarindex_amm_self_pair_swap_total{source="comet"}`, but only when
   the ledger closed within the last hour (`selfPairLiveWindow`), so a
   backfill or re-derive over the historical exploit window does not
-  re-fire the alert.
+  re-fire the alert. The exploit itself is recorded at
+  `GET /v1/protocol-incidents/2026-08-25-comet-pool-exploit` (source:
+  `internal/protocolincidents/data/`; see `docs/protocols/blend.md#incident-records-get-v1protocol-incidents`).
 
 ## Events NOT decoded (and why)
 

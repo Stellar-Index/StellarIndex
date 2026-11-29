@@ -118,15 +118,18 @@ export function ProtocolView({
             </ButtonLink>
           </div>
         </Panel>
+        {children}
       </Shell>
     );
   }
 
+  // children are build-time content that needs no API answer, so they render in every state.
   if (isLoading || !data) {
     return (
       <Shell name={name} label={label} description={registry?.description}>
         <Skeleton className="h-24" aria-hidden />
         <Skeleton className="h-72" aria-hidden />
+        {children}
       </Shell>
     );
   }

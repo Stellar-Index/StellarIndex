@@ -121,6 +121,8 @@ func TestPolicyForPath_PinsDirectives(t *testing.T) {
 		{"/v1/lending/pools", "public, max-age=30, s-maxage=60"},
 		{"/v1/sac-wrappers", "public, max-age=60, s-maxage=300"},
 		{"/v1/incidents", "public, max-age=60, s-maxage=300"},
+		{"/v1/protocol-incidents", "public, max-age=60, s-maxage=300"},
+		{"/v1/protocol-incidents/2026-08-25-comet-pool-exploit", "public, max-age=60, s-maxage=300"},
 		{"/v1/pools", "public, max-age=60, s-maxage=300"},
 
 		// Not the 300s catalogue band, despite its own comment

@@ -1,11 +1,11 @@
 import type { Metadata } from 'next';
 import { permanentRedirect } from 'next/navigation';
-import { Suspense } from 'react';
 
 import { ogImageFor } from '@/lib/seo';
+import { incidentsForProtocol } from '@/lib/protocolIncidents';
+import { IncidentsPanel } from '@/app/incidents/IncidentLinks';
 import { ProtocolView } from './ProtocolView';
 import { PROTOCOLS, protocolMeta } from '../registry';
-import { Container } from '@/components/ui';
 import { CURRENT_NETWORK } from '@/lib/networks';
 
 // Static-export dynamic route. The protocol name set is the bounded
@@ -80,16 +80,10 @@ export default async function ProtocolDetailPage({
   // ProtocolView renders (ui Breadcrumbs emits both from one Crumb[]),
   // so the page never carries LD without visible crumbs.
   return (
-    <>
-      <Suspense
-        fallback={
-          <Container className="text-ink-muted py-16 text-sm">
-            Loading {meta?.label ?? name}…
-          </Container>
-        }
-      >
-        <ProtocolView name={name} label={meta?.label ?? name} />
-      </Suspense>
-    </>
+    // No Suspense: ProtocolView reads no search params, so a boundary here would export as
+    // never-completing and hide the page.
+    <ProtocolView name={name} label={meta?.label ?? name}>
+      <IncidentsPanel protocol={name} incidents={incidentsForProtocol(name)} />
+    </ProtocolView>
   );
 }

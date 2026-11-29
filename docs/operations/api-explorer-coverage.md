@@ -20,8 +20,8 @@ Every path in `openapi/stellar-index.v1.yaml` against what `web/explorer` calls 
 
 | | Count |
 |---|---:|
-| Paths in the OpenAPI contract | **169** |
-| Level 3 — reachable | **126** |
+| Paths in the OpenAPI contract | **171** |
+| Level 3 — reachable | **128** |
 | Level 2 — consumed but unreachable | **0** |
 | Level 1 — not consumed | **39** |
 | Deliberately excluded (operational) | **4** |
@@ -124,6 +124,8 @@ Level `ex` = deliberately excluded. "Consumed in" is the first call site.
 | `/protocols` | GET | 3 | app/bridges/page.tsx |
 | `/protocols/{name}` | GET | 3 | app/dexes/[source]/DexAnalyticsSection.tsx |
 | `/protocols/{name}/tvl` | GET | 1 | — |
+| `/protocol-incidents` | GET | 3 | app/incidents/IncidentLinks.tsx (records read at build time) |
+| `/protocol-incidents/{id}` | GET | 3 | app/incidents/[id]/IncidentView.tsx (records read at build time) |
 | `/sdex/orderbook` | GET | 3 | app/dexes/[source]/page.tsx |
 | `/ledger/tip` | GET | 3 | components/nav/NetworkSwitcher.tsx |
 | `/ledger/stream` | GET | 3 | app/docs/page.tsx |

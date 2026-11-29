@@ -7,6 +7,7 @@ import { CURRENT_NETWORK } from '@/lib/networks';
 import { loadArchitectureDocs } from '@/lib/architecture';
 import { loadOperationsDocs } from '@/lib/operations';
 import { loadIncidents } from '@/lib/incidents';
+import { incidentHref, loadProtocolIncidents } from '@/lib/protocolIncidents';
 import { hrefFor } from '@/lib/hrefFor';
 import { fiatSlugFor } from '@/lib/fiat-slugs';
 import { CONTRACT_ID_RE } from '@/lib/preload/manifest';
@@ -175,6 +176,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     changeFrequency: 'monthly',
     priority: 0.4,
   }));
+  const protocolIncidentPages: MetadataRoute.Sitemap =
+    loadProtocolIncidents().map((inc) => ({
+      url: siteURL(incidentHref(inc.id)),
+      lastModified: now,
+      changeFrequency: 'monthly',
+      priority: 0.5,
+    }));
   // Per-protocol verification pages — pre-rendered from the static PROTOCOLS
   // registry (generateStaticParams in protocols/[name]). These were orphaned
   // from the sitemap despite being indexable, content-rich hubs.
@@ -292,6 +300,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   return [
     ...staticPages,
     ...incidentPages,
+    ...protocolIncidentPages,
     ...adrPages,
     ...archPages,
     ...opsPages,
