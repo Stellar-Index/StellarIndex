@@ -20,8 +20,8 @@ Every path in `openapi/stellar-index.v1.yaml` against what `web/explorer` calls 
 
 | | Count |
 |---|---:|
-| Paths in the OpenAPI contract | **166** |
-| Level 3 — reachable | **123** |
+| Paths in the OpenAPI contract | **168** |
+| Level 3 — reachable | **125** |
 | Level 2 — consumed but unreachable | **0** |
 | Level 1 — not consumed | **39** |
 | Deliberately excluded (operational) | **4** |
@@ -191,6 +191,8 @@ Level `ex` = deliberately excluded. "Consumed in" is the first call site.
 | `/contracts/{contract_id}/wasm` | GET | 3 | app/contract/ContractView.tsx |
 | `/contracts/{contract_id}/interactions` | GET | 3 | app/contract/ContractView.tsx |
 | `/contracts/{contract_id}/code-history` | GET | 3 | app/contract/ContractView.tsx |
+| `/contracts/{contract_id}/invocations` | GET | 3 | app/contract/ContractInvocations.tsx |
+| `/tx/{hash}/invocations` | GET | 3 | app/tx/TxCallTree.tsx |
 | `/accounts` | GET | 3 | app/accounts/AccountView.tsx |
 | `/directory` | GET | 1 | — |
 | `/accounts/stats` | GET | 3 | app/accounts/AccountsAnalytics.tsx |
