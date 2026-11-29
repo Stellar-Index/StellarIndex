@@ -182,6 +182,29 @@ func eqXLMSpellingsOptions(t *testing.T) v1.Options {
 	return o
 }
 
+// eqIssuanceOptions vets USDT0, EURC and PYUSD at eqIssuer and EUROB twice; EURC's book is withheld thin, and EUROB is priced
+// under both of its issuances so only the refusal can keep it unpriced.
+func eqIssuanceOptions(t *testing.T) v1.Options {
+	o := eqUniverseOptions(t)
+	o.VerifiedCurrencies = issuanceCatalogue(t, eqIssuer)
+	r := o.Prices.(*stubPriceReader)
+	for _, p := range []eqPair{
+		{base: eqID("USDT0"), quote: "fiat:USD", price: "0.9987", sources: []string{"sdex", "soroswap"}},
+		{base: eqID("USDT0"), quote: "native", price: "8.1", sources: []string{"sdex"}},
+		{base: eqID("PYUSD"), quote: "fiat:USD", price: "0.9971", sources: []string{"sdex"}},
+		{base: eqID("EUROB"), quote: "fiat:USD", price: "1.0", sources: []string{"sdex"}},
+		{base: eqID("EUROBX"), quote: "fiat:USD", price: "1.0", sources: []string{"sdex"}},
+	} {
+		key := p.base + "/" + p.quote
+		r.snapshots[key] = v1.PriceSnapshot{
+			AssetID: p.base, Quote: p.quote, Price: p.price, PriceType: "vwap", ObservedAt: v1.WireTime(eqObservedAt),
+		}
+		r.sources[key] = p.sources
+	}
+	r.errByPair[eqID("EURC")+"/fiat:USD"] = v1.PriceWithheldError(pricingguard.WithheldThinMarket)
+	return o
+}
+
 // eqSpec is one server wiring and the ids, quotes and include_thin settings priced against it.
 type eqSpec struct {
 	name    string
@@ -264,6 +287,13 @@ func eqSpecs() []eqSpec {
 			return o
 		},
 	}, {
+		// Tickers answered from their vetted issuance: priced, withheld, peg-replaced, impostor-only and ambiguous.
+		name: "stellar-issuance",
+		ids: []string{
+			"crypto:USDT0", eqID("USDT0"), "crypto:EURC", eqID("EURC"), "crypto:PYUSD", eqID("PYUSD"), "crypto:EUROB",
+		},
+		quotes: []string{"fiat:USD", "native"}, thin: off, build: eqIssuanceOptions,
+	}, {
 		name: "composite-meta", ids: []string{eqID("DIRC"), eqID("TRIA"), eqID("FRZH")}, quotes: []string{"fiat:USD", "fiat:EUR"},
 		thin: off,
 		build: func(t *testing.T) v1.Options {
@@ -284,6 +314,8 @@ type eqProjection struct {
 	Quote         string       `json:"quote"`
 	Price         string       `json:"price"`
 	PriceType     string       `json:"price_type"`
+	PriceTier     string       `json:"price_tier"`
+	Issuance      string       `json:"issuance_asset_id"`
 	ObservedAt    v1.WireTime  `json:"observed_at"`
 	WindowSeconds int          `json:"window_seconds"`
 	Truncated     *bool        `json:"truncated"`
@@ -297,7 +329,8 @@ type eqProjection struct {
 
 func eqProject(s v1.PriceSnapshot) eqProjection {
 	return eqProjection{
-		AssetID: s.AssetID, Quote: s.Quote, Price: s.Price, PriceType: s.PriceType, ObservedAt: s.ObservedAt,
+		AssetID: s.AssetID, Quote: s.Quote, Price: s.Price, PriceType: s.PriceType, PriceTier: s.PriceTier,
+		Issuance: s.IssuanceAssetID, ObservedAt: s.ObservedAt,
 		WindowSeconds: s.WindowSeconds, Truncated: s.Truncated, CoveredFrom: s.CoveredFrom,
 		FXRate: s.FXRate, FXAsOf: s.FXAsOf, FXSource: s.FXSource, FXResolution: s.FXResolution, USDLeg: s.USDLeg,
 	}
@@ -488,30 +521,35 @@ func eqKnownDivergences() map[string]eqKnownDivergence {
 // eqAnchors pin what a fixture is FOR, on the single answer, so the harness cannot pass by comparing two equal misses.
 func eqAnchors() map[string]string {
 	return map[string]string{
-		eqKey("universe", eqID("DIRC"), "fiat:USD", false):     "served",
-		eqKey("universe", eqID("STAL"), "fiat:USD", false):     "served flag:stale=true",
-		eqKey("universe", eqID("SUBS"), "fiat:USD", false):     "served",
-		eqKey("universe", eqID("FRZH"), "fiat:USD", false):     "served flag:frozen=true",
-		eqKey("universe", eqID("FRZN"), "fiat:USD", false):     "withheld",
-		eqKey("universe", eqID("CRSS"), "crypto:BTC", false):   "served flag:triangulated=true",
-		eqKey("universe", eqID("CRSS"), "fiat:EUR", false):     "served flag:triangulated=true",
-		eqKey("universe", eqID("BASI"), "fiat:EUR", false):     "served flag:triangulated=true",
-		eqKey("universe", eqID("TOKN"), "fiat:USD", false):     "served flag:triangulated=true",
-		eqKey("universe", eqID("TRIA"), "fiat:EUR", false):     "served flag:triangulated=true",
-		eqKey("universe", eqID("MISS"), "fiat:USD", false):     "missing",
-		eqKey("universe", eqID("UNRD"), "fiat:USD", false):     "unread",
-		eqKey("universe", "native", "fiat:USD", false):         "served",
-		eqKey("universe", "crypto:XLM", "fiat:USD", false):     "served",
-		eqKey("universe", "fiat:EUR", "fiat:USD", false):       "served flag:triangulated=true",
-		eqKey("universe", usdcPeg.String(), "fiat:USD", false): "served",
-		eqKey("universe", "raw:BTC", "fiat:USD", false):        "bad_request",
-		eqKey("universe", "@@@", "fiat:USD", false):            "bad_request",
-		eqKey("thin", thinAssetID, "fiat:USD", false):          "withheld",
-		eqKey("thin", thinAssetID, "fiat:USD", true):           "served flag:thin=true",
-		eqKey("scam", clearedAssetID, "fiat:USD", true):        "withheld",
-		eqKey("source-excluded", "native", "fiat:USD", false):  "withheld",
-		eqKey("deadline", "native", "fiat:USD", false):         "unread",
-		eqKey("thin-basis", thinAssetID, "fiat:EUR", true):     "served flag:thin=true flag:triangulated=true",
+		eqKey("universe", eqID("DIRC"), "fiat:USD", false):           "served",
+		eqKey("universe", eqID("STAL"), "fiat:USD", false):           "served flag:stale=true",
+		eqKey("universe", eqID("SUBS"), "fiat:USD", false):           "served",
+		eqKey("universe", eqID("FRZH"), "fiat:USD", false):           "served flag:frozen=true",
+		eqKey("universe", eqID("FRZN"), "fiat:USD", false):           "withheld",
+		eqKey("universe", eqID("CRSS"), "crypto:BTC", false):         "served flag:triangulated=true",
+		eqKey("universe", eqID("CRSS"), "fiat:EUR", false):           "served flag:triangulated=true",
+		eqKey("universe", eqID("BASI"), "fiat:EUR", false):           "served flag:triangulated=true",
+		eqKey("universe", eqID("TOKN"), "fiat:USD", false):           "served flag:triangulated=true",
+		eqKey("universe", eqID("TRIA"), "fiat:EUR", false):           "served flag:triangulated=true",
+		eqKey("universe", eqID("MISS"), "fiat:USD", false):           "missing",
+		eqKey("universe", eqID("UNRD"), "fiat:USD", false):           "unread",
+		eqKey("universe", "native", "fiat:USD", false):               "served",
+		eqKey("universe", "crypto:XLM", "fiat:USD", false):           "served",
+		eqKey("universe", "fiat:EUR", "fiat:USD", false):             "served flag:triangulated=true",
+		eqKey("universe", usdcPeg.String(), "fiat:USD", false):       "served",
+		eqKey("universe", "raw:BTC", "fiat:USD", false):              "bad_request",
+		eqKey("universe", "@@@", "fiat:USD", false):                  "bad_request",
+		eqKey("stellar-issuance", "crypto:USDT0", "fiat:USD", false): `served price_tier="stellar_issuance" price="0.9987"`,
+		eqKey("stellar-issuance", "crypto:USDT0", "native", false):   `served price_tier="stellar_issuance" price="8.1"`,
+		eqKey("stellar-issuance", "crypto:EURC", "fiat:USD", false):  "withheld",
+		eqKey("stellar-issuance", "crypto:PYUSD", "fiat:USD", false): `served price_tier="stellar_issuance" price="0.9971"`,
+		eqKey("stellar-issuance", "crypto:EUROB", "fiat:USD", false): "missing",
+		eqKey("thin", thinAssetID, "fiat:USD", false):                "withheld",
+		eqKey("thin", thinAssetID, "fiat:USD", true):                 "served flag:thin=true",
+		eqKey("scam", clearedAssetID, "fiat:USD", true):              "withheld",
+		eqKey("source-excluded", "native", "fiat:USD", false):        "withheld",
+		eqKey("deadline", "native", "fiat:USD", false):               "unread",
+		eqKey("thin-basis", thinAssetID, "fiat:EUR", true):           "served flag:thin=true flag:triangulated=true",
 		// Each XLM quote spelling reaches the book its alias holds; the impostor reaches only its own.
 		eqKey("xlm-spellings", eqID("QXLM"), "native", false):     `served price="2.0"`,
 		eqKey("xlm-spellings", eqID("QXLM"), eqXLMSAC, false):     `served price="2.0"`,

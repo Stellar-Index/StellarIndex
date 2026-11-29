@@ -113,25 +113,25 @@ type Pagination struct {
 
 // PriceSnapshot is the data shape returned by [Client.Price].
 type PriceSnapshot struct {
-	AssetID       string    `json:"asset_id"`
-	Quote         string    `json:"quote"`
-	Price         string    `json:"price"`
-	PriceType     string    `json:"price_type"`
-	ObservedAt    time.Time `json:"observed_at"`
-	WindowSeconds int       `json:"window_seconds,omitempty"`
+	AssetID         string    `json:"asset_id"`
+	Quote           string    `json:"quote"`
+	Price           string    `json:"price"`
+	PriceType       string    `json:"price_type"`
+	PriceTier       string    `json:"price_tier,omitempty"` // "stellar_issuance": read from IssuanceAssetID's Stellar market
+	IssuanceAssetID string    `json:"issuance_asset_id,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
+	WindowSeconds   int       `json:"window_seconds,omitempty"`
 	// Truncated (nil = unknown): the window read hit the row cap; see CoveredFrom.
 	Truncated   *bool      `json:"truncated,omitempty"`
 	CoveredFrom *time.Time `json:"covered_from,omitempty"`
 
-	// FXRate, FXAsOf, FXSource and FXResolution describe the vendor FX
-	// fixing a closed-surface fiat cross converted at; FXRate is quote
-	// units per 1 USD. All omitted on a price that needed no conversion.
+	// FXRate, FXAsOf, FXSource and FXResolution describe the vendor FX fixing a closed-surface fiat cross
+	// converted at; FXRate is quote units per 1 USD. All omitted on a price that needed no conversion.
 	FXRate       string     `json:"fx_rate,omitempty"`
 	FXAsOf       *time.Time `json:"fx_as_of,omitempty"`
 	FXSource     string     `json:"fx_source,omitempty"`
 	FXResolution string     `json:"fx_resolution,omitempty"`
-	// USDLeg is the USD price a closed-surface USD-anchored fiat cross
-	// converted: USDLeg.Price × FXRate is Price.
+	// USDLeg is the USD price a closed-surface USD-anchored fiat cross converted: USDLeg.Price × FXRate is Price.
 	USDLeg *USDLeg `json:"usd_leg,omitempty"`
 
 	// Change24hPct is the trailing-24h price change as a signed percentage with two fractional digits (e.g.

@@ -96,6 +96,9 @@ func (s *Server) resolveBatchRow(ctx context.Context, r *http.Request, raw strin
 	row, _, _ := walkQuoteAliases(asset, quote, func(q canonical.Asset) (batchRowResult, *ThinAdmission) {
 		return s.readBatchRowThin(ctx, r, asset, q), nil
 	}, batchRowResult.answersWalk)
+	if irow, ok := s.issuanceBatchRow(ctx, r, asset, quote, row); ok {
+		row = irow
+	}
 	if !row.ok {
 		return row
 	}

@@ -780,6 +780,19 @@ export interface paths {
          *     `confidence_factors` and the composite and divergence flags:
          *     they are keyed on the pair and describe the displaced book.
          *
+         *     A `crypto:<TICKER>` the steps above leave unpriced, or price only
+         *     by declared peg, is answered from its one vetted Stellar issuance
+         *     in the verified-currency catalogue (issuer-bound: a same-code
+         *     token of any other issuer never stands in), through this same
+         *     route for that issuance: every gate, flag and withholding is the
+         *     issuance's own, the row echoes the ticker and carries
+         *     `price_tier: stellar_issuance` and `issuance_asset_id`. A peg
+         *     gives way only to an observed price; a ticker the catalogue vets
+         *     twice is not priced. A pair an oracle prices that still has no
+         *     price answers `price-not-found` with a `reason`
+         *     (`no_observable_market`, `nav_only_offchain`,
+         *     `ambiguous_issuance`).
+         *
          *     Returns 404 only when every path above misses — with one
          *     deliberate exception: the **thin-market substance gate**. When
          *     the pair has an on-chain leg (native / classic / Soroban) and
@@ -14914,7 +14927,8 @@ export interface components {
             /** @description Decimal string. Never JSON number. */
             price: string;
             /**
-             * @description How the price was derived. `peg` is emitted on the
+             * @description How the price was derived. A `stellar_issuance` answer keeps
+             *     its issuance's own `price_type`. `peg` is emitted on the
              *     stablecoin self-peg path (`/v1/price?asset=<USD-pegged
              *     classic>&quote=fiat:USD` returns `1.0` with
              *     `flags.triangulated=true`) — see price.go
@@ -14946,6 +14960,21 @@ export interface components {
              *     durable signal that nothing was observed.
              */
             observed_at: string;
+            /**
+             * @description Present only on a `crypto:<TICKER>` answer from `/v1/price` or
+             *     `/v1/price/batch` that was read from the on-chain market of the
+             *     ticker's one vetted Stellar issuance (the verified-currency
+             *     catalogue's `(code, issuer)`, named by `issuance_asset_id`):
+             *     the token as it trades on Stellar, not a global or aggregated
+             *     market price. It is served only when the ticker has no price
+             *     of its own or only a declared peg, and is exactly the
+             *     issuance's own answer, withheld whenever that is. Absent on
+             *     every other price.
+             * @enum {string}
+             */
+            price_tier?: "stellar_issuance";
+            /** @description The `CODE-ISSUER` asset id a `stellar_issuance` price was read from; present only with `price_tier`. */
+            issuance_asset_id?: string;
             /** @description Window size for vwap/twap; omitted for last_trade. */
             window_seconds?: number;
             /** @description Present only when the value was served from the aggregator's rolling-window VWAP (a frozen pair's held value, the cache fallback, and `price_update` events on `/v1/price/stream`) and its coverage is known. Same meaning as `/v1/vwap`'s `truncated`: true when the window's trade read hit the server's row cap, so the oldest trades are missing and the value is NOT the full-window VWAP; see `covered_from`. False means the whole window was read. A triangulated composite is true when any leg of the route it was priced through was truncated and false only when every leg was read whole. Absent means unknown (a composite with a leg of unknown coverage) or not a rolling-window value. */
@@ -16506,10 +16535,10 @@ export interface components {
             /** @description Extension member on a `price-withheld` 404 from `/v1/price`, `/v1/price/at` and `/v1/price/changes`, for a thin-market reason (`substance`, `upstream_leg`, `unattributed`) only: the measurement the price was withheld on. Absent otherwise. */
             substance?: components["schemas"]["SubstanceEvidence"];
             /**
-             * @description Extension member on every `price-withheld` 404: why the price was withheld (`source_excluded`: a source an operator excluded contributed to the served bucket or trade, which cannot be recomputed without it, or the value records no sources and an exclusion may touch it: any exclusion, pair-scoped too, withholds cached multi-hop prices and closed-bucket streams, a pair-scoped one also withholds cached direct prices whose base is either of its legs, and a source-wide one every cache-served price. `/v1/vwap` and `/v1/twap` recompute without the excluded source and answer `source_excluded` only when no trade remains; a fiat-quoted value is judged under the requested pair as well as each stablecoin book it pools. The same reason applies on `/v1/price/tip`, its stream and the closed-bucket price stream. The tip first drops the excluded source's trades and recomputes; if none remain, its closed-bucket fallback is gated the same way; when the exclusions cannot be read the price is withheld as `unattributed`); a superset of the `price_withheld_reason` values on asset rows except `decimals_mismatch`, which only asset payloads carry (the price SSE stream's withheld event carries it too). Branch on this, not on `title`. Absent on every other problem.
+             * @description On a `/v1/price` `price-not-found` 404 (the type is unchanged) it names why a pair an oracle prices has no price of ours: `no_observable_market` (no market we observe trades it), `nav_only_offchain` (the oracle's number is an off-chain reference: a `rwa:` instrument or a `_FUNDAMENTAL` NAV feed), or `ambiguous_issuance` (the catalogue vets more than one Stellar issuance for the ticker, so none is chosen); the oracle's number is never served as ours. Absent on a plain not-found. Extension member on every `price-withheld` 404: why the price was withheld (`source_excluded`: a source an operator excluded contributed to the served bucket or trade, which cannot be recomputed without it, or the value records no sources and an exclusion may touch it: any exclusion, pair-scoped too, withholds cached multi-hop prices and closed-bucket streams, a pair-scoped one also withholds cached direct prices whose base is either of its legs, and a source-wide one every cache-served price. `/v1/vwap` and `/v1/twap` recompute without the excluded source and answer `source_excluded` only when no trade remains; a fiat-quoted value is judged under the requested pair as well as each stablecoin book it pools. The same reason applies on `/v1/price/tip`, its stream and the closed-bucket price stream. The tip first drops the excluded source's trades and recomputes; if none remain, its closed-bucket fallback is gated the same way; when the exclusions cannot be read the price is withheld as `unattributed`); a superset of the `price_withheld_reason` values on asset rows except `decimals_mismatch`, which only asset payloads carry (the price SSE stream's withheld event carries it too). Branch on this, not on `title`. Absent on every other problem.
              * @enum {string}
              */
-            reason?: "substance" | "scam_issuer" | "upstream_leg" | "unattributed" | "manipulation_guard" | "fx_leg_unavailable" | "source_excluded";
+            reason?: "substance" | "scam_issuer" | "upstream_leg" | "unattributed" | "manipulation_guard" | "fx_leg_unavailable" | "source_excluded" | "no_observable_market" | "nav_only_offchain" | "ambiguous_issuance";
         };
     };
     responses: {
@@ -34664,6 +34693,13 @@ export interface operations {
                                     thin_market: boolean;
                                     /** @description /v1/price's withheld reason when status is thin_withheld or withheld. */
                                     withheld_reason: string | null;
+                                    /**
+                                     * @description /v1/price's `price_tier`: present only when our price is the ticker's vetted Stellar issuance trading on Stellar, not a global price.
+                                     * @enum {string}
+                                     */
+                                    price_tier?: "stellar_issuance";
+                                    /** @description The issuance a `stellar_issuance` price was read from; present only with `price_tier`. */
+                                    issuance_asset_id?: string;
                                 };
                                 /** @description Widest absolute divergence among independent readings that have one; null when none does. */
                                 max_abs_divergence_bps: string | null;

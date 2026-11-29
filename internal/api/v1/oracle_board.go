@@ -77,6 +77,9 @@ type OracleBoardOurPrice struct {
 	Stale          bool      `json:"stale"`
 	ThinMarket     bool      `json:"thin_market"`
 	WithheldReason *string   `json:"withheld_reason"`
+	// PriceTier and IssuanceAssetID are /v1/price's own labels, set only on a stellar_issuance answer.
+	PriceTier       string `json:"price_tier,omitempty"`
+	IssuanceAssetID string `json:"issuance_asset_id,omitempty"`
 }
 
 // OracleBoardRead is one oracle's latest reading for the entry.
@@ -321,9 +324,11 @@ func (s *Server) boardOurPrice(ctx context.Context, asset, quote canonical.Asset
 	if rec.Code == http.StatusOK {
 		var body struct {
 			Data struct {
-				Price      string `json:"price"`
-				PriceType  string `json:"price_type"`
-				ObservedAt string `json:"observed_at"`
+				Price           string `json:"price"`
+				PriceType       string `json:"price_type"`
+				PriceTier       string `json:"price_tier"`
+				IssuanceAssetID string `json:"issuance_asset_id"`
+				ObservedAt      string `json:"observed_at"`
 			} `json:"data"`
 			Flags Flags `json:"flags"`
 		}
@@ -333,6 +338,7 @@ func (s *Server) boardOurPrice(ctx context.Context, asset, quote canonical.Asset
 		op := OracleBoardOurPrice{
 			Status: boardPriced, Price: &body.Data.Price, PriceType: &body.Data.PriceType,
 			Stale: body.Flags.Stale, ThinMarket: body.Flags.ThinMarket,
+			PriceTier: body.Data.PriceTier, IssuanceAssetID: body.Data.IssuanceAssetID,
 		}
 		if t, err := time.Parse(time.RFC3339Nano, body.Data.ObservedAt); err == nil {
 			wt := WireTime(t.UTC())

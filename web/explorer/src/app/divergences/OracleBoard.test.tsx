@@ -145,6 +145,25 @@ describe('OracleBoardTable', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
   });
 
+  it('labels a price read from the vetted Stellar issuance', () => {
+    const issuance =
+      'USDT0-GATISXX6BZ6NC7IKQBY37CJD4SOZL3CYZJWXEDG6JVIY4WBS6KXJHN6Q';
+    renderTable([
+      entry({
+        asset_id: 'crypto:USDT0',
+        our_price: our({
+          price: '0.9987',
+          price_tier: 'stellar_issuance',
+          issuance_asset_id: issuance,
+        }),
+      }),
+      entry({ asset_id: 'crypto:BTC' }),
+    ]);
+    const bodies = screen.getAllByRole('rowgroup').slice(1);
+    expect(within(bodies[0]).getByText('On Stellar')).toBeTruthy();
+    expect(within(bodies[1]).queryByText('On Stellar')).toBeNull();
+  });
+
   it('formats bps from the served string, adding only a sign', () => {
     expect(fmtBps('-416.66')).toBe('-416.66 bps');
     expect(fmtBps('0.09')).toBe('+0.09 bps');
