@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/config"
+	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -288,6 +290,37 @@ func TestFXReadPolicy_DailyPrimaryNeverServesTheHourlyVendor(t *testing.T) {
 	}
 	if _, ok, err := store.FXQuoteBucketAtOrBefore(ctx, "JPY", day.AddDate(0, 0, 2), 7*24*time.Hour); err != nil || ok {
 		t.Fatalf("FXQuoteBucketAtOrBefore served an unattributed row: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestOpsFXStore_FollowsForexPrimary: an ops store opened under forex.primary = frankfurter refuses the hourly vendor's rows; under
+// massive it reads them as before.
+func TestOpsFXStore_FollowsForexPrimary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	d := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	for _, primary := range []string{config.ForexPrimaryMassive, config.ForexPrimaryFrankfurter} {
+		cfg := config.Default()
+		cfg.Storage.PostgresDSN, cfg.Forex.Primary = dsn, primary
+		store, err := opsutil.OpenFXStore(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		if primary == config.ForexPrimaryMassive {
+			if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{{Bucket: d, Ticker: "EUR", RateUSD: 0.9, Source: "massive"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := store.LatestFXQuotes(ctx, d.AddDate(0, 0, -7))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if served := len(rows) == 1; served != (primary == config.ForexPrimaryMassive) {
+			t.Errorf("primary %s: massive row served = %v", primary, served)
+		}
 	}
 }
 

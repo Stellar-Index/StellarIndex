@@ -103,7 +103,7 @@ func usdVolumeRestamp(args []string) error { //nolint:gocognit,gocyclo,funlen //
 	ctx, cancel := opsutil.SignalContext()
 	defer cancel()
 
-	store, err := timescale.Open(ctx, cfg.Storage.PostgresDSN)
+	store, err := opsutil.OpenFXStore(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("storage open: %w", err)
 	}

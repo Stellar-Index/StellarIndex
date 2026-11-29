@@ -14,7 +14,7 @@ import (
 // ApplyForexPrimary installs the configured primary's read policy on store and, for the daily primary, swaps the worker's
 // feed; the massive primary leaves both exactly as constructed.
 func ApplyForexPrimary(ctx context.Context, cfg config.ForexConfig, store *timescale.Store, w *forex.Worker, logger *slog.Logger) (*forex.Worker, error) {
-	store.SetFXReadPolicy(timescale.FXReadPolicyFor(cfg.Primary))
+	store.UseForexPrimary(cfg.Primary)
 	if cfg.Primary != config.ForexPrimaryFrankfurter {
 		return w, nil
 	}

@@ -32,6 +32,9 @@ func FXReadPolicyFor(primary string) FXReadPolicy {
 	return FXReadPolicy{Excluded: []string{fxQuotesSourceLabel}, DailyMaxAge: FXDailyMaxAge}
 }
 
+// UseForexPrimary installs the FX read policy of the configured forex.primary; every process that prices fiat calls it at startup.
+func (s *Store) UseForexPrimary(primary string) { s.SetFXReadPolicy(FXReadPolicyFor(primary)) }
+
 // SetFXReadPolicy installs p for every fiat read; call once at startup.
 func (s *Store) SetFXReadPolicy(p FXReadPolicy) { s.fxRead = p }
 
