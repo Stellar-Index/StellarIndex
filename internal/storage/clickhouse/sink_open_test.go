@@ -242,6 +242,7 @@ func TestSinkTablesMatchFlushTargets(t *testing.T) {
 	s.events = []ContractEventRow{{}}
 	s.changes = []LedgerEntryChangeRow{{}}
 	s.supplyFlows = []SupplyFlowRow{{}}
+	s.invocations = []ContractInvocationRow{{}}
 	if err := s.Flush(context.Background()); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}

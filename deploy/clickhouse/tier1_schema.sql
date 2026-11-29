@@ -36,7 +36,10 @@ CREATE TABLE IF NOT EXISTS stellar.ledgers
     fee_pool                   Int64,
     base_fee                   UInt32,
     base_reserve               UInt32,
-    ingested_at                DateTime DEFAULT now()
+    ingested_at                DateTime DEFAULT now(),
+    -- fn_call diagnostic events in the meta, the census for contract_invocations.
+    -- NULL = not derived by a counting binary. Existing host: deploy/clickhouse/contract_invocations.sql.
+    invocation_count           Nullable(UInt32)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
@@ -186,6 +189,35 @@ CREATE TABLE IF NOT EXISTS stellar.contract_events
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
 ORDER BY (ledger_seq, tx_hash, op_index, event_index);
+
+-- ── contract_invocations — see deploy/clickhouse/contract_invocations.sql ──
+-- Executed call tree from fn_call/fn_return diagnostic events, failed txs included. Contract-first
+-- sort key for per-contract reads; the identity is (ledger_seq, tx_index, op_index, call_index).
+CREATE TABLE IF NOT EXISTS stellar.contract_invocations
+(
+    callee_contract        String,
+    ledger_seq             UInt32,
+    close_time             DateTime('UTC'),
+    tx_hash                String,
+    tx_index               UInt32,
+    op_index               UInt32,
+    call_index             UInt32,
+    depth                  UInt16,
+    call_path              Array(UInt16),
+    caller_contract        String,
+    function_name          String,
+    args_xdr               String CODEC(ZSTD(3)),
+    return_xdr             String CODEC(ZSTD(3)),
+    error_xdr              Array(String) CODEC(ZSTD(3)),
+    unattributed_error_xdr Array(String) CODEC(ZSTD(3)),
+    success                UInt8,
+    in_successful_tx       UInt8,
+    meta_version           UInt8,
+    ingested_at            DateTime DEFAULT now()
+)
+ENGINE = ReplacingMergeTree(ingested_at)
+PARTITION BY intDiv(ledger_seq, 1000000)
+ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index);
 
 -- State deltas — supply/account/trustline/offer/contract-data observers.
 -- op_index = -1 for fee-meta / tx-level changes.
