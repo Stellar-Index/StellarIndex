@@ -97,6 +97,20 @@ var fxFeedSources = map[string]struct{}{
 	fxQuotesSourceLabel: {}, "ecb": {}, "frankfurter": {}, "frankfurter-historical": {}, "fx-peg": {},
 }
 
+// fxDailySources are the daily primary's labels: its live rows, its history re-derive, and pegs.
+var fxDailySources = map[string]struct{}{"frankfurter": {}, "frankfurter-historical": {}, "fx-peg": {}}
+
+// FXDailySource reports whether every provider of a "+"-joined source label is one of the daily primary's, so the row it names
+// is daily and ages by [FXDailyMaxAge].
+func FXDailySource(source string) bool {
+	for _, p := range strings.Split(source, "+") {
+		if _, ok := fxDailySources[p]; !ok {
+			return false
+		}
+	}
+	return source != ""
+}
+
 // SelectFXFixing is fxFixingAtOrBeforeSelect over held rows of one ticker: greatest effective time in (cutoff - its grain's max
 // age, cutoff], then grain '1h' over '1d', then highest generation; an excluded source never binds.
 func (p FXReadPolicy) SelectFXFixing(rows []FXFixing, cutoff time.Time, maxAge time.Duration) (FXFixing, bool) {

@@ -606,8 +606,13 @@ func (o *Orchestrator) referenceLeg(
 	return price, len(strings.Split(source, "+")), ""
 }
 
-// fxSnapRejection is the admission rule for every FX snap (chain leg and reference): within maxAge of now and every provider of the FX source class. Returns "" when usable, else the reason.
+// fxSnapRejection is the admission rule for every FX snap (chain leg and reference): within maxAge of now (a daily primary row:
+// at least [timescale.FXDailyMaxAge], which spans a holiday weekend) and every provider of the FX source class. Returns "" when
+// usable, else the reason.
 func fxSnapRejection(now, observedAt time.Time, source string, maxAge time.Duration) string {
+	if timescale.FXDailySource(source) {
+		maxAge = max(maxAge, timescale.FXDailyMaxAge)
+	}
 	if observedAt.IsZero() || now.Sub(observedAt) > maxAge {
 		return "fx_stale"
 	}
