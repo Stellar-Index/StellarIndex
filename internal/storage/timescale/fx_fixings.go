@@ -104,8 +104,8 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 
 // fxFixingAtOrBeforeSelect: per ticker, greatest effective time (binds_at, else bar_end) <= cutoff within its grain's max age
 // ($3 hourly, $5 daily); ties go hourly over daily, then highest generation, then latest bar; excluded sources ($4) never bind. Parameters are cast
-// (untyped beside an interval fails operator resolution); the bar_start bounds, widened by the settle allowance ($6), let the
-// planner exclude chunks.
+// (untyped beside an interval fails operator resolution). The bar_start bounds let the planner exclude chunks and the bar_end
+// bounds range-scan (ticker, bar_end DESC); both are redundant because binds_at lies in [bar_start, bar_end + settle ($6)].
 const fxFixingAtOrBeforeSelect = `
 	SELECT DISTINCT ON (ticker)
 	       ticker, grain, bar_start, bar_end, rate_usd::text, source, generation, binds_at, COALESCE(provider, '')
@@ -116,6 +116,8 @@ const fxFixingAtOrBeforeSelect = `
 	       - CASE WHEN grain = '1d' THEN $5::interval ELSE $3::interval END
 	   AND bar_start <= $2::timestamptz
 	   AND bar_start >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval - interval '1 day'
+	   AND bar_end   <= $2::timestamptz + interval '1 day'
+	   AND bar_end   >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval
 	   AND source <> ALL($4::text[])
 	 ORDER BY ticker, COALESCE(binds_at, bar_end) DESC, grain DESC, generation DESC, bar_start DESC
 `
