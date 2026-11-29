@@ -2,6 +2,7 @@ package forex
 
 import (
 	"context"
+	"math/big"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
@@ -143,6 +144,24 @@ func (f *FrankfurterProvider) UnwitnessedPegs() []string {
 		}
 	}
 	return out
+}
+
+// PegWitnessDeviation is the largest relative distance of any witness observation of ticker from rate on the newest value
+// date; false when no witness reported.
+func (f *FrankfurterProvider) PegWitnessDeviation(ticker string, rate *big.Rat) (*big.Rat, bool) {
+	dates := sortedKeys(f.blend)
+	p, ok := f.policies[ticker]
+	if len(dates) == 0 || !ok || rate == nil || rate.Sign() <= 0 {
+		return nil, false
+	}
+	homeObs, others := f.pegWitnesses(p, dates[len(dates)-1])
+	var worst *big.Rat
+	for _, v := range append(homeObs, others...) {
+		if d := relDev(v, rate); d != nil && (worst == nil || d.Cmp(worst) > 0) {
+			worst = d
+		}
+	}
+	return worst, worst != nil
 }
 
 // pegWitnesses is the home central bank's last two observations on or before d (oldest first) and each other witness's.

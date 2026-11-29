@@ -21,9 +21,21 @@ import (
 // fxFlipMinSchema is the first schema with every table the daily primary reads and writes.
 const fxFlipMinSchema = 248
 
-// fxFlipMaxDeviation is how far a resolved daily rate may sit from the newest stored one before the check fails; a
-// disputed or dual-rate ticker is reported but never fails it.
-var fxFlipMaxDeviation = big.NewRat(5, 100)
+// Flip thresholds. A normal ticker fails past fxFlipMaxDeviation from its newest stored rate; one in [fxFlipExpected] past its
+// expected gap plus fxFlipExpectedMargin; a disputed or dual-rate ticker not listed only past fxFlipGrossError. A peg fails when
+// a witness is past fxFlipPegWitness; the ECB tickers are checked against ECB's EUR base instead (forex.ECBRebaseTolerance).
+var (
+	fxFlipMaxDeviation   = big.NewRat(5, 100)
+	fxFlipExpectedMargin = big.NewRat(2, 100)
+	fxFlipGrossError     = big.NewRat(50, 100)
+	fxFlipPegWitness     = big.NewRat(5, 1000)
+)
+
+// fxFlipWitnesses is the daily provider's peg witness view.
+type fxFlipWitnesses interface {
+	PegWitnessDeviation(ticker string, rate *big.Rat) (*big.Rat, bool)
+	UnwitnessedPegs() []string
+}
 
 // fxFlipCheck reports whether this deployment can switch forex.primary to frankfurter: schema, policy coverage of every
 // stored ticker, a live resolve of every policy ticker, agreement with the stored rates, and the ECB entries against ECB's
@@ -101,11 +113,14 @@ func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, 
 		problems = append(problems, "policy ticker "+t+" did not resolve")
 	}
 	problems = append(problems, fxFlipDeviations(out, resolved, stored)...)
+	problems = append(problems, fxFlipPegs(out, p, resolved)...)
 	return append(problems, fxFlipECB(ctx, v2, now, current)...), nil
 }
 
-// fxFlipDeviations prints each resolved rate beside the newest stored one and fails a normal reference rate past
-// [fxFlipMaxDeviation].
+func pct(r *big.Rat) string { return new(big.Rat).Mul(r, big.NewRat(100, 1)).FloatString(3) + "%" }
+
+// fxFlipDeviations prints each resolved rate beside the newest stored one and judges the gap by the ticker's threshold; pegs and
+// ECB tickers are printed only, since they are judged against their witnesses and ECB's own base.
 func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored []timescale.FXQuote) []string {
 	var problems []string
 	sort.Slice(stored, func(i, j int) bool { return stored[i].Ticker < stored[j].Ticker })
@@ -115,21 +130,70 @@ func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored 
 		if !ok || !okOld || old.Sign() <= 0 {
 			continue
 		}
-		dev := new(big.Rat).Sub(r.Rate, old)
-		dev.Abs(dev).Quo(dev, old)
-		_, _ = fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s%%\n", q.Ticker, q.RateUSDText, r.RateString(), r.Source, new(big.Rat).Mul(dev, big.NewRat(100, 1)).FloatString(3))
-		if dev.Cmp(fxFlipMaxDeviation) > 0 && r.Policy.Confidence != "disputed" && r.Policy.RateKind != "official_dual_rate" {
-			problems = append(problems, fmt.Sprintf("%s resolves to %s, %s%% from the stored %s", q.Ticker, r.RateString(), dev.FloatString(4), q.RateUSDText))
+		signed := new(big.Rat).Sub(r.Rate, old)
+		signed.Quo(signed, old)
+		_, _ = fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", q.Ticker, q.RateUSDText, r.RateString(), r.Source, pct(signed))
+		if why := fxFlipJudge(r.Policy, q.Ticker, signed); why != "" {
+			problems = append(problems, fmt.Sprintf("%s resolves to %s, %s from the stored %s (%s)", q.Ticker, r.RateString(), pct(signed), q.RateUSDText, why))
 		}
 	}
 	return problems
 }
 
-// fxFlipECB cross-checks the blend's ECB entries against ECB's EUR base within [forex.ECBRebaseTolerance].
+// fxFlipJudge is "" when a signed relative gap (resolved − stored) ÷ stored is within the ticker's threshold, else the rule it broke.
+func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat) string {
+	dev := new(big.Rat).Abs(signed)
+	if p.Kind == forex.PolicyPeg || (p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB") {
+		return ""
+	}
+	if dev.Cmp(fxFlipGrossError) > 0 {
+		return "gross error"
+	}
+	if e, ok := fxFlipExpected[ticker]; ok {
+		limit := new(big.Rat).Add(big.NewRat(e.gapPct, 100), fxFlipExpectedMargin)
+		if dev.Cmp(limit) > 0 {
+			return "past its expected deviation"
+		}
+		if e.direction != 0 && int64(signed.Sign()) != e.direction && dev.Cmp(fxFlipExpectedMargin) > 0 {
+			return "opposite its expected direction"
+		}
+		return ""
+	}
+	if p.Confidence == "disputed" || p.RateKind == "official_dual_rate" {
+		return ""
+	}
+	if dev.Cmp(fxFlipMaxDeviation) > 0 {
+		return "past 5%"
+	}
+	return ""
+}
+
+// fxFlipPegs fails a peg any witness puts more than [fxFlipPegWitness] from it, and lists the pegs too thinly witnessed to judge.
+func fxFlipPegs(out io.Writer, w fxFlipWitnesses, resolved map[string]forex.Resolved) []string {
+	var problems []string
+	tickers := make([]string, 0, len(resolved))
+	for t, r := range resolved {
+		if r.Policy.Kind == forex.PolicyPeg {
+			tickers = append(tickers, t)
+		}
+	}
+	sort.Strings(tickers)
+	for _, t := range tickers {
+		if dev, ok := w.PegWitnessDeviation(t, resolved[t].Rate); ok && dev.Cmp(fxFlipPegWitness) > 0 {
+			problems = append(problems, fmt.Sprintf("peg %s %s: a witness is %s away", t, resolved[t].RateString(), pct(dev)))
+		}
+	}
+	for _, t := range w.UnwitnessedPegs() {
+		_, _ = fmt.Fprintf(out, "UNWITNESSED\t%s\ttoo few witnesses to refute the peg\n", t)
+	}
+	return problems
+}
+
+// fxFlipECB cross-checks every ECB ticker in the blend against ECB's EUR base within [forex.ECBRebaseTolerance].
 func fxFlipECB(ctx context.Context, v2 *frankfurter.V2, now time.Time, current map[string]forex.SourcePolicy) []string {
 	var quotes []string
 	for t, p := range current {
-		if p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB" && len(quotes) < 5 {
+		if p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB" {
 			quotes = append(quotes, t)
 		}
 	}
