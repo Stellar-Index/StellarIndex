@@ -909,6 +909,7 @@ func run(cfgPath string, dryRun bool) error {
 
 	// Shadow detector: a lending collateral asset's 5-minute price move against its 24h average, as a metric only.
 	startCollateralJump(rootCtx, store, cfg.Storage.ClickHouseAddr, logger, &refresherWG)
+	startOracleStreamRegistry(rootCtx, store, logger, &refresherWG)
 
 	// ─── Run ─────────────────────────────────────────────────────
 	logger.Info("orchestrator starting")

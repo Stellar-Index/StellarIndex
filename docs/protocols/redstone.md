@@ -130,8 +130,8 @@ suffixes. Two correctness consequences:
   `raw:<feed_id>` row at its own vector position — not skipped, since
   oracle capture-totality (`resolveFeedEntry`) — and counted on
   `stellarindex_source_unknown_symbols_total{source="redstone"}`
-  (alert `stellarindex_ingestion_oracle_unknown_symbols`,
-  `informational`). Captured, never mis-attributed: a raw row is
+  (the new stream raises the ticket `stellarindex_oracle_stream_unmapped`
+  once, grouped per source). Captured, never mis-attributed: a raw row is
   reference-only until a registry entry promotes it in place.
   A feed_id the raw validator itself refuses (empty, > 64 bytes, or a
   byte outside printable ASCII) IS dropped, on its own counter
