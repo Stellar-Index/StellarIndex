@@ -244,22 +244,25 @@ func servedPools(ctx context.Context, l LendingReader) ([]lendingPool, error) {
 			}
 		}
 	}
-	slices.SortStableFunc(out, func(a, b lendingPool) int {
-		if a.curated != b.curated {
-			if a.curated {
-				return -1
-			}
-			return 1
-		}
-		if a.FirstLedger != b.FirstLedger {
-			if a.FirstLedger == 0 || (b.FirstLedger != 0 && a.FirstLedger > b.FirstLedger) {
-				return 1
-			}
+	slices.SortStableFunc(out, comparePoolReadOrder)
+	return out, nil
+}
+
+// comparePoolReadOrder orders curated pools first, then by first_ledger with unknown (0) last, then by id.
+func comparePoolReadOrder(a, b lendingPool) int {
+	if a.curated != b.curated {
+		if a.curated {
 			return -1
 		}
-		return strings.Compare(a.ContractID, b.ContractID)
-	})
-	return out, nil
+		return 1
+	}
+	if a.FirstLedger != b.FirstLedger {
+		if a.FirstLedger == 0 || (b.FirstLedger != 0 && a.FirstLedger > b.FirstLedger) {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(a.ContractID, b.ContractID)
 }
 
 // isBLNTPool mirrors the BLNT decoder's role assignment (the source of blnt_events contract_role='pool', which /v1/lending
