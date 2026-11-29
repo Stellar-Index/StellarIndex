@@ -1,6 +1,7 @@
 package pyth_onchain
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -173,8 +174,11 @@ func checkPushSignature(opArgs []string) error {
 
 func decodeDefinition(sv scval.ScVal) (definition, bool, error) {
 	parts, err := scval.AsVec(sv)
-	if err != nil || len(parts) == 0 {
-		return definition{}, false, fmt.Errorf("not an enum case: %v", err)
+	if err != nil {
+		return definition{}, false, fmt.Errorf("not an enum case: %w", err)
+	}
+	if len(parts) == 0 {
+		return definition{}, false, errors.New("empty enum case")
 	}
 	name, err := scval.AsSymbol(parts[0])
 	if err != nil {
