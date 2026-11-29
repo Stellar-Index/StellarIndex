@@ -665,6 +665,9 @@ groups:
             row was skipped (*_census kinds). ch-live-catchup does not
             heal the lake case: the ledgers row exists. A climb on
             every ledger is a TransactionMeta version break.
+            invocation_events_malformed: a diagnostic event the call
+            tree could not use, so contract_invocations is short of
+            ledgers.invocation_count.
 
       # Any contract can emit a mint/burn/clawback; topic_not_token_shaped (a pool's one-topic mint), not_token_shaped (an
       # NFT's u32 id) and judged_non_token (a contract recorded as no token, clickhouse.judgedNonToken) lose no supply and

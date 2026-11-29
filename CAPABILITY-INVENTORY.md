@@ -94,6 +94,7 @@ Intent-keyed: *Need to X → use `package.Symbol`*. Every symbol verified presen
 
 ## Ingest / decode — `ledgerstream`, `dispatcher`, `pipeline`, `projector`
 - Stream archive/live LCM → `ledgerstream.Stream`, `StreamArchiveThenLive`, `NewTieredDataStore` (Galexie→MinIO only, never rpc)
+- Executed Soroban call tree (sub-call args, returns, host errors; failed txs kept) → `stellar.contract_invocations`, written by the lake sink via `clickhouse.extractInvocations`; census `ledgers.invocation_count`; history `ch-backfill -invocations-only`; coverage `entry_history_watermark` row `clickhouse.InvocationsWatermarkName` (node-local trace, not consensus-hashed)
 - Route a ledger → `dispatcher.New(decoders...)`; implement `Decoder`/`OpDecoder`/`ContractCallDecoder`/`LedgerEntryChangeDecoder` (pick by what the source emits)
 - Add a projected Soroban source → one `SourceSpec` in `pipeline/source_spec.go` with `Projector` set (projector is the ONLY writer; catch-up = `projector-replay`)
 - Add a CEX/FX venue → implement `external.Connector`/`Streamer`/`Poller`/`Backfiller` + register `Metadata` in `external/registry.go` (copy binance/kraken; NOT `consumer.Source`)

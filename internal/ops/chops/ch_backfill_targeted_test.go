@@ -211,9 +211,9 @@ func runTargeted(t *testing.T, lake *fakeGalexie, list string) backfillPlan {
 	}
 	var recorded int64
 	w := backfillWorker{
-		stream:      lake.stream,
-		openSink:    func(context.Context) (extractSink, error) { return lake, nil },
-		changesOnly: true, plan: plan, loss: &extractLoss{},
+		stream:   lake.stream,
+		openSink: func(context.Context) (extractSink, error) { return lake, nil },
+		scope:    scopeChanges, plan: plan, loss: &extractLoss{},
 		logProgress: func(int, uint32, map[string]int) { recorded++ },
 	}
 	for i, share := range assignRanges(plan.ranges, 1) {

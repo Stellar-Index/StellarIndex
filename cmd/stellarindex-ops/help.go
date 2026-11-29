@@ -720,7 +720,7 @@ Subcommands:
                           counts behind the account page). -max-closed 0
                           is the backfill;
                           run it under run-heavy-job.sh.
-  ch-backfill -config PATH -from N -to N [-bucket NAME] [-ch-addr H:P] [-flush-every N] [-parallel N] [-changes-only] (-write | -dry-run)
+  ch-backfill -config PATH -from N -to N [-bucket NAME] [-ch-addr H:P] [-flush-every N] [-parallel N] [-changes-only | -invocations-only] (-write | -dry-run)
                           Structurally decode [from,to]
                           from galexie into the ClickHouse stellar.* Tier-1
                           tables (ledgers/txs/ops/op_results/contract_events).
@@ -732,7 +732,12 @@ Subcommands:
                           -changes-only writes just the ledgers row (commit
                           marker) and ledger_entry_changes: re-derives entry
                           ordinals without rewriting the other tables.
-  ch-backfill -config PATH -ledgers FILE [-bucket NAME] [-ch-addr H:P] [-parallel N] [-changes-only] (-write | -dry-run)
+                          -invocations-only writes just the ledgers row (with
+                          invocation_count) and contract_invocations; a -from/-to
+                          write then advances the contract_invocations watermark
+                          when the lake is contiguous from the first Soroban
+                          ledger and the rows match the census.
+  ch-backfill -config PATH -ledgers FILE [-bucket NAME] [-ch-addr H:P] [-parallel N] [-changes-only | -invocations-only] (-write | -dry-run)
                           Targeted form: re-derive only the ledgers listed in
                           FILE (one per line, # comments, each >= 2, at most
                           2000; refuses -from/-to). Neighbours sharing a galexie

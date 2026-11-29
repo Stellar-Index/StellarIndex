@@ -4,7 +4,9 @@
 package chops
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -191,7 +193,7 @@ func TestExtractLoss_EveryUndercountFailsTheRun(t *testing.T) {
 		var ext clickhouse.LedgerExtract
 		reflect.ValueOf(&ext).Elem().Field(i).SetInt(2)
 		var loss extractLoss
-		if !loss.record(ext, false) {
+		if !loss.record(ext, scopeAll) {
 			t.Errorf("%s=2 not recorded as a read undercount", typ.Field(i).Name)
 		}
 		err := loss.err()
@@ -204,19 +206,94 @@ func TestExtractLoss_EveryUndercountFailsTheRun(t *testing.T) {
 	}
 
 	var clean extractLoss
-	if clean.record(clickhouse.LedgerExtract{}, false) || clean.err() != nil {
+	if clean.record(clickhouse.LedgerExtract{}, scopeAll) || clean.err() != nil {
 		t.Error("a clean extract failed the run")
 	}
 	var changes extractLoss
-	if changes.record(clickhouse.LedgerExtract{TxEventReadErrors: 1, SorobanFeeMetaUnsupported: 1}, true) || changes.err() != nil {
-		t.Error("-changes-only failed on event undercounts it never writes")
+	if changes.record(clickhouse.LedgerExtract{TxEventReadErrors: 1, SorobanFeeMetaUnsupported: 1, InvocationEventsMalformed: 1}, scopeChanges) || changes.err() != nil {
+		t.Error("-changes-only failed on event or call undercounts it never writes")
 	}
 	var unreadTx extractLoss
-	if !unreadTx.record(clickhouse.LedgerExtract{TxReadErrors: 1}, true) || unreadTx.err() == nil {
+	if !unreadTx.record(clickhouse.LedgerExtract{TxReadErrors: 1}, scopeChanges) || unreadTx.err() == nil {
 		t.Error("-changes-only passed a ledger with an unreadable tx, whose entry changes were never walked")
 	}
-	if !changes.record(clickhouse.LedgerExtract{EntryMetaUnsupported: 1}, true) || changes.err() == nil {
+	if !changes.record(clickhouse.LedgerExtract{EntryMetaUnsupported: 1}, scopeChanges) || changes.err() == nil {
 		t.Error("-changes-only passed a ledger whose entry changes were skipped")
+	}
+}
+
+func TestExtractLoss_InvocationsOnlyScope(t *testing.T) {
+	var other extractLoss
+	if other.record(clickhouse.LedgerExtract{EntryMetaUnsupported: 1, TxEventReadErrors: 1, EvictedKeysUnreadable: 1}, scopeInvocations) || other.err() != nil {
+		t.Error("-invocations-only failed on undercounts of tables it never writes")
+	}
+	for _, ext := range []clickhouse.LedgerExtract{{InvocationEventsMalformed: 1}, {TxReadErrors: 1}} {
+		var loss extractLoss
+		if !loss.record(ext, scopeInvocations) || loss.err() == nil {
+			t.Errorf("-invocations-only passed %+v, whose calls are short", ext)
+		}
+	}
+}
+
+func TestInvocationsOnlyExtract_KeepsCommitMarkerAndCallsOnly(t *testing.T) {
+	var in clickhouse.LedgerExtract
+	v := reflect.ValueOf(&in).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		if f := v.Field(i); f.Kind() == reflect.Slice {
+			f.Set(reflect.MakeSlice(f.Type(), 1, 1))
+		}
+	}
+	in.Ledger = clickhouse.LedgerRow{LedgerSeq: 60_000_000, InvocationCount: 3}
+	out := scopeInvocations.trim(in)
+	if out.Ledger != in.Ledger || !reflect.DeepEqual(out.Invocations, in.Invocations) {
+		t.Fatalf("trim lost the ledgers row or the calls: %+v", out)
+	}
+	ov := reflect.ValueOf(out)
+	for i := 0; i < ov.NumField(); i++ {
+		name := ov.Type().Field(i).Name
+		if f := ov.Field(i); f.Kind() == reflect.Slice && name != "Invocations" && f.Len() != 0 {
+			t.Errorf("%s kept %d row(s); -invocations-only must drop every table but ledgers and contract_invocations", name, f.Len())
+		}
+	}
+	if got := scopeAll.trim(in); !reflect.DeepEqual(got, in) {
+		t.Error("a full backfill dropped rows")
+	}
+	if _, err := backfillScopeOf(true, true); err == nil {
+		t.Error("-changes-only with -invocations-only was accepted")
+	}
+}
+
+func TestAdvanceInvocationsAfterWalk(t *testing.T) {
+	orig := advanceInvocationsWatermark
+	t.Cleanup(func() { advanceInvocationsWatermark = orig })
+	var calls [][2]uint32
+	result := error(nil)
+	advanceInvocationsWatermark = func(_ context.Context, _ string, from, thru uint32) error {
+		calls = append(calls, [2]uint32{from, thru})
+		return result
+	}
+	rangePlan := backfillPlan{lo: 50_457_424, hi: 50_957_423}
+	ctx := context.Background()
+
+	if err := advanceInvocationsAfterWalk(ctx, "x", scopeChanges, rangePlan); err != nil || len(calls) != 0 {
+		t.Fatalf("-changes-only touched the watermark: %v %v", err, calls)
+	}
+	if err := advanceInvocationsAfterWalk(ctx, "x", scopeInvocations, backfillPlan{lo: 1, hi: 2, keep: map[uint32]struct{}{1: {}}}); err != nil || len(calls) != 0 {
+		t.Fatalf("a -ledgers run touched the watermark: %v %v", err, calls)
+	}
+	for _, scope := range []backfillScope{scopeInvocations, scopeAll} {
+		calls = nil
+		if err := advanceInvocationsAfterWalk(ctx, "x", scope, rangePlan); err != nil || len(calls) != 1 || calls[0] != [2]uint32{50_457_424, 50_957_423} {
+			t.Fatalf("scope %d: err %v calls %v", scope, err, calls)
+		}
+	}
+	result = fmt.Errorf("wrap: %w", clickhouse.ErrEntryHistorySkippedPrefix)
+	if err := advanceInvocationsAfterWalk(ctx, "x", scopeInvocations, rangePlan); err != nil {
+		t.Fatalf("a refused advance failed the run: %v", err)
+	}
+	result = errors.New("dial tcp: refused")
+	if err := advanceInvocationsAfterWalk(ctx, "x", scopeInvocations, rangePlan); err == nil {
+		t.Fatal("a lake error passed")
 	}
 }
 
@@ -224,10 +301,10 @@ func TestExtractLoss_EveryUndercountFailsTheRun(t *testing.T) {
 // not an i128) is reported in the summary and never fails the run.
 func TestExtractLoss_SupplySkipsNeverFailTheRun(t *testing.T) {
 	var loss extractLoss
-	if loss.record(clickhouse.LedgerExtract{SupplyFlowSkips: map[string]int{clickhouse.SupplySkipNotTokenShaped: 1}}, false) {
+	if loss.record(clickhouse.LedgerExtract{SupplyFlowSkips: map[string]int{clickhouse.SupplySkipNotTokenShaped: 1}}, scopeAll) {
 		t.Error("a not-token-shaped supply body was recorded as a read undercount")
 	}
-	if loss.record(clickhouse.LedgerExtract{SupplyFlowSkips: map[string]int{clickhouse.SupplySkipAmountNotI128: 2}}, false) {
+	if loss.record(clickhouse.LedgerExtract{SupplyFlowSkips: map[string]int{clickhouse.SupplySkipAmountNotI128: 2}}, scopeAll) {
 		t.Error("a token-shaped amount decode failure was recorded as a read undercount")
 	}
 	if err := loss.err(); err != nil || loss.ledgers != 0 || len(loss.kinds) != 0 {

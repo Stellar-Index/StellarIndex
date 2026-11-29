@@ -1768,6 +1768,43 @@ tests:
                 row was skipped (*_census kinds). ch-live-catchup does not
                 heal the lake case: the ledgers row exists. A climb on
                 every ledger is a TransactionMeta version break.
+                invocation_events_malformed: a diagnostic event the call
+                tree could not use, so contract_invocations is short of
+                ledgers.invocation_count.
+
+  # ── firing: a malformed diagnostic event shorts contract_invocations ─
+  - interval: 1m
+    name: a malformed invocation event tickets
+    input_series:
+      - series: 'stellarindex_ch_live_sink_read_undercount_total{job="stellarindex_indexer",instance="r1:9100",kind="invocation_events_malformed"}'
+        values: '0 0 1+0x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_ingestion_ch_live_sink_read_undercount
+        exp_alerts:
+          - exp_labels:
+              job: stellarindex_indexer
+              instance: r1:9100
+              kind: invocation_events_malformed
+              severity: ticket
+              team: stellarindex
+              component: ingestion
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/clickhouse.md#stellarindex_ingestion_ch_live_sink_read_undercount
+              summary: "Indexer read path could not fully decode ledgers (invocation_events_malformed)"
+              description: |
+                stellarindex_ch_live_sink_read_undercount_total{kind="invocation_events_malformed"}
+                advanced in the last 30 minutes. A transaction envelope,
+                its events, or a ledger-entry meta could not be read, so
+                the ledger was written to the ClickHouse lake with an
+                undercount (tx_read_errors / tx_event_read_errors /
+                entry_meta_unsupported) or its ledger_ingest_log substrate
+                row was skipped (*_census kinds). ch-live-catchup does not
+                heal the lake case: the ledgers row exists. A climb on
+                every ledger is a TransactionMeta version break.
+                invocation_events_malformed: a diagnostic event the call
+                tree could not use, so contract_invocations is short of
+                ledgers.invocation_count.
 
   # ── guard: the pre-seeded zero series raises nothing ──────────────
   # Every kind is seeded at 0 on a healthy indexer; that must stay

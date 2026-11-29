@@ -160,6 +160,15 @@ carry `op_index = -1`.
   ledger present and per-ledger tx/op/event/classic-trade counts equal.
 - Live: the indexer dual-sinks each ledger to the lake and the served
   tier, so pricing latency never waits on the lake.
+- `stellar.contract_invocations` is the executed call tree, rebuilt per
+  Soroban op from the `fn_call` / `fn_return` / `error` diagnostic events
+  (`internal/storage/clickhouse/extract_invocations.go`). Failed
+  transactions are kept with `in_successful_tx = 0`; a call with no
+  `fn_return` trapped (`success = 0`). It is node-local trace, not
+  consensus-hashed. `ledgers.invocation_count` is its census (NULL = not
+  derived). History: `ch-backfill -invocations-only`, which advances the
+  `entry_history_watermark` row `contract_invocations` only over a window
+  contiguous from the first Soroban ledger whose rows match the census.
 
 ## Re-deriving from the lake
 
