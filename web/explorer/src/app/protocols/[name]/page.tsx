@@ -3,6 +3,8 @@ import { permanentRedirect } from 'next/navigation';
 import { Suspense } from 'react';
 
 import { ogImageFor } from '@/lib/seo';
+import { incidentsForProtocol } from '@/lib/protocolIncidents';
+import { IncidentsPanel } from '@/app/incidents/IncidentLinks';
 import { ProtocolView } from './ProtocolView';
 import { PROTOCOLS, protocolMeta } from '../registry';
 import { Container } from '@/components/ui';
@@ -88,7 +90,12 @@ export default async function ProtocolDetailPage({
           </Container>
         }
       >
-        <ProtocolView name={name} label={meta?.label ?? name} />
+        <ProtocolView name={name} label={meta?.label ?? name}>
+          <IncidentsPanel
+            protocol={name}
+            incidents={incidentsForProtocol(name)}
+          />
+        </ProtocolView>
       </Suspense>
     </>
   );

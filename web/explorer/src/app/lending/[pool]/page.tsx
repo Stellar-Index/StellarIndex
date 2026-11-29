@@ -38,6 +38,8 @@ import {
   poolProtocol,
 } from '../poolMeta';
 import { hrefFor } from '@/lib/hrefFor';
+import { incidentsForContract } from '@/lib/protocolIncidents';
+import { IncidentNotice } from '@/app/incidents/IncidentLinks';
 
 type Params = Promise<{ pool: string }>;
 
@@ -213,6 +215,7 @@ export default async function LendingPoolPage({ params }: { params: Params }) {
           </span>
         }
       />
+      <IncidentNotice incidents={incidentsForContract(pool)} />
       <div className="text-ink-muted space-y-2 text-xs">
         {label?.initiator && (
           <p>

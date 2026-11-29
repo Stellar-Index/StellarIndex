@@ -317,6 +317,7 @@ const appDir = path.resolve(functionsDir, '../src/app');
 
 const CLOSED_AT_BUILD = new Map([
   ['dexes/[source]', 'frontend DEX_INFO constant'],
+  ['incidents/[id]', 'repo protocol-incident files (protocolIncidentIds)'],
   ['exchanges/[name]', 'frontend CEX_INFO constant'],
   ['protocols/[name]', 'frontend PROTOCOLS constant, dynamicParams = false'],
   ['research/adr/[id]', 'repo ADRs (loadADRs)'],
