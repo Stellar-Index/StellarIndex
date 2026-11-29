@@ -116,6 +116,9 @@ expect "internal/ops/chops/** triggers integration (driven by test/integration)"
 run integration "internal/lendinginterest/fold.go"
 expect "internal/lendinginterest/** triggers integration (its end-to-end test is in test/integration)" 0
 
+run integration "internal/aggregate/collateraljump/detector.go"
+expect "internal/aggregate/collateraljump/** triggers integration (its end-to-end test is in test/integration)" 0
+
 run integration "internal/ops/archive/reader.go"
 expect "internal/ops/archive/** triggers integration (INT_TEST_PKGS member)" 0
 

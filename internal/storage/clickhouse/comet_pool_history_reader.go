@@ -86,7 +86,7 @@ func (r *ExplorerReader) CometPoolStates(ctx context.Context, pool string, from,
 	if err != nil {
 		return nil, err
 	}
-	if err := r.requireCometWalked(ctx, pool, keys[2], cov.ThroughLedger); err != nil {
+	if err := r.requireCometWalked(ctx, pool, cov.ThroughLedger); err != nil {
 		return nil, err
 	}
 	// Closes are whole seconds: the state at an hour's close is every change at or before its last second.
@@ -102,23 +102,83 @@ func (r *ExplorerReader) CometPoolStates(ctx context.Context, pool string, from,
 	return foldCometHours(pool, keys, from, n, seed, rng)
 }
 
-// cometInstanceLedgerQuery is the newest ledger of a pool's instance rows (0 when it has none).
-const cometInstanceLedgerQuery = `SELECT max(ledger_seq) FROM stellar.lending_state_hourly WHERE contract_id = ? AND key_xdr = ?`
+// cometWalkedName is pool's entry_history_watermark row at the current cometWalkedVersion: the ledger a walk that began at or
+// below the pool's creation ledger reached without error. It is not a watermark: no cursor resumes from it.
+func cometWalkedName(pool string) string {
+	return "lending_state_walked:" + cometWalkedVersion + ":" + pool
+}
 
-// requireCometWalked refuses a pool created at or below the watermark whose instance has no row at or after its creation
-// ledger: every pool writes its instance at creation, so the history was never walked for it (the rule
-// LendingInterestUnderivedPools applies to lending pools), and an absent state would read as "did not exist".
-func (r *ExplorerReader) requireCometWalked(ctx context.Context, pool, instanceKey string, wm uint32) error {
+// MarkCometPoolWalked records pool's lending history walked from its creation ledger through thru. Call it only as the
+// last step of a walk that started at or below that ledger and derived every window through thru.
+func MarkCometPoolWalked(ctx context.Context, addr, pool string, thru uint32) error {
+	if deployed, ok := cometlp.PoolDeployed(pool); !ok || thru < deployed {
+		return fmt.Errorf("clickhouse: comet %s walked marker at %d: not a curated pool or before its creation", pool, thru)
+	}
+	conn, err := openRead(ctx, addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	const q = `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`
+	if err := conn.Exec(ctx, q, cometWalkedName(pool), thru); err != nil {
+		return fmt.Errorf("clickhouse: comet %s walked marker at %d: %w", pool, thru, err)
+	}
+	return nil
+}
+
+// CometPoolWalked returns the ledger pool's walk from creation reached (0 = never walked on this host).
+func CometPoolWalked(ctx context.Context, addr, pool string) (uint32, error) {
+	return cometWalkRow(ctx, addr, cometWalkedName(pool))
+}
+
+// cometProgressName is pool's walk-progress row: the last ledger its history is derived through contiguously from its
+// creation ledger, at the current cometWalkedVersion. Like the marker, it is no cursor of the shared watermark.
+func cometProgressName(pool string) string {
+	return "lending_state_walk_progress:" + cometWalkedVersion + ":" + pool
+}
+
+// CometWalkProgress returns pool's walk progress (0 = none on this host).
+func CometWalkProgress(ctx context.Context, addr, pool string) (uint32, error) {
+	return cometWalkRow(ctx, addr, cometProgressName(pool))
+}
+
+// SetCometWalkProgress records pool's history derived contiguously from its creation through thru. Call it only after a
+// window that starts at or below the creation ledger, or at or below the current progress + 1, finished.
+func SetCometWalkProgress(ctx context.Context, addr, pool string, thru uint32) error {
+	conn, err := openRead(ctx, addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	const q = `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`
+	if err := conn.Exec(ctx, q, cometProgressName(pool), thru); err != nil {
+		return fmt.Errorf("clickhouse: comet %s walk progress at %d: %w", pool, thru, err)
+	}
+	return nil
+}
+
+func cometWalkRow(ctx context.Context, addr, name string) (uint32, error) {
+	conn, err := openRead(ctx, addr)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close() }()
+	return entryWatermarkRow(ctx, conn, name)
+}
+
+// requireCometWalked refuses a pool created at or below the watermark that has no walked marker: rows from a walk
+// that stopped partway (or never reached the creation ledger) would read an unwritten hour as "did not exist".
+func (r *ExplorerReader) requireCometWalked(ctx context.Context, pool string, wm uint32) error {
 	deployed, _ := cometlp.PoolDeployed(pool)
 	if wm < deployed {
 		return nil
 	}
-	var last uint32
-	if err := r.conn.QueryRow(ctx, cometInstanceLedgerQuery, pool, instanceKey).Scan(&last); err != nil {
-		return fmt.Errorf("clickhouse: comet %s instance rows: %w", pool, err)
+	walked, err := entryWatermarkRow(ctx, r.conn, cometWalkedName(pool))
+	if err != nil {
+		return fmt.Errorf("clickhouse: comet %s walked marker: %w", pool, err)
 	}
-	if last < deployed {
-		return fmt.Errorf("%w: %s (created at %d) has no instance row at or after it", ErrCometPoolNotWalked, pool, deployed)
+	if walked < deployed {
+		return fmt.Errorf("%w: %s (created at %d) has no walk from its creation recorded", ErrCometPoolNotWalked, pool, deployed)
 	}
 	return nil
 }

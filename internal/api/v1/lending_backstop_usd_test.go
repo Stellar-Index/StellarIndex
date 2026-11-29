@@ -47,8 +47,9 @@ func TestLendingPoolBackstop_BLNTTierUSD(t *testing.T) {
 	if tt := got.Tiers[2]; tt.TokensUSD != nil || strOrNil(tt.USDReason) != "balance_unavailable" {
 		t.Errorf("ThirdLoss = %+v, want balance_unavailable", tt)
 	}
-	if strOrNil(got.TotalUSD) != "553402322211.29" || !got.LowerBound {
-		t.Errorf("total_usd = %v lower_bound = %v, want 553402322211.29 as a lower bound", strOrNil(got.TotalUSD), got.LowerBound)
+	// The tier is exact and rounds; the total is a lower bound, so it floors: never above the sum it bounds.
+	if strOrNil(got.TotalUSD) != "553402322211.28" || !got.LowerBound {
+		t.Errorf("total_usd = %v lower_bound = %v, want 553402322211.28 as a lower bound", strOrNil(got.TotalUSD), got.LowerBound)
 	}
 }
 

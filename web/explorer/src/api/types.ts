@@ -2332,7 +2332,33 @@ export interface paths {
          *     missing on a pool whose configuration is unread, serves null
          *     amounts (unavailable, never zero). `take_rate` is the pool's
          *     backstop take rate, a raw contract integer at `config_decimals`.
-         *     No USD values.
+         *
+         *     USD: a plain-token tier (BLNT `Usdc`, `Xlm`) is valued at the
+         *     token's current price. A tier holding Comet LP shares (Blend's
+         *     BLND:USDC backstop token, BLNT `BlntUsdc`/`BlntXlm`) carries
+         *     `lp_value`: the shares valued from the Comet pool's own stored
+         *     balances and LP supply at the close of the newest hour the lending
+         *     state history has closed (`lp_value.hour`), with the contract's
+         *     rounding. `floor` counts only the quote leg (USDC or XLM) and is
+         *     never above what the shares redeem for at that state; `implied`
+         *     divides it by the quote weight (approximate: it assumes the pool
+         *     is at arbitrage equilibrium); `marked` prices both legs and is
+         *     served only with a price of the other token that excludes these
+         *     pools' trades. No such BLND or BLNT price exists, so `marked` is
+         *     null (`no_independent_price`). `tokens_usd` is always the floor,
+         *     truncated to cents: a lower bound when its quote price is (USDC at
+         *     `min(1, P)`), else a floor at the XLM market price
+         *     (`floor_at_quote_market_price`). `implied` feeds no total. The
+         *     total is then a `lower_bound`, and `excluded` names each tier left
+         *     out and each LP tier's uncounted other leg
+         *     (`floor_counts_quote_leg_only`); a frozen pool serves `floor`
+         *     only (`pool_frozen`). An hour-close state can be moved by one swap, so
+         *     none of these values is manipulation-proof. A value below 1e-7
+         *     USD is `"0"` with `lp_value_below_precision`. `pool_depleted` is
+         *     true when the pool holds less than one whole quote token against
+         *     a positive LP supply; `pool_quote_balance` and
+         *     `pool_total_shares` state the pool's own figures. A value that
+         *     cannot be read is null with `reason`, never zero.
          *
          *     `available` is false, with `unavailable_reason`, for a Blend V1
          *     pool (`blend_v1_unsupported`: its backstop storage keys are not
@@ -2594,17 +2620,23 @@ export interface paths {
          *     rounds, then valued at the `/reserves` price and decimals; an
          *     underlying leg is valued directly. A BLNT backstop-token leg is
          *     valued at its token price only when its token is a backstop tier's
-         *     plain token (`Xlm` or `Usdc`); a BLNT Comet LP-share tier's token and
-         *     every Blend backstop token (a Comet BLND:USDC LP share) are unvalued
-         *     (`lp_share_unvalued`), and a token no tier names is
+         *     plain token (`Xlm` or `Usdc`). A Comet LP share (a BLNT LP-share
+         *     tier's token, a Blend V2 backstop token) is valued exactly as
+         *     `/backstop` values that tier (its `lp_value` floor, truncated to
+         *     cents, which leaves out the pool's other leg); a share of a pool outside the curated Comet set is
+         *     `lp_share_unvalued`, a Blend V1 pool's backstop leg is
+         *     `blend_v1_unsupported`, and a token no BLNT tier names is
          *     `leg_kind_unknown`. A protocol_fee or unknown auction type is
          *     unvalued (`leg_kind_unknown`). Each side sums its valued legs to 2 dp
          *     (`"0.00"` for an empty side, null when no leg is valued);
-         *     `*_usd_lower_bound` is true when a leg is left out, and
-         *     `*_unvalued` names each (`asset`, `kind`, `reason`: `unpriced`,
-         *     `reserve_unread`, `rate_unread`, `lp_share_unvalued`,
-         *     `leg_kind_unknown`, `decimals_unknown`, `price_scale_mismatch`,
-         *     `withheld`, `price_read_failed`, `negative_amount`). A
+         *     `*_usd_lower_bound` is true when a leg is left out or an LP leg is
+         *     valued at its floor, `*_partial` names each such LP leg (reason
+         *     `floor_counts_quote_leg_only`), and `*_unvalued` names each left-out leg
+         *     (`asset`, `kind`, `reason`: `unpriced`, `reserve_unread`,
+         *     `rate_unread`, `lp_share_unvalued`, `blend_v1_unsupported`, an
+         *     `lp_value.reason`, `leg_kind_unknown`, `decimals_unknown`,
+         *     `price_scale_mismatch`, `withheld`, `price_read_failed`,
+         *     `negative_amount`). A
          *     `price_read_failed` backstop-token leg, like a reserve whose price
          *     read failed, marks the response degraded (`Cache-Control: no-store`).
          *
@@ -7555,6 +7587,57 @@ export interface components {
             kind: "b_token" | "d_token" | "underlying" | "backstop_token" | "unknown";
             reason: string;
         };
+        /** @description Comet LP shares valued from the pool's own stored balances and LP supply at one hour's close (docs/protocols/blend.md, Backstop LP value). Amounts are decimal strings at 7 dp, rounded down; `"0"` with `lp_value_below_precision` for a positive value below 1e-7. Null on a tier that holds no Comet LP share. */
+        LendingBackstopLPValue: {
+            /** @description The Comet pool (the LP token's contract). */
+            pool: string;
+            /**
+             * Format: date-time
+             * @description Start of the UTC hour whose closing state is valued: the newest hour the lending state history has closed.
+             */
+            hour: string | null;
+            /**
+             * Format: int64
+             * @description Newest ledger among the pool entries in force at that close.
+             */
+            state_ledger: number | null;
+            /** @description SAC of the quote leg the floor counts (USDC or XLM). */
+            quote_token: string;
+            /** @description Quote tokens `exit_pool` pays for the shares at that state, with the contract's two floors; never above the redemption. */
+            floor_quote: string | null;
+            /** @description `floor_quote` divided by the quote weight; null for a frozen pool. */
+            implied_quote: string | null;
+            /** @description `floor_quote` in USD at `quote_price_usd`, for the tier's current shares against the pool's state at `hour`'s close: a lower bound when `quote_price_lower_bound`, else the quote leg only at the XLM market price. */
+            floor: string | null;
+            /** @description `implied_quote` in USD at `quote_price_usd`. Approximate, for display only: it assumes the pool is at arbitrage equilibrium, one swap at the sampled hour moves it by 1/w_q times the floor's move, and it feeds no total. */
+            implied: string | null;
+            /** @description Both legs at market prices; served only with a price of the other token that excludes these pools' trades, which no BLND or BLNT price does. Feeds no total. */
+            marked: string | null;
+            /**
+             * @description The headline's method: always the floor, whose value truncated to cents is the tier's `tokens_usd`.
+             * @enum {string|null}
+             */
+            method: "floor" | null;
+            /** @description True when `quote_price_lower_bound`: the floor is then a lower bound of the tier's current LP shares redeemed against the pool's state at `hour`'s close (`state_ledger`), the newest hour the history has closed, not the current ledger. False for the XLM pool: the figure counts the quote leg only, at the XLM market price (`floor_at_quote_market_price`). */
+            lower_bound: boolean;
+            /**
+             * @description Why the headline (the floor) is not a lower bound, is zero or is absent. `floor_at_quote_market_price`: the floor is at the XLM market price. `lp_history_not_walked`: the pool's history was never walked on this host. `lp_history_not_covered`: the hour is past the lending state watermark. `lp_state_unavailable`: an entry was not recorded or was removed at that hour. `lp_state_invalid`: the stored state is outside the audited layout. `lp_history_timed_out` and `lp_history_read_failed` also degrade the response. A quote price reason (`unpriced`, `withheld`, `price_read_failed`, `price_scale_mismatch`) leaves the USD values null and the quote amounts served.
+             * @enum {string|null}
+             */
+            reason: "floor_at_quote_market_price" | "lp_value_below_precision" | "lp_state_invalid" | "unpriced" | "withheld" | "price_read_failed" | "price_scale_mismatch" | "lp_history_reader_unavailable" | "lp_history_not_derived" | "lp_history_not_walked" | "lp_history_not_covered" | "lp_state_unavailable" | "lp_history_read_failed" | "lp_history_timed_out" | null;
+            floor_reason?: string | null;
+            implied_reason?: string | null;
+            marked_reason?: string | null;
+            /** @description USD per whole quote token the floor and implied use: min(1, market) for USDC, the market price for XLM. */
+            quote_price_usd?: string | null;
+            quote_price_lower_bound?: boolean;
+            /** @description The pool's own quote-leg balance, whole tokens. */
+            pool_quote_balance: string | null;
+            /** @description The pool's LP supply, whole LP tokens. */
+            pool_total_shares: string | null;
+            /** @description True when the pool holds less than one whole quote token while its LP supply is positive. */
+            pool_depleted: boolean;
+        } | null;
         /** @description One side of a reserve's yield on `/v1/lending/rates`. Every rate is a fraction (0.05 = 5%) as a decimal string at 4 dp; every null rate carries its reason. */
         LendingSideYield: {
             /** @description (r1/r0 − 1) / years from b_rate (supply) or d_rate (borrow) between `realised_from` and `realised_to`, exact before rounding. Negative after a V2 default. */
@@ -21126,18 +21209,53 @@ export interface operations {
                      *         "tiers": [
                      *           {
                      *             "tier": null,
-                     *             "tokens": "50000000000000",
-                     *             "shares": "45000000000000",
-                     *             "queued_shares": "9000000000000",
+                     *             "tokens": "3944917012935800",
+                     *             "shares": "3500000000000000",
+                     *             "queued_shares": "700000000000000",
                      *             "queued_pct": 20,
                      *             "backstop_asset": null,
                      *             "backstop_token": null,
-                     *             "take_rate_weight": null
+                     *             "take_rate_weight": null,
+                     *             "tokens_usd": "0.00",
+                     *             "price_usd": null,
+                     *             "price_stale": false,
+                     *             "usd_reason": "lp_value_below_precision",
+                     *             "lp_value": {
+                     *               "pool": "CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM",
+                     *               "hour": "2026-11-28T09:00:00Z",
+                     *               "state_ledger": 65708017,
+                     *               "quote_token": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                     *               "floor_quote": "0",
+                     *               "implied_quote": "0",
+                     *               "floor": "0",
+                     *               "implied": "0",
+                     *               "marked": null,
+                     *               "method": "floor",
+                     *               "lower_bound": true,
+                     *               "reason": "lp_value_below_precision",
+                     *               "floor_reason": "lp_value_below_precision",
+                     *               "implied_reason": "lp_value_below_precision",
+                     *               "marked_reason": "no_independent_price",
+                     *               "quote_price_usd": "1",
+                     *               "quote_price_lower_bound": true,
+                     *               "pool_quote_balance": "0.4351707",
+                     *               "pool_total_shares": "186208326131163363413.5993981",
+                     *               "pool_depleted": true
+                     *             }
                      *           }
                      *         ],
-                     *         "as_of_ledger": 63340102
+                     *         "total_usd": "0.00",
+                     *         "lower_bound": true,
+                     *         "excluded": [
+                     *           {
+                     *             "tier": null,
+                     *             "part": "lp_non_quote_leg",
+                     *             "reason": "floor_counts_quote_leg_only"
+                     *           }
+                     *         ],
+                     *         "as_of_ledger": 65716200
                      *       },
-                     *       "as_of": "2026-07-03T22:38:00.032774886Z",
+                     *       "as_of": "2026-11-28T10:31:00.032774886Z",
                      *       "flags": {
                      *         "stale": false,
                      *         "reduced_redundancy": false,
@@ -21183,22 +21301,32 @@ export interface operations {
                                 backstop_token: string | null;
                                 /** @description BLNT tier's configured take-rate weight (1..100, raw contract integer); null for Blend and when unread. */
                                 take_rate_weight: number | null;
-                                /** @description `tokens` at the tier token's CURRENT `price_usd` and decimals (the reserve valuation path), 2-dp decimal string; null with `usd_reason` when it cannot be valued exactly. */
+                                /** @description `tokens` at the tier token's CURRENT `price_usd` and decimals (the reserve valuation path), or a Comet LP tier's `lp_value` headline, 2-dp decimal string; null with `usd_reason` when it cannot be valued. */
                                 tokens_usd?: string | null;
-                                /** @description USD per whole backstop token used for `tokens_usd`; null when unvalued. */
+                                /** @description USD per whole backstop token used for `tokens_usd`; null when unvalued and for a Comet LP tier (see `lp_value`). */
                                 price_usd?: string | null;
                                 /** @description True when `price_usd` is the newest price but past its freshness window. */
                                 price_stale?: boolean;
                                 /**
-                                 * @description Why `tokens_usd` is null. `lp_share_unvalued`: the tier holds Comet LP shares (a Blend backstop's BLND:USDC, or a BLNT `BlntUsdc`/`BlntXlm` tier), which have no valuation here. `token_unknown`: the tier has a balance but its token is unread, or its `backstop_asset` is not a plain token (`Usdc` or `Xlm`) this route values, so it is withheld. `withheld`: a pricing gate (scam issuer, thin market) refused the tier token's price. `price_read_failed`: a price, issuer or decimals read for the tier token failed, so the response is also degraded.
+                                 * @description Why `tokens_usd` is null, or (`lp_value_below_precision`) why it is 0. `lp_share_unvalued`: the tier holds LP shares of a pool outside the curated Comet set. `token_unknown`: the tier has a balance but its token is unread, or its `backstop_asset` is not a kind this route values, so it is withheld. `withheld`: a pricing gate (scam issuer, thin market) refused the price. `price_read_failed`: a price, issuer or decimals read failed, so the response is also degraded. `lp_*`: `lp_value.reason`.
                                  * @enum {string|null}
                                  */
-                                usd_reason?: "lp_share_unvalued" | "unpriced" | "withheld" | "decimals_unknown" | "price_scale_mismatch" | "balance_unavailable" | "token_unknown" | "negative_amount" | "price_read_failed" | null;
+                                usd_reason?: "lp_share_unvalued" | "unpriced" | "withheld" | "decimals_unknown" | "price_scale_mismatch" | "balance_unavailable" | "token_unknown" | "negative_amount" | "price_read_failed" | "lp_value_below_precision" | "lp_state_invalid" | "lp_history_reader_unavailable" | "lp_history_not_derived" | "lp_history_not_walked" | "lp_history_not_covered" | "lp_state_unavailable" | "lp_history_read_failed" | "lp_history_timed_out" | null;
+                                lp_value?: components["schemas"]["LendingBackstopLPValue"];
                             }[];
                             /** @description Sum of the tiers' `tokens_usd`; null when no tier is valued. */
                             total_usd?: string | null;
-                            /** @description True when `total_usd` leaves out a tier with no `tokens_usd`; the total is then a floor. */
+                            /** @description True when `total_usd` leaves something out, as `excluded` names: a tier with no `tokens_usd`, or the other leg of a Comet LP tier valued at its floor. The total is then a floor (at the XLM market price for an XLM-quoted LP floor, as for a plain XLM tier). */
                             lower_bound?: boolean;
+                            /** @description What `total_usd` leaves out, per tier; null when the backstop is unavailable. */
+                            excluded?: {
+                                /** @enum {string|null} */
+                                tier: "FirstLoss" | "SecondLoss" | "ThirdLoss" | null;
+                                /** @enum {string} */
+                                part: "tier" | "lp_non_quote_leg";
+                                /** @description The tier's `usd_reason` for `tier`; `floor_counts_quote_leg_only` for `lp_non_quote_leg`. */
+                                reason: string;
+                            }[] | null;
                         };
                     };
                 };
@@ -21788,6 +21916,8 @@ export interface operations {
                      *             "bid_usd": "125.40",
                      *             "bid_usd_lower_bound": false,
                      *             "bid_unvalued": [],
+                     *             "lot_partial": [],
+                     *             "bid_partial": [],
                      *             "valued_at": "current"
                      *           }
                      *         ],
@@ -21849,6 +21979,10 @@ export interface operations {
                                 bid_usd: string | null;
                                 bid_usd_lower_bound: boolean;
                                 bid_unvalued: components["schemas"]["LendingAuctionUnvaluedLeg"][];
+                                /** @description Comet LP legs `lot_usd` counts at their floor, leaving out the pool's other leg. */
+                                lot_partial?: components["schemas"]["LendingAuctionUnvaluedLeg"][];
+                                /** @description Comet LP legs `bid_usd` counts at their floor, leaving out the pool's other leg. */
+                                bid_partial?: components["schemas"]["LendingAuctionUnvaluedLeg"][];
                                 /**
                                  * @description Today's price and reserve rates, not the price at start or fill.
                                  * @enum {string}

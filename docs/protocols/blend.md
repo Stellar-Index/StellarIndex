@@ -636,6 +636,51 @@ the lake event breakdown + `events_24h`) and back the "Backstop volume
 > `distribute` topic collides with this Backstop's own `distribute`
 > event above). See [`docs/protocols/blend_emitter.md`](blend_emitter.md).
 
+## Backstop LP value: `lp_value` on `GET /v1/lending/pools/{pool}/backstop`
+
+The Blend V2 backstop holds shares of the Comet BLND:USDC pool `CAS3FL6T…`, and the BLNT backstop's LP tiers hold
+shares of `CDQMIKIH…` (BLNT/USDC) and `CA5HX3D4…` (BLNT/XLM). The tier's token is read from the backstop's storage,
+and a tier whose token is one of these three curated pools carries `lp_value`, computed by `internal/cometlp` (formulas and the contract's rounding:
+[`docs/operations/wasm-audits/comet.md`](../operations/wasm-audits/comet.md#storage-layout-lp-valuation)) from the
+pool's `AllRecordData`, `TotalShares` and instance at the close of the newest UTC hour `lending_state_hourly` has
+closed (`lp_value.hour`). The tier's tokens are today's `PoolBalance`; the pool state is that hour's.
+
+- `floor` counts only the quote leg (USDC or XLM). It is what `exit_pool` pays at that state, never more. In USD it
+  uses `min(1, P)` for USDC, a lower bound of the price, and the market price for XLM, so an XLM floor is a floor
+  at the XLM price. `implied` divides it by the quote weight (×5 at 80/20); it assumes the pool is at arbitrage
+  equilibrium, is always approximate, and is display only.
+- `marked` prices both legs and needs a price of BLND or BLNT that excludes these pools' trades. The `comet` source
+  is an exchange included in the VWAP (`internal/sources/external/registry.go`), so the BLND and BLNT prices include
+  these pools' own trades, and a divergence check against them passes by construction. `marked` is therefore null
+  (`no_independent_price`).
+- The headline is always the floor: `tokens_usd`, `total_usd` and auction legs use it, truncated to cents, and
+  `implied` feeds no total, because one hour-close sample is movable by a single-sided swap and `implied` scales that
+  move by `1/w_q`. A USDC floor is a lower bound (`lower_bound`); an XLM floor is a floor at the XLM market price
+  (`floor_at_quote_market_price`). A total that sums an LP floor is a `lower_bound` and `excluded` names the other
+  leg it leaves out (`floor_counts_quote_leg_only`), as it names each unvalued tier.
+- A frozen pool serves `floor` only (`pool_frozen`).
+- The response is `stale` when the lending state history ends more than 2 h ago, since the tier's tokens are
+  current and the pool state is the history's newest closed hour.
+- Not manipulation-proof: one swap held across an hour boundary moves that hour's state at a cost of about
+  `2·fee·Δ`. The daily lower median of the 24 hour-close values, which raises that cost, belongs to the later
+  backstop rollup; this route serves one hour.
+- Nothing unknown is served as zero. Each null carries a reason: `lp_history_not_walked` (the pool's keys were
+  never walked on this host), `lp_history_not_covered` (the hour is past the watermark), `lp_history_not_derived`,
+  `lp_state_unavailable`, `lp_state_invalid`, `lp_history_timed_out` or `lp_history_read_failed` (both also
+  degrade the response), or the quote price's reason. A pool read waits at most 3 s, so a slow lake leaves every
+  other field served.
+- A positive value below 1e-7 USD is `"0"` with `lp_value_below_precision`. `pool_depleted` is true when the pool's
+  quote-leg balance is below one whole quote token while its LP supply is positive, and `pool_quote_balance` and
+  `pool_total_shares` give the pool's own figures. At the lake tip the Blend pool holds 0.4351707 USDC and
+  427.4375264 BLND against 186,208,326,131,163,363,413.5993981 LP, so the V2 backstop's ~3.9e11 LP floor is about
+  9.2e-10 USDC and is served as `0`. That state follows the Comet pool exploit of 25 August 2026 (the pool's
+  v1.0.0 same-asset swap fault, fixed upstream in Comet v1.1.0).
+- The v1.0 Blend pool can hold tokens beyond its records until someone calls `gulp`; the records are what an exit
+  pays, so that upside is not counted.
+- Auction backstop-token legs on `/auctions` are valued by the same function (`*_partial` names each LP floor leg). The Blend V1
+  backstop stays excluded (`blend_v1_unsupported`), and `/v1/lending/protocols` backstop totals still leave LP
+  tiers out (`lp_share_unvalued`).
+
 ## Emission data inventory
 
 What the repo can establish about BLND emission data without the lake, read

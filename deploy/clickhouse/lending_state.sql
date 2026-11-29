@@ -46,11 +46,45 @@
 --      so expect up to one row per key per active hour: about 20,000
 --      AllRecordData and 20,000 TotalShares rows for the Blend pool and
 --      under 1,000 per key for each BLNT pool; steady state is at most 48
---      rows per pool-day. A failed walk keeps no cursor: re-run it from the
---      failed window's start.
+--      rows per pool-day.
+--      A window the client times out on (one 300 s ReadTimeout covers a
+--      whole query) or that hits the memory limit is derived as halves,
+--      logged, down to 3,125 ledgers; any other error stops the walk.
+--      The walk is resumable. After each finished window it records each
+--      pool's progress, entry_history_watermark row
+--      'lending_state_walk_progress:v1:<pool>': the last ledger derived
+--      contiguously from the pool's creation. Progress starts only in a walk
+--      that begins at or below the creation ledger and only ever continues
+--      from progress+1, so it never covers a gap. If the walk stops, re-run
+--      the SAME command (same -from, no -to): it logs "scoped walk from N:
+--      resuming an unfinished walk" and continues from progress+1. A -from
+--      above progress+1 neither
+--      advances progress nor marks. Only an unfinished walk resumes: with
+--      -to, another contract in scope, or a pool already marked walked,
+--      the run re-derives from -from (it logs which). The last step of a run whose progress
+--      reaches the watermark read at its start marks the pool walked:
+--      row 'lending_state_walked:v1:<pool>'. Neither row is the shared
+--      cursor. The history reader refuses a pool created at or below the
+--      watermark that has no marker, so a partial walk is never served.
+--      If the timer ran between two attempts, it derived these pools'
+--      keys above its own watermark (every curated Comet pool is in the
+--      registry), but the resumed walk does not rely on that: it runs from
+--      progress+1 to the watermark at its own start, rewriting that range.
+--      The main pass keeps the same progress per window while it is in step,
+--      so after the marker it extends both. v1 names the captured key set
+--      (instance, AllRecordData, TotalShares); a release that changes it
+--      bumps the version, and every pool then needs this walk again.
 --   4. systemctl start lending-state.timer
---   5. ch-entry-history -lending-only -prove exits 0; until a pool is
---      walked it says "not walked yet", and the history reader refuses it.
+--   5. ch-entry-history -lending-only -prove exits 0; it prints each Comet
+--      pool's walked marker and its walk progress against the watermark,
+--      and until a pool is walked it says "not walked yet", and the history
+--      reader refuses it.
+--
+-- Hosts that ran the scoped walk before this release have the rows but no
+-- marker and no progress row. Nothing trusts those rows: step 3 must start at
+-- each pool's creation ledger once (steps 2-5), resuming as above if it
+-- stops. The interest pass needs no step: no Comet pool feeds
+-- lending_interest_hourly.
 --
 -- The same run then extends lending_interest_hourly once that pass has been
 -- initialised (see lending_interest.sql's runbook); it is keyed, seeded and

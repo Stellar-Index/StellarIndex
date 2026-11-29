@@ -28,7 +28,8 @@ func (r *stubBLNTAuctionReader) LendingAuctions(context.Context, string, int, ti
 }
 
 // TestLendingPoolAuctions_BLNTShareBidWithheld: the mainnet BLNT interest auction bids the BLNT/XLM Comet pool share. With a
-// price row present for that share it is still withheld as lp_share_unvalued, because its tier is an LP-share tier; a bid leg in
+// price row present for that share it is still not valued at that price, because its tier is an LP-share tier valued only from
+// the pool's state, which this explorer cannot read; a bid leg in
 // the plain XLM tier's token is valued, so the side is a lower bound; a token no tier names is leg_kind_unknown.
 func TestLendingPoolAuctions_BLNTShareBidWithheld(t *testing.T) {
 	const share = "CA5HX3D47PQZWC2E7VWXCKH4534P2NOJEOIXAWU47MI4QV2FQUYY3FLC" // BLNT/XLM Comet V1.1 pool (docs/protocols/blnt.md)
@@ -71,8 +72,8 @@ func TestLendingPoolAuctions_BLNTShareBidWithheld(t *testing.T) {
 	for _, l := range a.BidUnvalued {
 		got[l.Asset] = l.Kind + "/" + l.Reason
 	}
-	if len(got) != 2 || got[share] != "backstop_token/lp_share_unvalued" || got[stray] != "backstop_token/leg_kind_unknown" {
-		t.Errorf("bid_unvalued = %+v, want the share as lp_share_unvalued and the stray token as leg_kind_unknown", a.BidUnvalued)
+	if len(got) != 2 || got[share] != "backstop_token/lp_history_reader_unavailable" || got[stray] != "backstop_token/leg_kind_unknown" {
+		t.Errorf("bid_unvalued = %+v, want the share unvalued without a pool state reader and the stray token as leg_kind_unknown", a.BidUnvalued)
 	}
 }
 

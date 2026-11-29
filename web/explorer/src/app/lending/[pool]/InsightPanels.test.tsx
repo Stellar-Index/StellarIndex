@@ -127,6 +127,75 @@ describe('BackstopPanel', () => {
     expect(screen.getByText('$3.00')).toBeTruthy();
     expect(screen.getAllByRole('meter')).toHaveLength(2);
   });
+
+  const lpTier = (pool: string, quoteBalance: string, depleted: boolean) => ({
+    tier: null,
+    tokens: '3944917012935800',
+    tokens_usd: '0.00',
+    shares: '3500000000000000',
+    queued_shares: '0',
+    queued_pct: 0,
+    backstop_asset: null,
+    backstop_token: null,
+    take_rate_weight: null,
+    lp_value: {
+      pool,
+      quote_token: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+      pool_quote_balance: quoteBalance,
+      pool_depleted: depleted,
+    },
+  });
+
+  it('renders an LP tier as an at-least figure and states a depleted Blend pool', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        pool: POOL,
+        available: true,
+        take_rate: '2000000',
+        config_decimals: 7,
+        tiers: [
+          lpTier(
+            'CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM',
+            '0.4351707',
+            true,
+          ),
+        ],
+      },
+    });
+    wrap(<BackstopPanel pool={POOL} />);
+    expect(
+      await screen.findByText(/only the pool's\s+USDC side is counted/),
+    ).toBeTruthy();
+    expect(screen.getByText(/^≥\$0/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Backstop token pool is depleted: it holds 0\.4351707 USDC\. This follows the Comet pool exploit of 25 August 2026\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it('names the exploit only for the Blend pool', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        pool: POOL,
+        available: true,
+        take_rate: '2000000',
+        config_decimals: 7,
+        tiers: [
+          lpTier(
+            'CDQMIKIHKA5UY3FQJ2UDTLNX3GOPD3GPNZWSPTOBVOHEUMQJQXOPC7Y3',
+            '0.5',
+            true,
+          ),
+        ],
+      },
+    });
+    wrap(<BackstopPanel pool={POOL} />);
+    expect(
+      await screen.findByText(/Backstop token pool is depleted/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/exploit/)).toBeNull();
+  });
 });
 
 describe('AuctionsPanel', () => {
