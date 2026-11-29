@@ -477,7 +477,7 @@ func TestPriceSourceContributions_Migration0169(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	bucket := time.Now().UTC().Truncate(time.Microsecond)
-	assertThreeWindowsStayDistinct(t, ctx, db, store, bucket)
+	assertThreeWindowsStayDistinct(t, ctx, db, bucket)
 	assertOldBinaryInsertStillWorks(t, ctx, db, bucket)
 	assertMissingWindowWritesNothing(t, ctx, db, store, bucket)
 	assertRetentionPolicyDisabled(t, ctx, db)
@@ -518,24 +518,36 @@ func assertContributionChunkCompressed(t *testing.T, ctx context.Context, db *sq
 	}
 }
 
-func assertThreeWindowsStayDistinct(t *testing.T, ctx context.Context, db *sql.DB, store *timescale.Store, bucket time.Time) {
+// writer169Insert is the contributions writer's statement as it stood at schema 169 (before 0243's truncation columns), so the
+// 0169 assertions keep exercising that release's writer against that release's schema.
+const writer169Insert = `
+	INSERT INTO price_source_contributions (
+	    asset_id, quote_id, window_seconds, bucket, source,
+	    weight, volume_usd, trade_count
+	)
+	VALUES ($1, $2, $3, $4, $5, $6::numeric, $7::numeric, $8)
+	ON CONFLICT (asset_id, quote_id, window_seconds, source, bucket) DO UPDATE SET
+	    weight       = EXCLUDED.weight,
+	    volume_usd   = EXCLUDED.volume_usd,
+	    trade_count  = EXCLUDED.trade_count`
+
+func assertThreeWindowsStayDistinct(t *testing.T, ctx context.Context, db *sql.DB, bucket time.Time) {
 	t.Helper()
 	// One tick, as the orchestrator writes it: the three windows in
 	// order, each stamped a few microseconds after the last.
-	ethRow := func(w time.Duration, at time.Time, weight float64) []timescale.PriceSourceContribution {
-		return []timescale.PriceSourceContribution{{
-			AssetID: "crypto:ETH", QuoteID: "fiat:USD", Window: w, Bucket: at,
-			Source: "kraken", Weight: strconv.FormatFloat(weight, 'f', -1, 64), TradeCount: 2,
-		}}
+	ethRow := func(w time.Duration, at time.Time, weight float64) error {
+		_, err := db.ExecContext(ctx, writer169Insert, "crypto:ETH", "fiat:USD", int64(w/time.Second), at.UTC(), "kraken",
+			strconv.FormatFloat(weight, 'f', -1, 64), nil, 2)
+		return err
 	}
 	for i, w := range []time.Duration{5 * time.Minute, time.Hour, 24 * time.Hour} {
 		// A first write with a wrong weight, then the same (window, bucket)
 		// again: the window-aware ON CONFLICT arm must update it in place.
 		at := bucket.Add(time.Duration(i) * time.Microsecond)
-		if err := store.InsertPriceSourceContributions(ctx, ethRow(w, at, 0.01)); err != nil {
+		if err := ethRow(w, at, 0.01); err != nil {
 			t.Fatalf("insert window %s: %v", w, err)
 		}
-		if err := store.InsertPriceSourceContributions(ctx, ethRow(w, at, float64(i+1)/4)); err != nil {
+		if err := ethRow(w, at, float64(i+1)/4); err != nil {
 			t.Fatalf("upsert window %s: %v", w, err)
 		}
 	}
@@ -543,7 +555,7 @@ func assertThreeWindowsStayDistinct(t *testing.T, ctx context.Context, db *sql.D
 
 	// While 0026's key survives (release N), a second window on an
 	// occupied bucket must FAIL, not overwrite the other window's row.
-	if err := store.InsertPriceSourceContributions(ctx, ethRow(5*time.Minute, bucket.Add(time.Microsecond), 0.9)); err == nil {
+	if err := ethRow(5*time.Minute, bucket.Add(time.Microsecond), 0.9); err == nil {
 		t.Error("a 5m row on the 1h row's bucket was accepted; it must be refused while the 0026 key stands")
 	}
 	assertLatestPerWindow(t, ctx, db, map[int64]float64{300: 0.25, 3600: 0.5, 86400: 0.75})

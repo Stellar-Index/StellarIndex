@@ -40,6 +40,8 @@ type FXStore interface {
 type Cache interface {
 	Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
 	Get(ctx context.Context, key string) *redis.StringCmd
+	// MGet reads a value with the qualifiers written in its MULTI/EXEC as one snapshot.
+	MGet(ctx context.Context, keys ...string) *redis.SliceCmd
 	// TxPipelined writes a served value with its provenance and observed-at stamp (and composite meta) in one MULTI/EXEC so no reader sees one without the other; the freeze path extends TTLs through it too.
 	TxPipelined(ctx context.Context, fn func(redis.Pipeliner) error) ([]redis.Cmder, error)
 }
@@ -240,6 +242,10 @@ type ContributionRecord struct {
 	// Splitting a pre-filter total by post-filter weights would over-attribute dollars when outliers drop, so the
 	// sink persists this and volume_usd matches what VWAP saw.
 	SourceUSDVolume map[string]*big.Rat
+
+	// Coverage is the window coverage of the trades behind the record: when truncated, its volumes and counts are those of the
+	// covered slice only, a lower bound for the window, and the sink must store the mark with them.
+	Coverage cachekeys.WindowCoverage
 }
 
 // DivergenceRefresher keeps `div:<base>/<quote>` populated (production: [internal/divergence.Service]); ourPrice is the pair's shortest-window VWAP. RefreshPinnedPair serves a frozen pair, whose cached VWAP is the pinned last-known-good: references refresh but no verdict is reached against it.
@@ -830,7 +836,7 @@ func (o *Orchestrator) decideBucket(
 		return nil, fmt.Errorf("vwap %s %v: %w", pair.String(), window, err)
 	}
 
-	o.flushContributions(ctx, pair, window, trades, tradeUSD, weights)
+	o.flushContributions(ctx, pair, window, trades, tradeUSD, weights, coverage)
 
 	// Phase 1 anomaly evaluation BEFORE the cache write (class deviation + source count). On freeze the previous value stays in cache and a marker is emitted so flags.frozen=true.
 	// evaluateAndMaybeFreeze stands down while THIS window holds an active freeze, leaving the Phase 2 lifecycle the sole release authority.
@@ -881,7 +887,7 @@ func (o *Orchestrator) decideBucket(
 		score:    conf.Score,
 		confOK:   confOK,
 		// Only a published bucket becomes an edge or leg, which keeps a dust pair out of the graph.
-		edge: newEdgeQuote(pair, vwap, conf, confOK, trades),
+		edge: newEdgeQuote(pair, vwap, conf, confOK, trades, coverage),
 		leg:  o.newLegRef(pair, window, vwap, trades, proxied),
 	}
 	if err := o.publishDirect(ctx, pair, window, pub, bucketEnd, now); err != nil {
@@ -1656,6 +1662,7 @@ func (o *Orchestrator) flushContributions(
 	trades []canonical.Trade,
 	tradeUSD map[string]*big.Rat,
 	weights map[string]int64,
+	coverage cachekeys.WindowCoverage,
 ) {
 	if o.cfg.ContributionSink == nil {
 		return
@@ -1696,6 +1703,7 @@ func (o *Orchestrator) flushContributions(
 		ComputedAt:      o.clock().UTC(),
 		Contributions:   contributions,
 		SourceUSDVolume: sourceUSD,
+		Coverage:        coverage,
 	}); err != nil {
 		// Non-fatal to the tick (the VWAP is already published), but a
 		// lost bucket must be visible, not a Debug line.

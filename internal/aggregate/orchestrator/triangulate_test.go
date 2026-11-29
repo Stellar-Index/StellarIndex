@@ -603,7 +603,7 @@ func TestTriangulate_RefusedLegIsNotReadBackFromCache(t *testing.T) {
 			if err := o.Tick(ctx); err != nil {
 				t.Fatalf("Tick: %v", err)
 			}
-			if _, outcome := o.legPriceFromCache(ctx, chain, leg1, window); outcome == "" {
+			if _, _, outcome := o.legPriceFromCache(ctx, chain, leg1, window); outcome == "" {
 				t.Error("legPriceFromCache served the leg's cached value on a tick its refresh refused it")
 			}
 			targetKey := cachekeys.VWAP(target.Base, target.Quote, window).String()

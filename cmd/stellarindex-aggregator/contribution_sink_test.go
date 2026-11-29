@@ -7,6 +7,7 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate"
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/orchestrator"
+	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
@@ -48,6 +49,25 @@ func TestContributionRows_CarryTheRecordsWindow(t *testing.T) {
 		}
 		if rows[0].VolumeUSD == nil || *rows[0].VolumeUSD != "1200.000000000000000000" || rows[1].VolumeUSD != nil {
 			t.Errorf("window %s: volume_usd mapping changed: %v / %v", window, rows[0].VolumeUSD, rows[1].VolumeUSD)
+		}
+	}
+}
+
+// A truncated window's breakdown carries the mark and covered_from on every row; a complete one carries neither.
+func TestContributionRows_CarryTheWindowsTruncation(t *testing.T) {
+	from := time.Date(2026, 11, 29, 11, 58, 30, 0, time.UTC)
+	contribs := []aggregate.SourceContribution{{Source: "a", Weight: big.NewRat(1, 2), TradeCount: 1}, {Source: "b", Weight: big.NewRat(1, 2), TradeCount: 1}}
+	for _, r := range contributionRows(orchestrator.ContributionRecord{
+		Window: time.Hour, Contributions: contribs,
+		Coverage: cachekeys.WindowCoverage{Truncated: true, CoveredFrom: from},
+	}) {
+		if !r.Truncated || r.CoveredFrom == nil || !r.CoveredFrom.Equal(from) {
+			t.Errorf("truncated record row %s: truncated=%v covered_from=%v, want true %s", r.Source, r.Truncated, r.CoveredFrom, from)
+		}
+	}
+	for _, r := range contributionRows(orchestrator.ContributionRecord{Window: time.Hour, Contributions: contribs}) {
+		if r.Truncated || r.CoveredFrom != nil {
+			t.Errorf("complete record row %s carries a truncation mark", r.Source)
 		}
 	}
 }

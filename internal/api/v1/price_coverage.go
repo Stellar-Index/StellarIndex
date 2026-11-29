@@ -18,7 +18,7 @@ type CachedVWAP struct {
 	// served long after this, so it is the only honest observed_at.
 	ObservedAt time.Time
 	// Coverage is how much of its window the value read; nil when
-	// unknown (a composite, or no readable coverage stamp).
+	// unknown (a composite with a leg of unknown coverage, or no readable coverage stamp).
 	Coverage *cachekeys.WindowCoverage
 }
 
