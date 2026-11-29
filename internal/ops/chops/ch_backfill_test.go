@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/config"
 	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
@@ -268,9 +269,9 @@ func TestAdvanceInvocationsAfterWalk(t *testing.T) {
 	t.Cleanup(func() { advanceInvocationsWatermark = orig })
 	var calls [][2]uint32
 	result := error(nil)
-	advanceInvocationsWatermark = func(_ context.Context, _ string, from, thru uint32) error {
+	advanceInvocationsWatermark = func(_ context.Context, _ string, from, thru uint32) (uint64, error) {
 		calls = append(calls, [2]uint32{from, thru})
-		return result
+		return 0, result
 	}
 	rangePlan := backfillPlan{lo: 50_457_424, hi: 50_957_423}
 	ctx := context.Background()
@@ -294,6 +295,36 @@ func TestAdvanceInvocationsAfterWalk(t *testing.T) {
 	result = errors.New("dial tcp: refused")
 	if err := advanceInvocationsAfterWalk(ctx, "x", scopeInvocations, rangePlan); err == nil {
 		t.Fatal("a lake error passed")
+	}
+}
+
+// -invocations-only must not write a commit marker for a ledger whose other tables were never derived.
+func TestRequireDerivedLedgers(t *testing.T) {
+	orig := invocationsLedgersHeld
+	t.Cleanup(func() { invocationsLedgersHeld = orig })
+	held := map[uint32]time.Time{10: {}, 11: {}, 12: {}}
+	invocationsLedgersHeld = func(_ context.Context, _ string, seqs []uint32) (map[uint32]time.Time, error) {
+		out := map[uint32]time.Time{}
+		for _, s := range seqs {
+			if v, ok := held[s]; ok {
+				out[s] = v
+			}
+		}
+		return out, nil
+	}
+	ctx := context.Background()
+	if err := requireDerivedLedgers(ctx, "x", scopeInvocations, backfillPlan{lo: 10, hi: 12}, false); err != nil {
+		t.Fatalf("all held: %v", err)
+	}
+	gap := backfillPlan{lo: 10, hi: 13}
+	if err := requireDerivedLedgers(ctx, "x", scopeInvocations, gap, false); err == nil || !strings.Contains(err.Error(), "first 13") {
+		t.Fatalf("ledger 13 has no row: err = %v", err)
+	}
+	if err := requireDerivedLedgers(ctx, "x", scopeInvocations, backfillPlan{lo: 10, hi: 20, keep: map[uint32]struct{}{10: {}, 12: {}}}, false); err != nil {
+		t.Fatalf("targeted plan over held ledgers: %v", err)
+	}
+	if requireDerivedLedgers(ctx, "x", scopeAll, gap, false) != nil || requireDerivedLedgers(ctx, "x", scopeInvocations, gap, true) != nil {
+		t.Fatal("only an -invocations-only write is guarded")
 	}
 }
 

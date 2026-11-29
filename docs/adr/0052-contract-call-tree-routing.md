@@ -13,7 +13,7 @@ superseded_by: null
 
 A `ContractCallDecoder` decodes an `InvokeContract` call's arguments for contracts whose payload is only in the call (Band `relay()`, Soroswap router swaps). Router traffic mostly arrives as a sub-invocation of an aggregator, so top-level-only routing missed it. The lake holds no `fn_call` diagnostic events, but each op's auth tree is in `stellar.operations.body_xdr` for all history.
 
-**Correction.** "No `fn_call` diagnostic events" was true of the ClickHouse lake, not of the archive. Our Galexie objects carry `fn_call`, `fn_return`, `error`, `core_metrics` and `log` diagnostic events for the whole Soroban era, from ledger 50,457,424 (protocol 20) to the tip, and the lake sink dropped them. The sink now writes the executed call tree to `stellar.contract_invocations`, and `ch-backfill -invocations-only` loads history. That table is node-local execution trace, not consensus-hashed. This ADR's routing is unchanged: the dispatcher still walks the auth tree.
+**Correction.** "No `fn_call` diagnostic events" was true of the ClickHouse lake, not of the archive. A read-only probe of 11 sampled 200-ledger ranges across the Soroban era, from ledger 50,457,424 (protocol 20) to the tip (protocol 30), found `fn_call`, `fn_return`, `error`, `core_metrics` and `log` diagnostic events in our Galexie objects in every range; the lake sink dropped them. The sink now writes the executed call tree to `stellar.contract_invocations`, and `ch-backfill -invocations-only` loads history. That table is node-local execution trace, not consensus-hashed. This ADR's routing is unchanged: the dispatcher still walks the auth tree.
 
 ## Decision
 

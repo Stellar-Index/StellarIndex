@@ -33,7 +33,7 @@ func chBackfill(args []string) error {
 	flushEvery := fs.Int("flush-every", 500, "flush to ClickHouse every N ledgers (per worker)")
 	parallel := fs.Int("parallel", 1, "number of concurrent range-walkers")
 	changesOnly := fs.Bool("changes-only", false, "write only the ledgers row (the per-ledger commit marker) and ledger_entry_changes; skips txs/ops/results/participants/events/supply flows. For re-deriving entry-change ordinals without rewriting the other Tier-1 tables")
-	invocationsOnly := fs.Bool("invocations-only", false, "write only the ledgers row (the commit marker, carrying invocation_count) and contract_invocations; skips every other Tier-1 table. For loading the executed call history; a -from/-to run also advances the contract_invocations watermark")
+	invocationsOnly := fs.Bool("invocations-only", false, "write only the ledgers row (the commit marker, carrying the invocation census) and contract_invocations; skips every other Tier-1 table and refuses ledgers with no ledgers row. A -from/-to run then tries the contract_invocations watermark and prints WATERMARK=advanced|not_advanced on stdout")
 	heartbeat := fs.String("heartbeat", "", "node_exporter textfile path for the liveness/progress gauges (C6-020). Empty = "+opsutil.DefaultTextfileDir+"/ops_job_ch_backfill.prom when that directory exists (r1), otherwise no heartbeat at all")
 	ledgersFile := fs.String("ledgers", "", "file of ledger sequences to re-derive instead of -from/-to: one per line, # comments, each >= 2, at most "+strconv.Itoa(maxTargetedLedgers)+" distinct. Only the listed ledgers are written; neighbours sharing a galexie object are decoded and skipped")
 	listUpgrades := fs.Bool("list-upgrade-ledgers", false, "with -dry-run: print to stdout, in -ledgers file format, every walked ledger (-from/-to or -ledgers) whose close meta carries a ledger upgrade, each annotated with its upgrade entry-change count. Writes nothing")
@@ -85,6 +85,9 @@ func chBackfill(args []string) error {
 		return runListUpgradeLedgers(ctx, lsCfg, plan, *parallel, streamBucket, prog)
 	}
 
+	if err := requireDerivedLedgers(ctx, *chAddr, scope, plan, dryRun); err != nil {
+		return fmt.Errorf("ch-backfill: %w", err)
+	}
 	worker := backfillWorker{
 		stream: ledgerstream.Stream, lsCfg: lsCfg, passphrase: cfg.Stellar.Passphrase(),
 		scope: scope, plan: plan, loss: &extractLoss{}, logProgress: prog.record,
@@ -289,6 +292,9 @@ type extractSink interface {
 // clickhouseSinkOpener opens one Sink per worker; clickhouse.Open pins the stellar database.
 func clickhouseSinkOpener(chAddr string, flushEvery int) func(context.Context) (extractSink, error) {
 	return func(ctx context.Context) (extractSink, error) {
+		if err := clickhouse.EnsureContractInvocationsSchema(ctx, chAddr); err != nil {
+			return nil, err
+		}
 		s, err := clickhouse.Open(ctx, chAddr, flushEvery)
 		if err != nil {
 			return nil, err

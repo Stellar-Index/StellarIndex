@@ -28,6 +28,9 @@ func TestClickHouseContractInvocations_RoundTripAndWatermark(t *testing.T) {
 			LedgerSeq: seq, CloseTime: closeTime, LedgerHash: "aa", PrevHash: "bb", ProtocolVersion: 21,
 			BucketListHash: "cc", TotalCoins: 1, FeePool: 1, BaseFee: 100, BaseReserve: 5_000_000, InvocationCount: calls,
 		}}
+		if seq == base+2 {
+			ext.Ledger.InvocationTruncatedTxs = 1
+		}
 		for i := range calls {
 			ext.Invocations = append(ext.Invocations, chstore.ContractInvocationRow{
 				LedgerSeq: seq, CloseTime: closeTime, TxHash: "tx", TxIndex: 0, CallIndex: i, Depth: uint16(i),
@@ -84,21 +87,26 @@ func TestClickHouseContractInvocations_RoundTripAndWatermark(t *testing.T) {
 		}
 		return wm
 	}
-	if err := chstore.AdvanceInvocationsWatermark(ctx, addr, base, base+2); !errors.Is(err, chstore.ErrEntryHistorySkippedPrefix) {
+	seedWM := func(thru uint32) {
+		t.Helper()
+		if err := conn.Exec(ctx, `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`,
+			chstore.InvocationsWatermarkName, thru); err != nil {
+			t.Fatalf("seed watermark: %v", err)
+		}
+	}
+	if _, err := chstore.AdvanceInvocationsWatermark(ctx, addr, base, base+2); !errors.Is(err, chstore.ErrEntryHistorySkippedPrefix) {
 		t.Fatalf("first advance above the Soroban start = %v, want ErrEntryHistorySkippedPrefix", err)
 	}
 	if wm := readWM(); wm != 0 {
 		t.Fatalf("watermark = %d after a refused advance", wm)
 	}
-	if err := conn.Exec(ctx, `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`,
-		chstore.InvocationsWatermarkName, base-1); err != nil {
-		t.Fatalf("seed watermark: %v", err)
-	}
-	if err := chstore.AdvanceInvocationsWatermark(ctx, addr, base, base+2); err != nil {
+	seedWM(base - 1)
+	truncated, err := chstore.AdvanceInvocationsWatermark(ctx, addr, base, base+2)
+	if err != nil {
 		t.Fatalf("advance over a matched window: %v", err)
 	}
-	if wm := readWM(); wm != base+2 {
-		t.Fatalf("watermark = %d, want %d", wm, base+2)
+	if wm := readWM(); wm != base+2 || truncated != 1 {
+		t.Fatalf("watermark = %d truncated = %d, want %d and 1 (a labelled truncation advances and is counted)", wm, truncated, base+2)
 	}
 
 	// Rows short of the census: refused.
@@ -110,26 +118,64 @@ func TestClickHouseContractInvocations_RoundTripAndWatermark(t *testing.T) {
 	if err := sink.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := chstore.AdvanceInvocationsWatermark(ctx, addr, base+3, base+3); !errors.Is(err, chstore.ErrInvocationCensusShortfall) {
-		t.Fatalf("advance over a short window = %v, want ErrInvocationCensusShortfall", err)
+	refused := func(what string, from uint32) {
+		t.Helper()
+		before := readWM()
+		if _, err := chstore.AdvanceInvocationsWatermark(ctx, addr, from, from); !errors.Is(err, chstore.ErrInvocationCensusShortfall) {
+			t.Fatalf("advance over %s = %v, want ErrInvocationCensusShortfall", what, err)
+		}
+		if wm := readWM(); wm != before {
+			t.Fatalf("watermark moved %d -> %d over %s", before, wm, what)
+		}
 	}
-	if wm := readWM(); wm != base+2 {
-		t.Fatalf("watermark = %d after a refusal, want %d", wm, base+2)
-	}
+	refused("rows short of the census", base+3)
 
-	// A ledger written by a binary that does not count reads NULL: not derived, so no advance.
-	if err := conn.Exec(ctx, `INSERT INTO stellar.entry_history_watermark (name, thru_ledger) VALUES (?, ?)`,
-		chstore.InvocationsWatermarkName, base+9); err != nil {
-		t.Fatalf("seed watermark: %v", err)
-	}
+	// A ledger written by a binary that does not count reads NULL: not derived.
+	seedWM(base + 9)
 	if err := conn.Exec(ctx, `INSERT INTO stellar.ledgers (ledger_seq, close_time, ledger_hash, prev_hash, protocol_version)
 		VALUES (?, ?, 'aa', 'bb', 21)`, base+10, closeTime); err != nil {
 		t.Fatalf("insert underived ledger: %v", err)
 	}
-	if err := chstore.AdvanceInvocationsWatermark(ctx, addr, base+10, base+10); !errors.Is(err, chstore.ErrInvocationCensusShortfall) {
-		t.Fatalf("advance over an underived ledger = %v, want ErrInvocationCensusShortfall", err)
+	refused("an underived ledger", base+10)
+
+	// base+20: a successful InvokeContract tx with no diagnostics (the export lacked them). base+30: a re-derive that
+	// moved a call to another callee, so FINAL keeps two rows at one identity.
+	missing := ledger(base+20, 0)
+	missing.Ledger.InvocationMissingTxs = 1
+	phantom := ledger(base+30, 1)
+	moved := phantom.Invocations[0]
+	moved.CalleeContract = "COTHERCALLEE"
+	for _, ext := range []chstore.LedgerExtract{missing, phantom, {Ledger: phantom.Ledger, Invocations: []chstore.ContractInvocationRow{moved}}} {
+		if err := sink.Add(ctx, ext); err != nil {
+			t.Fatal(err)
+		}
+		if err := sink.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if wm := readWM(); wm != base+9 {
-		t.Fatalf("watermark = %d after a refusal, want %d", wm, base+9)
+	seedWM(base + 19)
+	refused("a missing-diagnostics tx", base+20)
+	seedWM(base + 29)
+	refused("a call stored under two callees", base+30)
+}
+
+// The live sink and ch-backfill apply the schema themselves; a second apply is a no-op.
+func TestEnsureContractInvocationsSchema_Idempotent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	addr := clickhouseAddr(t)
+	for i := 0; i < 2; i++ {
+		if err := chstore.EnsureContractInvocationsSchema(ctx, addr); err != nil {
+			t.Fatalf("apply %d: %v", i+1, err)
+		}
+	}
+	var n uint64
+	conn := dialClickHouse(t, ctx, "stellar")
+	if err := conn.QueryRow(ctx, `SELECT count() FROM system.columns WHERE database = 'stellar' AND table = 'ledgers'
+		AND name IN ('invocation_count', 'invocation_truncated_txs', 'invocation_missing_txs')`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("census columns = %d, want 3", n)
 	}
 }

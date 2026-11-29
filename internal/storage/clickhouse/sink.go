@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"sort"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // ---- Row types (1:1 with the Tier-1 schema, ingested_at omitted = DEFAULT) ----
@@ -36,6 +39,10 @@ type LedgerRow struct {
 	BaseReserve             uint32
 	// InvocationCount is the fn_call diagnostic events in the meta, counted apart from row extraction (countFnCalls).
 	InvocationCount uint32
+	// InvocationTruncatedTxs / InvocationMissingTxs count successful txs whose trace lost its tail, or carried no
+	// diagnostics at all (extractInvocations).
+	InvocationTruncatedTxs uint32
+	InvocationMissingTxs   uint32
 }
 
 // TransactionRow mirrors stellar.transactions.
@@ -148,6 +155,11 @@ type ContractInvocationRow struct {
 	Success              uint8
 	InSuccessfulTx       uint8
 	MetaVersion          uint8
+	// TraceTruncated marks every row of a successful tx whose top-level call never returned: the host dropped the
+	// trace's tail, so success=0 there means unknown, not trapped.
+	TraceTruncated uint8
+	// RootReturnVerified, on call 0 only, is 1 when its return value is the one the consensus result hash commits to.
+	RootReturnVerified uint8
 }
 
 // LedgerEntryChangeRow mirrors stellar.ledger_entry_changes.
@@ -261,6 +273,10 @@ type Sink struct {
 	// onFlushed, when set, is told how many ledgers every successful Flush
 	// made durable — whichever path (Add's inline flush, Flush, Close) ran it.
 	onFlushed func(ledgers int)
+	// invocationsFailSoft (live sink): a failed contract_invocations insert is metered and the batch's census written
+	// NULL ("not derived", which ch-backfill repairs) instead of stalling every other lake table behind it.
+	invocationsFailSoft bool
+	invocationsDropped  bool
 
 	ledgers      []LedgerRow
 	txs          []TransactionRow
@@ -275,6 +291,9 @@ type Sink struct {
 
 // SetMaxBufferLedgers caps buffered ledgers before Add drops with ErrBufferFull; 0 (default) is unbounded, right for backfill Sinks that retry the same range.
 func (s *Sink) SetMaxBufferLedgers(n int) { s.maxBufferLedgers = n }
+
+// SetInvocationsFailSoft isolates contract_invocations failures from the rest of the flush (see invocationsFailSoft).
+func (s *Sink) SetInvocationsFailSoft(on bool) { s.invocationsFailSoft = on }
 
 // BufferedLedgers reports how many ledgers are currently buffered (unflushed).
 func (s *Sink) BufferedLedgers() int { return len(s.ledgers) }
@@ -340,7 +359,7 @@ var sinkColumns = map[string][]string{
 		"inner_tx_hash", "fee_account", "fee_bump_fee", "inner_result_code",
 	},
 	"ledger_entry_changes": {"intra_ledger_seq"},
-	"ledgers":              {"invocation_count"},
+	"ledgers":              {"invocation_count", "invocation_truncated_txs", "invocation_missing_txs"},
 }
 
 // checkSchema returns an error naming every sinkTables entry absent from the
@@ -448,7 +467,7 @@ func (s *Sink) Flush(ctx context.Context) error {
 	if err := s.flushSupplyFlows(ctx); err != nil {
 		return err
 	}
-	if err := s.flushInvocations(ctx); err != nil {
+	if err := s.flushInvocationsOrDrop(ctx); err != nil {
 		return err
 	}
 	// ledgers LAST: the commit marker (see Flush).
@@ -472,7 +491,26 @@ func (s *Sink) reset() {
 	s.changes = s.changes[:0]
 	s.supplyFlows = s.supplyFlows[:0]
 	s.invocations = s.invocations[:0]
+	s.invocationsDropped = false
 }
+
+// flushInvocationsOrDrop: in fail-soft mode a failed insert drops the buffered calls, meters every ledger in the batch
+// and leaves their census NULL; otherwise the error stops the flush like any other table's.
+func (s *Sink) flushInvocationsOrDrop(ctx context.Context) error {
+	err := s.flushInvocations(ctx)
+	if err == nil || !s.invocationsFailSoft || ctx.Err() != nil {
+		return err
+	}
+	obs.ChLiveSinkReadUndercountTotal.WithLabelValues(InvocationInsertFailedKind).Add(float64(len(s.ledgers)))
+	slog.Default().Warn("ch sink: contract_invocations insert failed; the batch's census is written NULL (re-derive with ch-backfill -invocations-only)",
+		"ledgers", len(s.ledgers), "first", s.ledgers[0].LedgerSeq, "err", err)
+	s.invocations = s.invocations[:0]
+	s.invocationsDropped = true
+	return nil
+}
+
+// InvocationInsertFailedKind is the undercount kind for ledgers whose call rows a fail-soft sink dropped.
+const InvocationInsertFailedKind = "invocation_insert_failed"
 
 // Close flushes any remaining rows and closes the connection.
 func (s *Sink) Close(ctx context.Context) error {
@@ -485,12 +523,16 @@ func (s *Sink) Close(ctx context.Context) error {
 }
 
 func (s *Sink) flushLedgers(ctx context.Context) error {
-	b, err := s.conn.PrepareBatch(ctx, "INSERT INTO stellar.ledgers (ledger_seq, close_time, ledger_hash, prev_hash, protocol_version, bucket_list_hash, tx_count, op_count, soroban_event_count, classic_trade_effect_count, total_coins, fee_pool, base_fee, base_reserve, invocation_count)")
+	b, err := s.conn.PrepareBatch(ctx, "INSERT INTO stellar.ledgers (ledger_seq, close_time, ledger_hash, prev_hash, protocol_version, bucket_list_hash, tx_count, op_count, soroban_event_count, classic_trade_effect_count, total_coins, fee_pool, base_fee, base_reserve, invocation_count, invocation_truncated_txs, invocation_missing_txs)")
 	if err != nil {
 		return fmt.Errorf("clickhouse: prepare ledgers: %w", err)
 	}
 	for _, r := range s.ledgers {
-		if err := b.Append(r.LedgerSeq, r.CloseTime, r.LedgerHash, r.PrevHash, r.ProtocolVersion, r.BucketListHash, r.TxCount, r.OpCount, r.SorobanEventCount, r.ClassicTradeEffectCount, r.TotalCoins, r.FeePool, r.BaseFee, r.BaseReserve, &r.InvocationCount); err != nil {
+		calls, truncated, missing := &r.InvocationCount, &r.InvocationTruncatedTxs, &r.InvocationMissingTxs
+		if s.invocationsDropped {
+			calls, truncated, missing = nil, nil, nil
+		}
+		if err := b.Append(r.LedgerSeq, r.CloseTime, r.LedgerHash, r.PrevHash, r.ProtocolVersion, r.BucketListHash, r.TxCount, r.OpCount, r.SorobanEventCount, r.ClassicTradeEffectCount, r.TotalCoins, r.FeePool, r.BaseFee, r.BaseReserve, calls, truncated, missing); err != nil {
 			return fmt.Errorf("clickhouse: append ledger %d: %w", r.LedgerSeq, err)
 		}
 	}
@@ -619,20 +661,21 @@ func (s *Sink) flushSupplyFlows(ctx context.Context) error {
 	return wrapSend(b.Send(), "supply_flows")
 }
 
-// flushInvocations writes stellar.contract_invocations; a re-derive rewrites the same (ledger_seq, tx_index, op_index,
-// call_index) identity, so ReplacingMergeTree collapses it.
+// flushInvocations writes stellar.contract_invocations. ReplacingMergeTree collapses on the whole sort key, callee
+// first, so a replay of the same meta collapses but a re-derive that changes a call's callee leaves the old row beside
+// it; AdvanceInvocationsWatermark's per-ledger FINAL-count check refuses such a window.
 func (s *Sink) flushInvocations(ctx context.Context) error {
 	if len(s.invocations) == 0 {
 		return nil
 	}
-	b, err := s.conn.PrepareBatch(ctx, "INSERT INTO stellar.contract_invocations (callee_contract, ledger_seq, close_time, tx_hash, tx_index, op_index, call_index, depth, call_path, caller_contract, function_name, args_xdr, return_xdr, error_xdr, unattributed_error_xdr, success, in_successful_tx, meta_version)")
+	b, err := s.conn.PrepareBatch(ctx, "INSERT INTO stellar.contract_invocations (callee_contract, ledger_seq, close_time, tx_hash, tx_index, op_index, call_index, depth, call_path, caller_contract, function_name, args_xdr, return_xdr, error_xdr, unattributed_error_xdr, success, in_successful_tx, meta_version, trace_truncated, root_return_verified)")
 	if err != nil {
 		return fmt.Errorf("clickhouse: prepare contract_invocations: %w", err)
 	}
 	for _, r := range s.invocations {
 		if err := b.Append(r.CalleeContract, r.LedgerSeq, r.CloseTime, r.TxHash, r.TxIndex, r.OpIndex, r.CallIndex, r.Depth, nonNilU16(r.CallPath),
 			r.CallerContract, r.FunctionName, r.ArgsXDR, r.ReturnXDR, nonNilStrings(r.ErrorXDR), nonNilStrings(r.UnattributedErrorXDR),
-			r.Success, r.InSuccessfulTx, r.MetaVersion); err != nil {
+			r.Success, r.InSuccessfulTx, r.MetaVersion, r.TraceTruncated, r.RootReturnVerified); err != nil {
 			return fmt.Errorf("clickhouse: append invocation %s/%d/%d: %w", r.TxHash, r.OpIndex, r.CallIndex, err)
 		}
 	}

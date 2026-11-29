@@ -37,9 +37,11 @@ CREATE TABLE IF NOT EXISTS stellar.ledgers
     base_fee                   UInt32,
     base_reserve               UInt32,
     ingested_at                DateTime DEFAULT now(),
-    -- fn_call diagnostic events in the meta, the census for contract_invocations.
-    -- NULL = not derived by a counting binary. Existing host: deploy/clickhouse/contract_invocations.sql.
-    invocation_count           Nullable(UInt32)
+    -- contract_invocations census: fn_call events in the meta, and successful txs whose trace was
+    -- truncated or missing. NULL = not derived. Existing host: deploy/clickhouse/contract_invocations.sql.
+    invocation_count           Nullable(UInt32),
+    invocation_truncated_txs   Nullable(UInt32),
+    invocation_missing_txs     Nullable(UInt32)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
@@ -192,7 +194,9 @@ ORDER BY (ledger_seq, tx_hash, op_index, event_index);
 
 -- ── contract_invocations — see deploy/clickhouse/contract_invocations.sql ──
 -- Executed call tree from fn_call/fn_return diagnostic events, failed txs included. Contract-first
--- sort key for per-contract reads; the identity is (ledger_seq, tx_index, op_index, call_index).
+-- sort key for per-contract reads; RMT collapses on the whole key, so a re-derive that changes a
+-- callee must delete the window's older rows (runbook clickhouse.md#contract-invocations-backfill).
+-- Go copy: internal/storage/clickhouse/invocations_schema.go.
 CREATE TABLE IF NOT EXISTS stellar.contract_invocations
 (
     callee_contract        String,
@@ -213,6 +217,8 @@ CREATE TABLE IF NOT EXISTS stellar.contract_invocations
     success                UInt8,
     in_successful_tx       UInt8,
     meta_version           UInt8,
+    trace_truncated        UInt8,
+    root_return_verified   UInt8,
     ingested_at            DateTime DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(ingested_at)

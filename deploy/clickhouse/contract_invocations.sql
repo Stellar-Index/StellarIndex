@@ -1,8 +1,11 @@
 -- si-apply-scope: operator
 --
--- NOT applied by any bootstrap. An operator runs this against an EXISTING
--- deployment (every host: futurenet, testnet, r1). A FRESH host's
--- deploy/clickhouse/tier1_schema.sql already declares the table and column.
+-- NOT applied by any bootstrap. The indexer's live sink and ch-backfill
+-- apply the same two statements themselves at sink open
+-- (clickhouse.EnsureContractInvocationsSchema, idempotent), so there is no
+-- deploy-order hazard; this file is the operator copy for applying or
+-- inspecting them by hand. A FRESH host's deploy/clickhouse/tier1_schema.sql
+-- already declares the table and columns.
 -- Scope markers are enforced by scripts/ci/lint-ch-apply-scope.sh; the
 -- fresh-host apply set is declared in
 -- configs/ansible/roles/archival-node/tasks/08-clickhouse.yml.
@@ -10,26 +13,26 @@
 -- stellar.contract_invocations: every executed contract call, rebuilt by the
 -- lake sink (internal/storage/clickhouse/extract_invocations.go) from the
 -- fn_call / fn_return / error diagnostic events in each tx's meta. Node-local
--- execution trace, not consensus-hashed (ADR-0033 Claim 1 does not cover it).
--- stellar.ledgers.invocation_count: the per-ledger fn_call census the rows
--- reconcile against. NULL = the ledger has not been derived by a binary that
--- counts; 0 = derived, no calls.
+-- execution trace, not consensus-hashed (ADR-0033 Claim 1 does not cover it);
+-- root_return_verified = 1 marks a top-level return value checked against the
+-- consensus result hash. trace_truncated = 1 marks every row of a successful
+-- tx whose top-level call never returned (the host dropped the trace's tail):
+-- success = 0 there means unknown, not trapped.
 --
--- Both statements are additive: CREATE IF NOT EXISTS, and a Nullable column
--- with no default expression, which is metadata-only for existing parts.
+-- ReplacingMergeTree collapses on the whole ORDER BY, which leads with
+-- callee_contract: a replay of the same meta collapses, but a re-derive that
+-- changes a call's callee leaves the old row too. The runbook's re-derive
+-- step deletes the window's older rows.
 --
--- *** DEPLOY ORDERING (REQUIRED) — apply this BEFORE the indexer ***
--- The new sink's INSERTs name the table and the column, and Sink.Open's schema
--- check refuses to start without them, so a binary that ships first HALTS
--- INGEST. Sequence, per host:
---   1. clickhouse-client --multiquery < contract_invocations.sql
---   2. Verify (the SELECTs at the bottom).
---   3. THEN deploy the indexer and stellarindex-ops binaries.
+-- stellar.ledgers census columns (NULL = not derived by a counting binary):
+--   invocation_count          fn_call events in the meta
+--   invocation_truncated_txs  successful txs with trace_truncated rows
+--   invocation_missing_txs    successful InvokeContract txs with no fn_call
 --
--- Populated go-forward from the deploy. History: `stellarindex-ops ch-backfill
--- -invocations-only -bucket <archive> -from <Soroban start> -to <hi> -write`
--- in bounded windows (docs/operations/runbooks/clickhouse.md#contract-invocations-backfill),
--- which also advances entry_history_watermark name 'contract_invocations'.
+-- Additive only: CREATE IF NOT EXISTS, and Nullable columns with no default
+-- expression, which are metadata-only for existing parts.
+--
+-- History: docs/operations/runbooks/clickhouse.md#contract-invocations-backfill.
 
 CREATE TABLE IF NOT EXISTS stellar.contract_invocations
 (
@@ -51,6 +54,8 @@ CREATE TABLE IF NOT EXISTS stellar.contract_invocations
     success                UInt8,
     in_successful_tx       UInt8,
     meta_version           UInt8,
+    trace_truncated        UInt8,
+    root_return_verified   UInt8,
     ingested_at            DateTime DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(ingested_at)
@@ -58,9 +63,11 @@ PARTITION BY intDiv(ledger_seq, 1000000)
 ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index);
 
 ALTER TABLE stellar.ledgers
-    ADD COLUMN IF NOT EXISTS invocation_count Nullable(UInt32);
+    ADD COLUMN IF NOT EXISTS invocation_count Nullable(UInt32),
+    ADD COLUMN IF NOT EXISTS invocation_truncated_txs Nullable(UInt32),
+    ADD COLUMN IF NOT EXISTS invocation_missing_txs Nullable(UInt32);
 
--- Verify (step 2): expect 1 row, then 1 row.
+-- Verify: expect 1 row, then 3 rows.
 -- SELECT name FROM system.tables WHERE database='stellar' AND name='contract_invocations';
--- SELECT type FROM system.columns
---  WHERE database='stellar' AND table='ledgers' AND name='invocation_count';
+-- SELECT name, type FROM system.columns
+--  WHERE database='stellar' AND table='ledgers' AND name LIKE 'invocation_%';

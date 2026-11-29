@@ -733,10 +733,10 @@ Subcommands:
                           marker) and ledger_entry_changes: re-derives entry
                           ordinals without rewriting the other tables.
                           -invocations-only writes just the ledgers row (with
-                          invocation_count) and contract_invocations; a -from/-to
-                          write then advances the contract_invocations watermark
-                          when the lake is contiguous from the first Soroban
-                          ledger and the rows match the census.
+                          census) and contract_invocations, refusing ledgers with
+                          no ledgers row; a -from/-to write then tries the
+                          contract_invocations watermark and prints a final
+                          WATERMARK=advanced|not_advanced line on stdout.
   ch-backfill -config PATH -ledgers FILE [-bucket NAME] [-ch-addr H:P] [-parallel N] [-changes-only | -invocations-only] (-write | -dry-run)
                           Targeted form: re-derive only the ledgers listed in
                           FILE (one per line, # comments, each >= 2, at most

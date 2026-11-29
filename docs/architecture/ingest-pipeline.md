@@ -165,10 +165,15 @@ carry `op_index = -1`.
   (`internal/storage/clickhouse/extract_invocations.go`). Failed
   transactions are kept with `in_successful_tx = 0`; a call with no
   `fn_return` trapped (`success = 0`). It is node-local trace, not
-  consensus-hashed. `ledgers.invocation_count` is its census (NULL = not
+  consensus-hashed, except `root_return_verified = 1` (the top-level
+  return checked against the result hash). A successful tx whose
+  top-level call never returned lost its trace tail and is labelled
+  `trace_truncated = 1`. The census is `ledgers.invocation_count`,
+  `invocation_truncated_txs` and `invocation_missing_txs` (NULL = not
   derived). History: `ch-backfill -invocations-only`, which advances the
   `entry_history_watermark` row `contract_invocations` only over a window
-  contiguous from the first Soroban ledger whose rows match the census.
+  contiguous from the first Soroban ledger whose rows match the census
+  per ledger and whose txs all carry diagnostics.
 
 ## Re-deriving from the lake
 

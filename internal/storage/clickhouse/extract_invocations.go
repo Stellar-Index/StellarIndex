@@ -61,9 +61,15 @@ func countFnCalls(meta xdr.TransactionMeta) uint32 {
 }
 
 // extractInvocations appends one tx's executed call tree, failed txs included. A Soroban tx has exactly one
-// operation, so every call is op 0.
+// operation, so every call is op 0. The stream itself cannot show what it lacks, so two checks rest on the tx result:
+// a successful InvokeContract tx with no fn_call has no diagnostics (missing), and a successful tx whose top-level
+// call never returned lost its tail to the host's diagnostic budget (truncated: every row labelled).
 func extractInvocations(ext *LedgerExtract, tx ingest.LedgerTransaction, seq uint32, closeTime time.Time, txHash string, txIndex uint32) {
 	evs := sorobanDiagnostics(tx.UnsafeMeta)
+	ok := tx.Result.Successful()
+	if ok && countFnCalls(tx.UnsafeMeta) == 0 && invokesContract(tx.Envelope) {
+		ext.Ledger.InvocationMissingTxs++
+	}
 	if len(evs) == 0 {
 		return
 	}
@@ -78,8 +84,28 @@ func extractInvocations(ext *LedgerExtract, tx ingest.LedgerTransaction, seq uin
 	for i := range evs {
 		b.add(evs[i])
 	}
-	ext.Invocations = append(ext.Invocations, b.finish()...)
+	rows := b.finish()
+	if ok && rootUnreturned(rows) {
+		ext.Ledger.InvocationTruncatedTxs++
+		for i := range rows {
+			rows[i].TraceTruncated = 1
+		}
+	}
+	if ok && len(rows) > 0 && rows[0].Depth == 0 && rows[0].Success == 1 {
+		rows[0].RootReturnVerified = rootReturnVerified(tx, rows[0].ReturnXDR)
+	}
+	ext.Invocations = append(ext.Invocations, rows...)
 	ext.InvocationEventsMalformed += b.malformed
+}
+
+// rootUnreturned: a top-level call with no fn_return. In a successful tx that is impossible unless events were lost.
+func rootUnreturned(rows []ContractInvocationRow) bool {
+	for i := range rows {
+		if rows[i].Depth == 0 && rows[i].Success == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // callTreeBuilder rebuilds the call tree from fn_call/fn_return in emission order (pre-order). A call with no fn_return
