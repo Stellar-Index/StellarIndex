@@ -111,7 +111,7 @@ func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	const maxBody = 64 << 20 // 64 MiB — multi-decade range responses run ~10-30 MB
 	buf := make([]byte, 0, 64<<10)
