@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -251,6 +252,36 @@ func TestFXReadPolicy_DailyPrimaryNeverServesTheHourlyVendor(t *testing.T) {
 	}
 	if _, ok, err := store.FXQuoteBucketAtOrBefore(ctx, "JPY", day.AddDate(0, 0, 2), 7*24*time.Hour); err != nil || ok {
 		t.Fatalf("FXQuoteBucketAtOrBefore served an unattributed row: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestHistoryFromECB_SeededPegsStartWhenTheyBegan: under the seeded policy a peg's history exists only inside its rows'
+// windows: no TMT before its 2009 redenomination, 2.85 until 2015 and 3.5 after; no CUP before 2021, no SVC before 2001.
+func TestHistoryFromECB_SeededPegsStartWhenTheyBegan(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, _ := openFXPolicyStore(t, ctx)
+	rows, err := store.FXSourcePolicies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []frankfurter.Rate
+	for _, d := range []string{"2000-06-01", "2008-06-02", "2012-06-01", "2016-06-01", "2022-06-01"} {
+		recs = append(recs, frankfurter.Rate{Date: d, Base: "EUR", Quote: "USD", Rate: "1.1"})
+	}
+	got := map[string]string{}
+	for _, r := range forex.HistoryFromECB(recs, forex.PoliciesFromRows(rows)) {
+		got[r.Ticker+" "+r.Date] = r.Rate
+	}
+	want := map[string]string{
+		"TMT 2000-06-01": "", "TMT 2008-06-02": "", "TMT 2012-06-01": "2.85", "TMT 2016-06-01": "3.5",
+		"CUP 2016-06-01": "", "CUP 2022-06-01": "24", "SVC 2000-06-01": "", "SVC 2012-06-01": "8.75",
+		"SAR 2000-06-01": "3.75",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %q, want %q", k, got[k], w)
+		}
 	}
 }
 

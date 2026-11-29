@@ -121,8 +121,8 @@ func requireFXPolicyCoversKnownFiat(t *testing.T, ctx context.Context, db *sql.D
 		if err := rows.Scan(&ticker, &kind, &n); err != nil {
 			t.Fatalf("scan policy: %v", err)
 		}
-		if n != 1 {
-			t.Errorf("%s has %d seed policy rows, want 1", ticker, n)
+		if want := map[string]int{"TMT": 2}[ticker]; n != max(want, 1) {
+			t.Errorf("%s has %d seed policy rows, want %d", ticker, n, max(want, 1))
 		}
 		kinds[ticker] = kind
 	}

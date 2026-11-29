@@ -17,7 +17,10 @@
 --
 -- Dual-rate currencies carry rate_kind official_dual_rate: the rate is the
 -- official one, not the parallel market's.
--- effective_from 1999-01-01 covers every re-derived history date.
+-- effective_from is 1999-01-01 (the start of the re-derived history) except
+-- where a peg began later: SVC 2001-01-01, TMT 2009-01-01 at 2.85 then
+-- 2015-01-01 at 3.5, CUP 2021-01-01. Before its first row a ticker has no
+-- policy, so its rate is withheld.
 -- Lock: inserts into 0245's empty table only. Old-binary-safe (rule 9).
 
 BEGIN;
@@ -76,12 +79,14 @@ INSERT INTO fx_source_policy (ticker, effective_from, kind, peg_anchor, peg_tick
      'BIS (Frankfurter provider) publishes 0.83333 KYD per USD, 1/1.2 at its 5 dp; BDI''s 0.82 disagrees'),
     ('AWG', '1999-01-01 00:00:00+00', 'peg', 'USD', 1.79, 1, '{BDI,BIS,HMRC}', 'peg', 0,
      'BDI, BIS and HMRC (Frankfurter providers) publish 1.79 AWG per USD'),
-    ('SVC', '1999-01-01 00:00:00+00', 'peg', 'USD', 8.75, 1, '{BDI,HMRC}', 'peg', 0,
-     'BDI and HMRC (Frankfurter providers) publish 8.75 SVC per USD'),
-    ('TMT', '1999-01-01 00:00:00+00', 'peg', 'USD', 3.5, 1, '{CBR,CBU,BIS,INFOREURO}', 'official_dual_rate', 0,
-     'CBR, CBU, BIS and INFOREURO (Frankfurter providers) publish the official 3.5 TMT per USD'),
-    ('CUP', '1999-01-01 00:00:00+00', 'peg', 'USD', 24, 1, '{CBR,CBU,INFOREURO,HMRC}', 'official_dual_rate', 0,
-     'CBR, CBU, INFOREURO and HMRC (Frankfurter providers) publish the official 24 CUP per USD; BCC''s series is the informal market rate'),
+    ('SVC', '2001-01-01 00:00:00+00', 'peg', 'USD', 8.75, 1, '{BDI,HMRC}', 'peg', 0,
+     'Ley de Integracion Monetaria fixes 8.75 SVC per USD from 2001-01-01; BDI and HMRC (Frankfurter providers) publish 8.75'),
+    ('TMT', '2009-01-01 00:00:00+00', 'peg', 'USD', 2.85, 1, '{CBR,CBU,BIS,INFOREURO}', 'official_dual_rate', 0,
+     'Central Bank of Turkmenistan: the manat redenominated as TMT on 2009-01-01 at the official 2.85 TMT per USD'),
+    ('TMT', '2015-01-01 00:00:00+00', 'peg', 'USD', 3.5, 1, '{CBR,CBU,BIS,INFOREURO}', 'official_dual_rate', 0,
+     'Central Bank of Turkmenistan official rate 3.5 TMT per USD from 2015-01-01; CBR, CBU, BIS and INFOREURO (Frankfurter providers) publish 3.5'),
+    ('CUP', '2021-01-01 00:00:00+00', 'peg', 'USD', 24, 1, '{CBR,CBU,INFOREURO,HMRC}', 'official_dual_rate', 0,
+     'Banco Central de Cuba official rate 24 CUP per USD from the 2021-01-01 monetary unification; CBR, CBU, INFOREURO and HMRC (Frankfurter providers) publish 24; BCC''s other series is the informal market rate'),
     ('BAM', '1999-01-01 00:00:00+00', 'peg', 'EUR', 1.95583, 1, '{CBBH,NBS}', 'peg', 0,
      'Central Bank of Bosnia and Herzegovina (Frankfurter provider CBBH, home) middle rate holds 1.95583 BAM per EUR; NBS agrees'),
     ('XPF', '1999-01-01 00:00:00+00', 'peg', 'EUR', 1000, 8.38, '{BDI}', 'peg', 0,
