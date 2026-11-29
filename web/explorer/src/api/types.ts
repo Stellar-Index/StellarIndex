@@ -3418,6 +3418,12 @@ export interface paths {
          *     bare number in an unknown unit and do NOT read its `quote` as a
          *     denomination — that is what `mapped: false` means. Registering
          *     the feed rewrites the row in place with the real quote.
+         *
+         *     A `raw:` row also carries `oracle_only: true` (the oracle
+         *     publishes it, we do not price it) and `published_name`, the
+         *     oracle's own symbol verbatim. Every row carries `first_seen_at`
+         *     when the stream registry holds the stream; see the field for
+         *     when it is omitted.
          */
         get: operations["listOracleStreams"];
         put?: never;
@@ -15897,6 +15903,15 @@ export interface components {
             observer?: string;
             /** @description false when `asset` is a `raw:<symbol>` row — an oracle symbol recorded verbatim because it maps to no canonical asset. Reference-only: orientation-unknown, never compared or aggregated. /v1/oracle/streams omits such rows unless include_unmapped=true; /v1/oracle/latest returns one only for an explicit `asset=raw:<symbol>` query. */
             mapped: boolean;
+            /** @description `/v1/oracle/streams` only. true for a `raw:<symbol>` row: the oracle publishes this stream and we do not price it, so no Stellar Index price exists for it. Omitted on every other row. */
+            oracle_only?: boolean;
+            /** @description `/v1/oracle/streams` only. The symbol the oracle itself publishes for a `raw:<symbol>` row, verbatim (the `asset` without its `raw:` prefix). Omitted on a mapped row: we hold no copy of the oracle's own name for one, and never derive it from our canonical asset. */
+            published_name?: string;
+            /**
+             * Format: date-time
+             * @description `/v1/oracle/streams` only. When the oracle stream registry first saw this (source, contract, asset, quote), RFC 3339 UTC. Omitted when the registry holds no row for the stream (for example a stream newer than the registry's 5-minute job, or a registry read that failed); it is never estimated from oracle_updates. For a stream that predates the registry it is the earliest publication inside the registry's first look-back, so a lower bound on its age.
+             */
+            first_seen_at?: string;
             /** @description Vendor to credit when this value comes from one licensed off-chain feed (CoinGecko, CoinMarketCap, CCData, Tiingo, the ECB reference series, Massive FX); omitted for on-chain venues and oracles. The value is the vendor name, not attribution text; a vendor's required wording (Powered by CoinGecko, Data sourced by Tiingo) still applies wherever the number is displayed. */
             credit?: string;
         };
@@ -24186,7 +24201,8 @@ export interface operations {
                      *           "price_raw": "999879000",
                      *           "decimals": 9,
                      *           "observer": "GCNTSKF3QBZJHS5JTD72TI35QP2PLMCKFMFNPXJI2YCQXYBUJLRHFCZX",
-                     *           "mapped": true
+                     *           "mapped": true,
+                     *           "first_seen_at": "2026-06-12T08:15:00Z"
                      *         }
                      *       ],
                      *       "as_of": "2026-07-03T22:38:05.023074622Z",

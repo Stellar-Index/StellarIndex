@@ -30,6 +30,19 @@ func (r StoreOracleReader) LatestOracleStreams(ctx context.Context) ([]canonical
 	return r.S.LatestOracleStreams(ctx)
 }
 
+// OracleStreamFirstSeen reads the registry directly: it is a small plain table.
+func (r StoreOracleReader) OracleStreamFirstSeen(ctx context.Context) (map[timescale.OracleStreamKey]time.Time, error) {
+	return r.S.OracleStreamFirstSeen(ctx)
+}
+
+// OracleStreamFirstSeen passes through to Inner; a nil map (Inner has no registry) means no first_seen_at is served.
+func (r CachedOracleReader) OracleStreamFirstSeen(ctx context.Context) (map[timescale.OracleStreamKey]time.Time, error) {
+	if fs, ok := r.Inner.(v1.OracleFirstSeenReader); ok {
+		return fs.OracleStreamFirstSeen(ctx)
+	}
+	return nil, nil
+}
+
 // CachedOracleReader wraps an inner OracleReader with a Redis read-through cache; cache errors on either side fall through to the inner reader.
 type CachedOracleReader struct {
 	Inner v1.OracleReader

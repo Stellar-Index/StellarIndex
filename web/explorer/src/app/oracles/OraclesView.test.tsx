@@ -135,6 +135,28 @@ describe('OraclesView', () => {
       );
     });
 
+    it('shows first seen as a date and badges a raw row oracle-only', async () => {
+      mockApi([
+        { ...mapped, first_seen_at: '2026-06-12T08:15:00Z' },
+        { ...raw, oracle_only: true, published_name: 'NOTACOIN' },
+      ]);
+      renderView();
+      await waitFor(() => expect(screen.getByText('BTC')).toBeInTheDocument());
+      const mappedPanel = screen
+        .getByText(/^Price streams/)
+        .closest('section') as HTMLElement;
+      const unmappedPanel = screen
+        .getByText(/^Unmapped feeds/)
+        .closest('section') as HTMLElement;
+      expect(within(mappedPanel).getByText('Jun 12, 2026')).toBeInTheDocument();
+      expect(within(mappedPanel).queryByText('Oracle only')).toBeNull();
+      expect(
+        within(unmappedPanel).getByText('Oracle only'),
+      ).toBeInTheDocument();
+      // No registry row: a dash, not a guessed date.
+      expect(within(unmappedPanel).queryByText(/2026/)).toBeNull();
+    });
+
     it('renders the genuine empty state for unmapped feeds when the API answers with none', async () => {
       mockApi([mapped]);
       renderView();

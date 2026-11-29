@@ -154,3 +154,31 @@ func (s *Store) OracleStreamRegistryState(ctx context.Context) (OracleStreamRegi
 	}
 	return st, nil
 }
+
+// OracleStreamKey identifies one registry row; ContractID is "" for an off-chain source.
+type OracleStreamKey struct {
+	Source, ContractID, Asset, Quote string
+}
+
+// OracleStreamFirstSeen returns first_seen_ts for every registry row. A stream with no row is absent, never defaulted.
+func (s *Store) OracleStreamFirstSeen(ctx context.Context) (map[OracleStreamKey]time.Time, error) {
+	const q = `SELECT source, contract_id, asset, quote, first_seen_ts FROM oracle_stream_registry`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("timescale: OracleStreamFirstSeen: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[OracleStreamKey]time.Time{}
+	for rows.Next() {
+		var k OracleStreamKey
+		var ts time.Time
+		if err := rows.Scan(&k.Source, &k.ContractID, &k.Asset, &k.Quote, &ts); err != nil {
+			return nil, fmt.Errorf("timescale: OracleStreamFirstSeen: scan: %w", err)
+		}
+		out[k] = ts.UTC()
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("timescale: OracleStreamFirstSeen: %w", err)
+	}
+	return out, nil
+}
