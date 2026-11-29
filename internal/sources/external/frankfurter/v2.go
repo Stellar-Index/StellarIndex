@@ -64,7 +64,6 @@ type Provider struct {
 	RateType       string   `json:"rate_type"`
 	PivotCurrency  string   `json:"pivot_currency"`
 	DataURL        string   `json:"data_url"`
-	TermsURL       string   `json:"terms_url"`
 	EndDate        string   `json:"end_date"`
 	PublishCadence string   `json:"publish_cadence"`
 	Currencies     []string `json:"currencies"`
@@ -81,7 +80,8 @@ type Currency struct {
 type RangeQuery struct {
 	From, To  time.Time
 	Quotes    []string
-	Providers bool // expand=providers
+	Providers bool   // expand=providers
+	Base      string // "" = USD; a provider's own pivot (ECB: EUR) avoids the API's rounded rebasing
 }
 
 // Latest returns the newest USD-base blended rates for quotes (all when empty).
@@ -129,7 +129,11 @@ var (
 )
 
 func (v *V2) rates(ctx context.Context, endpoint string, q RangeQuery) ([]Rate, error) {
-	params := url.Values{"base": {"USD"}}
+	base := q.Base
+	if base == "" {
+		base = "USD"
+	}
+	params := url.Values{"base": {base}}
 	if !q.From.IsZero() {
 		params.Set("from", q.From.UTC().Format(time.DateOnly))
 		params.Set("to", q.To.UTC().Format(time.DateOnly))
@@ -158,9 +162,9 @@ func (v *V2) rates(ctx context.Context, endpoint string, q RangeQuery) ([]Rate, 
 	}
 	out := make([]Rate, 0, len(raw))
 	for _, r := range raw {
-		// Rates are stored as units per 1 USD; a reply in another base would be silently mislabelled.
-		if r.Base != "USD" {
-			return nil, fmt.Errorf("frankfurter %s: record base %q, want USD", full, r.Base)
+		// A reply in another base than asked would be silently mislabelled.
+		if r.Base != base {
+			return nil, fmt.Errorf("frankfurter %s: record base %q, want %s", full, r.Base, base)
 		}
 		rec := Rate{Date: r.Date, Base: r.Base, Quote: r.Quote}
 		var err error

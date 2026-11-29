@@ -1753,7 +1753,7 @@ func (s *Store) FXQuoteAtOrBefore(
 		return nil, time.Time{}, "", ErrNoFXQuote
 	}
 
-	if slices.Contains(fxSources, fxQuotesSourceLabel) {
+	if slices.ContainsFunc(fxSources, fxFeedSource) {
 		price, observedAt, source, err = s.fxFixingSnapAtOrBefore(ctx, pair, cutoff)
 		switch {
 		case err == nil:

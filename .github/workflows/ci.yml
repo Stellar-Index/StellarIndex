@@ -358,6 +358,7 @@ jobs:
               # currency-catalogue tests, incidents_test.go).
               - 'internal/sources/external/binance/pairs.yaml'
               - 'internal/sources/external/forex/circulation_data.csv'
+              - 'internal/sources/external/forex/currency_names.csv'
               - 'internal/currency/data/seed.yaml'
               - 'internal/wasmaudit/audited_wasm.json'
               - 'internal/incidents/data/**'

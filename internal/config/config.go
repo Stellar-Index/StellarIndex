@@ -24,6 +24,7 @@ type Config struct {
 	Ingestion              IngestionConfig              `toml:"ingestion" doc:"Source orchestration — which connectors to run, backfill bounds, cursor store."`
 	Oracle                 OracleConfig                 `toml:"oracle" doc:"On-chain oracle contract addresses (Reflector, Redstone, Band)."`
 	External               ExternalConfig               `toml:"external" doc:"Off-chain connectors — CEX/FX/aggregator sources that run parallel to the on-chain dispatcher."`
+	Forex                  ForexConfig                  `toml:"forex" doc:"Forex worker primary (hourly vendor or daily reference rates) and the switch instant."`
 	Aggregate              AggregateConfig              `toml:"aggregate" doc:"VWAP/TWAP windows + outlier thresholds."`
 	Anomaly                AnomalyConfig                `toml:"anomaly" doc:"Per-asset-class anomaly detection thresholds (Phase 1) + Phase-2 freeze thresholds (per-asset MAD-baseline + multi-factor confidence + source count). Both layers run; either freezes on its own (Phase 1: class freeze_pct AND source_count<=1; Phase 2: the 3-signal AND) and both share one freeze lifecycle (ADR-0019)."`
 	API                    APIConfig                    `toml:"api" doc:"Public API serving plane — port, auth mode, rate limits, CDN."`
@@ -1417,6 +1418,7 @@ func Default() Config {
 			MaxDormantComponentLedgers: supply.DefaultMaxDormantComponentLedgers,
 		},
 		HashDB: defaultHashDBConfig(),
+		Forex:  ForexConfig{Primary: ForexPrimaryMassive},
 		Obs: ObsConfig{
 			MetricsListen: "127.0.0.1:9464",
 			LogLevel:      "info",

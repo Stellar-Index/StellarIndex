@@ -37,11 +37,8 @@ type FXQuote struct {
 // written on first sighting. fx_quotes is the denominator of every fiat usd_volume; 50% still admits real one-day devaluations (~40%).
 const maxRateDeviation = 0.50
 
-// fxSource is the source tag on persisted rows and the rejection metric's `source` label.
+// fxSource is the hourly vendor's source tag on persisted rows and the rejection metric's `source` label.
 const fxSource = "massive"
-
-// historySource labels dated bars: fetchHistory reads only the primary client.
-const historySource = fxSource
 
 // rateGuard is the per-ticker band state: lastAccepted is the baseline; pending holds an outlier rejected ONCE so a second, agreeing
 // fetch can confirm it. A one-off bad bar never reaches fx_quotes; a real devaluation is accepted ~1h later.
@@ -92,7 +89,7 @@ const (
 
 // Worker periodically fetches upstream rates and names into a Cache for the API process lifetime.
 type Worker struct {
-	client      *Client
+	primary     PrimaryProvider
 	cache       *Cache
 	writer      FXQuoteWriter
 	reader      FXQuoteReader
@@ -153,7 +150,7 @@ func NewWorker(client *Client, cache *Cache, logger *slog.Logger, interval time.
 	}
 	logger.Info("forex: circulation table loaded", "entries", len(circulation))
 	return &Worker{
-		client:      client,
+		primary:     massiveProvider{c: client},
 		cache:       cache,
 		logger:      logger,
 		interval:    interval,
@@ -193,8 +190,8 @@ func (w *Worker) WithReader(reader FXQuoteReader) *Worker {
 
 // Run blocks until ctx is cancelled, fetching immediately then once per interval; failures are logged, never fatal, and the cache keeps the prior snapshot.
 func (w *Worker) Run(ctx context.Context) error {
-	obs.SourceEnabled.WithLabelValues(fxSource).Set(1)
-	defer obs.SourceEnabled.WithLabelValues(fxSource).Set(0)
+	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(1)
+	defer obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(0)
 
 	w.refreshOnce(ctx)
 
@@ -214,7 +211,7 @@ func (w *Worker) Run(ctx context.Context) error {
 // primary when activeSource is unset so a zero-value Worker never writes an empty source.
 func (w *Worker) sourceLabel() string {
 	if w.activeSource == "" {
-		return fxSource
+		return w.primaryName()
 	}
 	return w.activeSource
 }
@@ -259,10 +256,10 @@ func namedTickers(codes []string, names map[string]string) []string {
 // the cache holds nothing newer. Context cancellation short-circuits rather than burning through every fallback.
 func (w *Worker) fetchRates(ctx context.Context) (map[string]float64, time.Time, string, error) {
 	w.stalePrimaryCodes = nil
-	rates, publishedAt, err := w.client.LatestUSDRates(ctx)
+	rates, publishedAt, err := w.primary.LatestUSDRates(ctx)
 	stale := err == nil && publicationStale(publishedAt, w.clock())
 	if err == nil && !stale {
-		return rates, publishedAt, fxSource, nil
+		return rates, publishedAt, w.primaryName(), nil
 	}
 	if errors.Is(err, context.Canceled) {
 		return nil, time.Time{}, "", err
@@ -284,7 +281,7 @@ func (w *Worker) fetchRates(ctx context.Context) (map[string]float64, time.Time,
 		default:
 			// Loud on purpose: serving from a standby is a degraded state, not a silent swap.
 			w.logger.Warn("forex: primary failed — serving from fallback",
-				"primary", fxSource, "primary_err", primaryErr,
+				"primary", w.primaryName(), "primary_err", primaryErr,
 				"fallback", fb.Name(), "currencies", len(fbRates))
 			if stale {
 				for code := range rates {
@@ -298,7 +295,7 @@ func (w *Worker) fetchRates(ctx context.Context) (map[string]float64, time.Time,
 	if stale && !w.cachedPublicationAfter(publishedAt) {
 		w.logger.Warn("forex: primary publication is stale and no standby is newer — serving it, liveness is not stamped",
 			"published_at", publishedAt)
-		return rates, publishedAt, fxSource, nil
+		return rates, publishedAt, w.primaryName(), nil
 	}
 	return nil, time.Time{}, "", primaryErr
 }
@@ -323,7 +320,7 @@ func (w *Worker) refreshOnce(ctx context.Context) {
 	}
 	w.activeSource = source
 
-	names, err := w.client.CurrencyNames(ctx)
+	names, err := w.primary.CurrencyNames(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -375,7 +372,7 @@ func (w *Worker) refreshOnce(ctx context.Context) {
 	)
 
 	w.writeBatch(ctx, res)
-	fixingTickers := massiveTickers(raw, source)
+	fixingTickers := primaryTickers(raw, source, w.primaryName())
 	if w.stalePrimaryCodes != nil {
 		fixingTickers = namedTickers(w.stalePrimaryCodes, names)
 	}
@@ -594,7 +591,7 @@ func (w *Worker) guardSnapshot(snap *Snapshot) guardResult {
 				Bucket:  bucket,
 				Ticker:  ticker,
 				RateUSD: p.RateUSD,
-				Source:  historySource,
+				Source:  w.primaryName(),
 			})
 		}
 		var healed bool
@@ -710,7 +707,7 @@ func (w *Worker) healFromHistoryMajority(
 			Bucket:  p.Date.UTC().Truncate(24 * time.Hour),
 			Ticker:  ticker,
 			RateUSD: p.RateUSD,
-			Source:  historySource,
+			Source:  w.primaryName(),
 		})
 	}
 	return batch, true
@@ -945,7 +942,7 @@ func (w *Worker) fetchHistory(ctx context.Context, names map[string]string, late
 	for i := window - 1; i >= 0; i-- {
 		date := latest.AddDate(0, 0, -i).UTC()
 		dateStr := date.Format("2006-01-02")
-		rates, _, err := w.client.HistoricalUSDRates(ctx, dateStr)
+		rates, _, err := w.primary.HistoricalUSDRates(ctx, dateStr)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return out

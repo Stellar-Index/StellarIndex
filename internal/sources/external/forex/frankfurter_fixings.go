@@ -1,0 +1,148 @@
+package forex
+
+import (
+	"context"
+	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
+)
+
+// pegLead is how far ahead of its value date a USD peg row is written: the peg binds from the day's start.
+const pegLead = 24 * time.Hour
+
+// settleLead is how long before binds_at a settled daily row is written from the newest observed value.
+const settleLead = time.Hour
+
+// dailyBar is a candidate fx_fixings row and the instant from which the writer may insert it.
+type dailyBar struct {
+	bar           FXBar
+	eligibleFrom  time.Time
+	witnessFailed bool
+}
+
+// FixingCandidates gates ticker's daily bars (fx_fixings grain 1d) and keeps those whose write time has come.
+func (f *FrankfurterProvider) FixingCandidates(ctx context.Context, ticker string, now time.Time) (accepted, refused []FXBar, err error) {
+	if err := f.refresh(ctx); err != nil {
+		return nil, nil, err
+	}
+	bars := f.dailyBars(ticker, now)
+	series := make([]FXBar, 0, len(bars))
+	ready := map[time.Time]bool{}
+	for _, b := range bars {
+		if b.witnessFailed {
+			continue
+		}
+		series = append(series, b.bar)
+		ready[b.bar.BarStart] = !now.Before(b.eligibleFrom)
+	}
+	accepted, refused = GateFixings(series, func(b FXBar) bool { return ready[b.BarStart] })
+	return accepted, refused, nil
+}
+
+// dailyBars builds ticker's bars over the cached window under its policy.
+//
+//   - ECB series: bar [D, D+16h], binding at the fix.
+//   - Blend or another provider: bar [d, d+24h], binding settle_hours after bar_end.
+//   - USD peg: bar [d, d+24h], binding from d; cross peg: the anchor's schedule.
+//
+// No bar binds before switchAt, so rows written at the switch for earlier days never change an earlier bucket.
+func (f *FrankfurterProvider) dailyBars(ticker string, now time.Time) []dailyBar {
+	p, ok := f.policies[ticker]
+	if !ok || p.Kind == PolicyWithhold {
+		return nil
+	}
+	var out []dailyBar
+	for _, d := range f.scheduleDates(p, now) {
+		r, err := f.resolve(ticker, d, false)
+		if err != nil {
+			continue
+		}
+		b := f.schedule(p, d)
+		b.bar.Ticker, b.bar.CloseText, b.bar.Source, b.bar.Provider = ticker, r.RateString(), r.Source, r.Provider
+		if p.Kind == PolicyPeg {
+			b.witnessFailed = f.pegDeparted(p, d, r)
+		}
+		if b.bar.BindsAt.Before(f.switchAt) {
+			b.bar.BindsAt = f.switchAt
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// scheduleDates is the value dates ticker has a bar on: its series' own dates, or every calendar day (plus tomorrow) for a USD peg.
+func (f *FrankfurterProvider) scheduleDates(p SourcePolicy, now time.Time) []string {
+	switch {
+	case p.Kind == PolicyProvider:
+		return sortedKeys(f.prov[p.ProviderKey])
+	case p.Kind == PolicyPeg && p.PegAnchor != "USD":
+		if anchor, ok := f.policies[p.PegAnchor]; ok {
+			return f.scheduleDates(anchor, now)
+		}
+		return nil
+	case p.Kind == PolicyPeg:
+		today := now.UTC().Truncate(24 * time.Hour)
+		var out []string
+		for i := -dailyWindowDays; i <= 1; i++ {
+			out = append(out, today.AddDate(0, 0, i).Format(time.DateOnly))
+		}
+		return out
+	}
+	return sortedKeys(f.blend)
+}
+
+func (f *FrankfurterProvider) schedule(p SourcePolicy, d string) dailyBar {
+	start, _ := time.Parse(time.DateOnly, d)
+	start = start.UTC()
+	switch {
+	case p.Kind == PolicyPeg && p.PegAnchor != "USD":
+		return f.schedule(f.policies[p.PegAnchor], d)
+	case p.Kind == PolicyPeg:
+		return dailyBar{
+			bar:          FXBar{Grain: GrainDay, BarStart: start, BarEnd: start.Add(24 * time.Hour), BindsAt: start},
+			eligibleFrom: start.Add(-pegLead),
+		}
+	case p.Kind == PolicyProvider && p.ProviderKey == ecbKey:
+		fix := start.Add(ecbFixTime)
+		return dailyBar{bar: FXBar{Grain: GrainDay, BarStart: start, BarEnd: fix, BindsAt: fix}, eligibleFrom: fix}
+	}
+	end := start.Add(24 * time.Hour)
+	binds := end.Add(time.Duration(p.SettleHours) * time.Hour)
+	return dailyBar{bar: FXBar{Grain: GrainDay, BarStart: start, BarEnd: end, BindsAt: binds}, eligibleFrom: binds.Add(-settleLead)}
+}
+
+// pegDeparted runs [PegWitnessCheck] on the resolved rate for value date d and publishes the verdict.
+func (f *FrankfurterProvider) pegDeparted(p SourcePolicy, d string, r Resolved) bool {
+	home := f.home[p.Ticker]
+	var homeObs, others []string
+	if home != "" {
+		dates := sortedKeys(f.prov[home])
+		for _, date := range dates {
+			if v := f.prov[home][date][p.Ticker]; date <= d && v != "" {
+				homeObs = append(homeObs, v)
+			}
+		}
+		if len(homeObs) > 2 {
+			homeObs = homeObs[len(homeObs)-2:]
+		}
+	}
+	for _, w := range p.Witnesses {
+		if w == home {
+			continue
+		}
+		if v := f.providerOn(w, d, true)[p.Ticker]; v != "" {
+			others = append(others, v)
+		}
+	}
+	departed, warn := PegWitnessCheck(r.Rate, homeObs, others)
+	gaugeValue := 0.0
+	switch {
+	case departed:
+		gaugeValue = 1
+		f.logger.Warn("forex: peg witnesses departed — no peg row written", "ticker", p.Ticker, "value_date", d)
+	case warn:
+		gaugeValue = 0.5
+	}
+	obs.FXPegWitnessDeparted.WithLabelValues(p.Ticker).Set(gaugeValue)
+	return departed
+}

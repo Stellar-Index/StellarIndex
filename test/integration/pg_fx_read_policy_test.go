@@ -1,0 +1,354 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math/rand/v2"
+	"testing"
+	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
+)
+
+func openFXPolicyStore(t *testing.T, ctx context.Context) (*timescale.Store, *sql.DB) {
+	t.Helper()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("sql open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return store, db
+}
+
+// randomFixings is a mixed fx_fixings history around base: hourly vendor bars, daily rows that settle after bar_end, pegs that
+// bind before it, and re-derived generations.
+func randomFixings(r *rand.Rand, base time.Time, n int) []timescale.FXFixing {
+	tickers := []string{"EUR", "GBP", "AED"}
+	sources := []string{"massive", forex.FrankfurterSource, forex.PegSource}
+	out := make([]timescale.FXFixing, 0, n)
+	seen := map[[3]string]bool{}
+	for len(out) < n {
+		f := timescale.FXFixing{Ticker: tickers[r.IntN(len(tickers))], RateUSD: "0.9", Generation: int64(r.IntN(2))}
+		f.Source = sources[r.IntN(len(sources))]
+		if f.Source == "massive" {
+			f.Grain = timescale.FXGrainHour
+			f.BarStart = base.Add(-time.Duration(r.IntN(240)) * time.Hour)
+			f.BarEnd = f.BarStart.Add(time.Hour)
+		} else {
+			f.Grain = timescale.FXGrainDay
+			f.BarStart = base.Truncate(24*time.Hour).AddDate(0, 0, -r.IntN(12))
+			f.BarEnd = f.BarStart.Add(24 * time.Hour)
+			switch r.IntN(3) {
+			case 0: // settles late
+				f.BindsAt = f.BarEnd.Add(time.Duration(1+r.IntN(72)) * time.Hour)
+			case 1: // a peg, binding from the day's start
+				f.BindsAt = f.BarStart
+			}
+		}
+		f.RateUSD = []string{"0.9", "0.91", "0.925", "3.6725"}[r.IntN(4)]
+		key := [3]string{f.Ticker, f.Grain, f.BarStart.String() + string(rune('0'+f.Generation))}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, f)
+	}
+	return out
+}
+
+// TestFXReadPolicy_SQLAndMemorySelectAgree: for random histories and cutoffs, the SQL binding and the in-memory rule the API
+// cache runs pick the same row, under both the hourly-vendor policy and the daily primary's.
+func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, _ := openFXPolicyStore(t, ctx)
+
+	base := time.Now().UTC().Truncate(time.Hour).Add(-24 * time.Hour)
+	r := rand.New(rand.NewPCG(7, 11))
+	if _, err := store.InsertFXFixingBatch(ctx, randomFixings(r, base, 300)); err != nil {
+		t.Fatalf("InsertFXFixingBatch: %v", err)
+	}
+	const maxAge = 76 * time.Hour
+	for _, policy := range []timescale.FXReadPolicy{{}, timescale.FXReadPolicyFor(forex.FrankfurterSource)} {
+		store.SetFXReadPolicy(policy)
+		rows, _, err := store.LoadFXFixingWindow(ctx, 30*24*time.Hour, time.Time{})
+		if err != nil {
+			t.Fatalf("LoadFXFixingWindow: %v", err)
+		}
+		byTicker := map[string][]timescale.FXFixing{}
+		for _, f := range rows {
+			if policy.IsExcluded(f.Source) {
+				t.Fatalf("policy %+v: window served excluded row %+v", policy, f)
+			}
+			byTicker[f.Ticker] = append(byTicker[f.Ticker], f)
+		}
+		for i := range 150 {
+			e := base.Add(-time.Duration(r.IntN(10*24*60)) * time.Minute).Add(48 * time.Hour)
+			got, err := store.FXFixingAtOrBefore(ctx, []string{"EUR", "GBP", "AED"}, e, maxAge)
+			if err != nil {
+				t.Fatalf("FXFixingAtOrBefore: %v", err)
+			}
+			for _, tk := range []string{"EUR", "GBP", "AED"} {
+				want, wantOK := policy.SelectFXFixing(byTicker[tk], e.Add(-timescale.FXFixingLag), maxAge)
+				b, ok := got[tk]
+				if ok != wantOK || (ok && (b.BarStart != want.BarStart || b.Grain != want.Grain || b.Generation != want.Generation ||
+					b.Source != want.Source || !b.BindsAt.Equal(want.BindsAt))) {
+					t.Fatalf("case %d policy %+v %s at %s: SQL %+v (ok=%v), memory %+v (ok=%v)", i, policy, tk, e, b.FXFixing, ok, want, wantOK)
+				}
+			}
+		}
+	}
+}
+
+// legacyFXFixingSelect is the binding query as it read before binds_at existed; the massive primary must answer exactly as it.
+const legacyFXFixingSelect = `
+	SELECT DISTINCT ON (ticker)
+	       ticker, grain, bar_start, bar_end, rate_usd::text, source, generation
+	  FROM fx_fixings
+	 WHERE ticker = ANY($1::text[])
+	   AND bar_end <= $2::timestamptz
+	   AND bar_end >  $2::timestamptz - $3::interval
+	   AND bar_start <  $2::timestamptz
+	   AND bar_start >  $2::timestamptz - $3::interval - interval '1 day'
+	 ORDER BY ticker, bar_end DESC, grain DESC, generation DESC
+`
+
+// legacyBindings runs [legacyFXFixingSelect] at cutoff: ticker → (grain+bar_start, rate text, source).
+func legacyBindings(t *testing.T, ctx context.Context, db *sql.DB, cutoff time.Time) map[string][3]string {
+	t.Helper()
+	res, err := db.QueryContext(ctx, legacyFXFixingSelect, []string{"EUR", "JPY"}, cutoff, "76 hours")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Close() }()
+	out := map[string][3]string{}
+	for res.Next() {
+		var tk, grain, rate, source string
+		var start, end time.Time
+		var gen int64
+		if err := res.Scan(&tk, &grain, &start, &end, &rate, &source, &gen); err != nil {
+			t.Fatal(err)
+		}
+		out[tk] = [3]string{grain + start.UTC().String(), rate, source}
+	}
+	if err := res.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestFXReadPolicy_MassivePrimaryBindsByteForByteAsBefore: with the default primary, every binding over vendor-written rows
+// (no binds_at) is the legacy query's row, rate text byte for byte.
+func TestFXReadPolicy_MassivePrimaryBindsByteForByteAsBefore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+	store.SetFXReadPolicy(timescale.FXReadPolicyFor("massive"))
+
+	base := time.Now().UTC().Truncate(time.Hour)
+	r := rand.New(rand.NewPCG(3, 5))
+	var rows []timescale.FXFixing
+	seen := map[string]bool{}
+	for len(rows) < 300 {
+		f := timescale.FXFixing{
+			Ticker: []string{"EUR", "JPY"}[r.IntN(2)], Source: "massive", Generation: int64(r.IntN(2)),
+			RateUSD: []string{"0.9120", "0.91200000001", "151.25", "1"}[r.IntN(4)],
+		}
+		if r.IntN(4) == 0 {
+			f.Grain, f.BarStart = timescale.FXGrainDay, base.Truncate(24*time.Hour).AddDate(0, 0, -r.IntN(8))
+			f.BarEnd = f.BarStart.Add(24 * time.Hour)
+		} else {
+			f.Grain, f.BarStart = timescale.FXGrainHour, base.Add(-time.Duration(r.IntN(200))*time.Hour)
+			f.BarEnd = f.BarStart.Add(time.Hour)
+		}
+		if k := f.Ticker + f.Grain + f.BarStart.String() + string(rune('0'+f.Generation)); !seen[k] {
+			seen[k] = true
+			rows = append(rows, f)
+		}
+	}
+	if _, err := store.InsertFXFixingBatch(ctx, rows); err != nil {
+		t.Fatalf("InsertFXFixingBatch: %v", err)
+	}
+	const maxAge = 76 * time.Hour
+	for i := range 200 {
+		e := base.Add(-time.Duration(r.IntN(9*24*60)) * time.Minute).Add(24 * time.Hour)
+		got, err := store.FXFixingAtOrBefore(ctx, []string{"EUR", "JPY"}, e, maxAge)
+		if err != nil {
+			t.Fatalf("FXFixingAtOrBefore: %v", err)
+		}
+		legacy := legacyBindings(t, ctx, db, e.Add(-timescale.FXFixingLag))
+		for _, tk := range []string{"EUR", "JPY"} {
+			b, ok := got[tk]
+			want, wantOK := legacy[tk]
+			if ok != wantOK || (ok && [3]string{b.Grain + b.BarStart.String(), b.RateUSD, b.Source} != want) {
+				t.Fatalf("case %d %s at %s: now %+v (ok=%v), legacy %v (ok=%v)", i, tk, e, b.FXFixing, ok, want, wantOK)
+			}
+		}
+	}
+}
+
+// TestFXReadPolicy_DailyPrimaryNeverServesTheHourlyVendor: under the daily primary no fiat read path returns a massive row,
+// and a daily binding lives 124h; the zero policy reads the same database exactly as before.
+func TestFXReadPolicy_DailyPrimaryNeverServesTheHourlyVendor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, _ := openFXPolicyStore(t, ctx)
+
+	day := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -6)
+	fixings := []timescale.FXFixing{
+		{Ticker: "EUR", Grain: timescale.FXGrainHour, BarStart: day.AddDate(0, 0, 4), BarEnd: day.AddDate(0, 0, 4).Add(time.Hour), RateUSD: "0.95", Source: "massive"},
+		{Ticker: "EUR", Grain: timescale.FXGrainDay, BarStart: day, BarEnd: day.Add(16 * time.Hour), BindsAt: day.Add(16 * time.Hour), RateUSD: "0.91116", Source: forex.FrankfurterSource, Provider: "ECB"},
+	}
+	if _, err := store.InsertFXFixingBatch(ctx, fixings); err != nil {
+		t.Fatalf("InsertFXFixingBatch: %v", err)
+	}
+	if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{
+		{Bucket: day, Ticker: "EUR", RateUSD: 0.91116, Source: forex.FrankfurterSource},
+		{Bucket: day.AddDate(0, 0, 1), Ticker: "EUR", RateUSD: 0.95, Source: "massive"},
+		{Bucket: day.AddDate(0, 0, 1), Ticker: "JPY", RateUSD: 150},
+	}); err != nil {
+		t.Fatalf("InsertFXQuoteBatch: %v", err)
+	}
+	const maxAge = 76 * time.Hour
+	e := day.Add(16*time.Hour + timescale.FXFixingLag + 120*time.Hour) // the daily row is 120h old here
+
+	legacy, err := store.FXFixingAtOrBefore(ctx, []string{"EUR"}, e, maxAge)
+	if err != nil || legacy["EUR"].Source != "massive" {
+		t.Fatalf("zero policy: %+v %v, want the massive bar", legacy, err)
+	}
+
+	store.SetFXReadPolicy(timescale.FXReadPolicyFor(forex.FrankfurterSource))
+	got, err := store.FXFixingAtOrBefore(ctx, []string{"EUR"}, e, maxAge)
+	if err != nil || got["EUR"].Source != forex.FrankfurterSource || got["EUR"].RateUSD != "0.91116" || got["EUR"].Provider != "ECB" {
+		t.Fatalf("daily primary at 120h: %+v %v, want the frankfurter row inside 124h", got, err)
+	}
+	if got, err := store.FXFixingAtOrBefore(ctx, []string{"EUR"}, e.Add(5*time.Hour), maxAge); err != nil || len(got) != 0 {
+		t.Fatalf("daily primary at 125h: %+v %v, want withheld", got, err)
+	}
+	latest, err := store.LatestFXQuotes(ctx, day.AddDate(0, 0, -1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range latest {
+		if q.Source == "massive" || q.Source == "" {
+			t.Errorf("LatestFXQuotes served %+v under the daily primary", q)
+		}
+	}
+	hist, err := store.ListFXHistory(ctx, "EUR", day.AddDate(0, 0, -1), day.AddDate(0, 0, 2))
+	if err != nil || len(hist) != 1 || hist[0].Source != forex.FrankfurterSource {
+		t.Fatalf("ListFXHistory: %+v %v, want the frankfurter day only", hist, err)
+	}
+	if _, ok, err := store.FXQuoteBucketAtOrBefore(ctx, "JPY", day.AddDate(0, 0, 2), 7*24*time.Hour); err != nil || ok {
+		t.Fatalf("FXQuoteBucketAtOrBefore served an unattributed row: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestRederiveFXQuotes_ArchivesBeforeOverwriting: a re-derive keeps every value it replaces in fx_quotes_archive, writes the
+// exact text, leaves a higher-generation row alone, and refuses to apply the same run twice.
+func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+
+	d1, d2, d3 := time.Date(2020, 3, 2, 0, 0, 0, 0, time.UTC), time.Date(2020, 3, 3, 0, 0, 0, 0, time.UTC), time.Date(2020, 3, 4, 0, 0, 0, 0, time.UTC)
+	if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{
+		{Bucket: d1, Ticker: "EUR", RateUSD: 0.9, Source: "massive"},
+		{Bucket: d2, Ticker: "EUR", RateUSD: 0.8, Source: "massive"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.SetDeriveGeneration(1_000_000_000_000)
+	if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{{Bucket: d2, Ticker: "EUR", RateUSD: 0.85, Source: "ecb"}}); err != nil {
+		t.Fatal(err)
+	}
+	store.SetDeriveGeneration(1_700_000_000)
+	rows := []timescale.FXQuoteText{
+		{Bucket: d1, Ticker: "EUR", RateUSD: "0.911161731207289293849658314350797266", Source: forex.HistoricalSource},
+		{Bucket: d2, Ticker: "EUR", RateUSD: "0.9", Source: forex.HistoricalSource},
+		{Bucket: d3, Ticker: "EUR", RateUSD: "0.92", Source: forex.HistoricalSource},
+	}
+	archived, written, err := store.RederiveFXQuotes(ctx, "sha256:test", rows)
+	if err != nil || archived != 1 || written != 2 {
+		t.Fatalf("archived=%d written=%d err=%v, want 1/2", archived, written, err)
+	}
+	var arch, d1Text, d2Text string
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT rate_usd::text || '/' || source FROM fx_quotes_archive WHERE ticker = 'EUR' AND bucket = $1 AND archive_run = 'sha256:test'),
+		(SELECT rate_usd::text FROM fx_quotes WHERE ticker = 'EUR' AND bucket = $1),
+		(SELECT rate_usd::text FROM fx_quotes WHERE ticker = 'EUR' AND bucket = $2)`, d1, d2).Scan(&arch, &d1Text, &d2Text); err != nil {
+		t.Fatal(err)
+	}
+	if arch != "0.9/massive" || d1Text != "0.911161731207289293849658314350797266" || d2Text != "0.85" {
+		t.Errorf("archive %q, d1 %q, d2 %q; want the massive value archived, the exact text written, the higher generation kept", arch, d1Text, d2Text)
+	}
+	if _, _, err := store.RederiveFXQuotes(ctx, "sha256:test", rows); !errors.Is(err, timescale.ErrFXRederiveApplied) {
+		t.Errorf("second apply: err=%v, want ErrFXRederiveApplied", err)
+	}
+}
+
+// TestRecordFXObservations_InsertsOnlyChanges: a re-fetch of the same cells appends a fetch row and nothing else; a revised
+// cell appends under the new fetch's generation, and the old value stays.
+func TestRecordFXObservations_InsertsOnlyChanges(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+
+	d := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	cells := []forex.Observation{
+		{Series: forex.SeriesBlend, Ticker: "LBP", ValueDate: d, Rate: "89500.0"},
+		{Series: forex.SeriesProvider, Provider: "BDL", Ticker: "LBP", ValueDate: d, Rate: "89500", ObsDate: "2026-11-26"},
+	}
+	fetch := forex.ObservationFetch{FetchedAt: d.Add(18 * time.Hour), Endpoint: "/v2/rates", HTTPStatus: 200, Latency: 120 * time.Millisecond}
+	for i, want := range []int{2, 0} {
+		n, err := store.RecordFXObservations(ctx, fetch, cells)
+		if err != nil || n != want {
+			t.Fatalf("fetch %d: changed=%d err=%v, want %d", i, n, err, want)
+		}
+	}
+	cells[1].Rate = "89600"
+	if n, err := store.RecordFXObservations(ctx, fetch, cells); err != nil || n != 1 {
+		t.Fatalf("revised fetch: changed=%d err=%v, want 1", n, err)
+	}
+	if n, err := store.RecordFXObservations(ctx, forex.ObservationFetch{FetchedAt: fetch.FetchedAt, Endpoint: "/v2/rates", HTTPStatus: 429, Error: "rate limited"}, nil); err != nil || n != 0 {
+		t.Fatalf("failed fetch: changed=%d err=%v", n, err)
+	}
+
+	var fetches, obs int
+	var blendText string
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM fx_observation_fetches), (SELECT count(*) FROM fx_observations),
+		(SELECT rate::text FROM fx_observations WHERE series = 'blend')`).Scan(&fetches, &obs, &blendText); err != nil {
+		t.Fatal(err)
+	}
+	if fetches != 4 || obs != 3 || blendText != "89500.0" {
+		t.Errorf("fetches=%d observations=%d blend=%q, want 4/3/\"89500.0\"", fetches, obs, blendText)
+	}
+	var sum int
+	if err := db.QueryRowContext(ctx, `SELECT sum(cells_changed) FROM fx_observation_fetches`).Scan(&sum); err != nil || sum != obs {
+		t.Errorf("sum(cells_changed)=%d err=%v, want %d", sum, err, obs)
+	}
+
+	rows, err := store.FXSourcePolicies(ctx)
+	if err != nil {
+		t.Fatalf("FXSourcePolicies: %v", err)
+	}
+	policies := forex.PoliciesFromRows(rows)
+	for _, p := range policies {
+		if err := p.Validate(); err != nil {
+			t.Errorf("seeded policy %s does not validate: %v", p.Ticker, err)
+		}
+	}
+	if aed, ok := forex.PolicyAt(policies, d)["AED"]; !ok || aed.Kind != forex.PolicyPeg || aed.PegTickerUnits != "3.6725" {
+		t.Errorf("AED policy = %+v, want the 3.6725 peg", aed)
+	}
+}

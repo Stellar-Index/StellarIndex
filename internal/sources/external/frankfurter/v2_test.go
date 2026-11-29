@@ -110,7 +110,7 @@ func TestV2ProvidersAndCurrencies_Decode(t *testing.T) {
 		t.Fatalf("Providers: %v", err)
 	}
 	if len(provs) != 2 || provs[1].Key != "ECB" || provs[1].PivotCurrency != "EUR" || provs[0].RateType != "official rate" ||
-		provs[0].TermsURL != "https://www.bdl.gov.lb/disclaimer.php" {
+		provs[0].DataURL != "https://www.bdl.gov.lb/currentrate.php" {
 		t.Fatalf("providers = %+v", provs)
 	}
 	curs, err := v.Currencies(context.Background())

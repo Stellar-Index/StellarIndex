@@ -19,6 +19,8 @@ type FXFixing struct {
 	RateUSD    string
 	Source     string
 	Generation int64
+	BindsAt    time.Time // zero = NULL: binds from BarEnd ([FXFixing.Effective])
+	Provider   string    // the contributor of a provider-series row; "" = NULL
 }
 
 // fx_fixings grains.
@@ -53,18 +55,27 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 	n := len(rows)
 	tickers, grains, rates, sources := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
 	starts, ends := make([]time.Time, n), make([]time.Time, n)
+	binds, providers := make([]*time.Time, n), make([]*string, n)
 	for i, r := range rows {
 		if r.Ticker == "" || r.RateUSD == "" {
 			return 0, fmt.Errorf("timescale: InsertFXFixingBatch: row %d has no ticker or rate", i)
 		}
 		tickers[i], grains[i], rates[i], sources[i] = r.Ticker, r.Grain, r.RateUSD, r.Source
 		starts[i], ends[i] = r.BarStart.UTC(), r.BarEnd.UTC()
+		if !r.BindsAt.IsZero() {
+			b := r.BindsAt.UTC()
+			binds[i] = &b
+		}
+		if r.Provider != "" {
+			providers[i] = &rows[i].Provider
+		}
 	}
 	const stmt = `
-		INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, generation)
-		SELECT u.ticker, u.grain, u.bar_start, u.bar_end, u.rate::numeric, u.source, $7::bigint
-		  FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[])
-		       AS u(ticker, grain, bar_start, bar_end, rate, source)
+		INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, generation, binds_at, provider)
+		SELECT u.ticker, u.grain, u.bar_start, u.bar_end, u.rate::numeric, u.source, $7::bigint, u.binds_at, u.provider
+		  FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[],
+		              $8::timestamptz[], $9::text[])
+		       AS u(ticker, grain, bar_start, bar_end, rate, source, binds_at, provider)
 		ON CONFLICT (ticker, grain, bar_start, generation) DO NOTHING
 	`
 	ctx, cancel := context.WithTimeout(ctx, fxFixingWriteTimeout)
@@ -77,7 +88,7 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL statement_timeout = '%d'", fxFixingWriteTimeout.Milliseconds())); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch statement_timeout: %w", err)
 	}
-	res, err := tx.ExecContext(ctx, stmt, tickers, grains, starts, ends, rates, sources, s.deriveGeneration)
+	res, err := tx.ExecContext(ctx, stmt, tickers, grains, starts, ends, rates, sources, s.deriveGeneration, binds, providers)
 	if err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch: %w", err)
 	}
@@ -91,18 +102,22 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 	return inserted, nil
 }
 
-// fxFixingAtOrBeforeSelect: per ticker, greatest bar_end <= cutoff in the lookback; ties go hourly over daily, then highest generation.
-// Parameters are cast (untyped beside an interval fails operator resolution); the bar_start bound lets the planner exclude chunks.
+// fxFixingAtOrBeforeSelect: per ticker, greatest effective time (binds_at, else bar_end) <= cutoff within its grain's max age
+// ($3 hourly, $5 daily); ties go hourly over daily, then highest generation, then latest bar; excluded sources ($4) never bind. Parameters are cast
+// (untyped beside an interval fails operator resolution); the bar_start bounds, widened by the settle allowance ($6), let the
+// planner exclude chunks.
 const fxFixingAtOrBeforeSelect = `
 	SELECT DISTINCT ON (ticker)
-	       ticker, grain, bar_start, bar_end, rate_usd::text, source, generation
+	       ticker, grain, bar_start, bar_end, rate_usd::text, source, generation, binds_at, COALESCE(provider, '')
 	  FROM fx_fixings
 	 WHERE ticker = ANY($1::text[])
-	   AND bar_end <= $2::timestamptz
-	   AND bar_end >  $2::timestamptz - $3::interval
-	   AND bar_start <  $2::timestamptz
-	   AND bar_start >  $2::timestamptz - $3::interval - interval '1 day'
-	 ORDER BY ticker, bar_end DESC, grain DESC, generation DESC
+	   AND COALESCE(binds_at, bar_end) <= $2::timestamptz
+	   AND COALESCE(binds_at, bar_end) >  $2::timestamptz
+	       - CASE WHEN grain = '1d' THEN $5::interval ELSE $3::interval END
+	   AND bar_start <= $2::timestamptz
+	   AND bar_start >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval - interval '1 day'
+	   AND source <> ALL($4::text[])
+	 ORDER BY ticker, COALESCE(binds_at, bar_end) DESC, grain DESC, generation DESC, bar_start DESC
 `
 
 // FXFixingAtOrBefore binds each ticker's FX leg for a closed bucket ending at e: the fixing with the greatest bar_end <= e - [FXFixingLag] within maxAge, else the fx_quotes day one day earlier.
@@ -131,9 +146,9 @@ func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time
 	if err := s.fxFixingDailyArm(ctx, missing, cutoff, out); err != nil {
 		return nil, err
 	}
-	// One bound for every arm: a leg that closed maxAge or more before cutoff is withheld, not served.
+	// One bound for every arm: a leg that took effect its grain's max age or more before cutoff is withheld, not served.
 	for t, b := range out {
-		if !b.BarEnd.After(cutoff.Add(-maxAge)) {
+		if !b.Effective().After(cutoff.Add(-s.fxRead.MaxAgeFor(b.Grain, maxAge))) {
 			delete(out, t)
 		}
 	}
@@ -143,18 +158,19 @@ func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time
 // fxFixingRowsAtOrBefore runs [fxFixingAtOrBeforeSelect] for tickers at
 // cutoff; a ticker with no row in (cutoff − maxAge, cutoff] is absent.
 func (s *Store) fxFixingRowsAtOrBefore(ctx context.Context, tickers []string, cutoff time.Time, maxAge time.Duration) (map[string]FXFixing, error) {
-	rows, err := s.db.QueryContext(ctx, fxFixingAtOrBeforeSelect, tickers, cutoff.UTC(), pgInterval(maxAge))
+	p := s.fxRead
+	rows, err := s.db.QueryContext(ctx, fxFixingAtOrBeforeSelect, tickers, cutoff.UTC(), pgInterval(maxAge), p.excluded(),
+		pgInterval(p.dailyAge(maxAge)), pgInterval(FXMaxSettle))
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings at or before: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	out := make(map[string]FXFixing, len(tickers))
 	for rows.Next() {
-		var f FXFixing
-		if err := rows.Scan(&f.Ticker, &f.Grain, &f.BarStart, &f.BarEnd, &f.RateUSD, &f.Source, &f.Generation); err != nil {
+		f, err := scanFXFixing(rows)
+		if err != nil {
 			return nil, fmt.Errorf("timescale: fx_fixings at or before scan: %w", err)
 		}
-		f.BarStart, f.BarEnd = f.BarStart.UTC(), f.BarEnd.UTC()
 		out[f.Ticker] = f
 	}
 	if err := rows.Err(); err != nil {
@@ -178,7 +194,7 @@ func (s *Store) fxFixingSnapAtOrBefore(ctx context.Context, pair canonical.Pair,
 	}
 	rows := make(map[string]fxSnapRow, len(fixings))
 	for t, f := range fixings {
-		rows[t] = fxSnapRow{Bucket: f.BarEnd, RateUSD: f.RateUSD, Source: f.Source}
+		rows[t] = fxSnapRow{Bucket: f.Effective(), RateUSD: f.RateUSD, Source: f.Source}
 	}
 	return fxSnapFromRows(pair, rows)
 }
@@ -224,15 +240,16 @@ func (s *Store) fxFixingDailyArm(ctx context.Context, tickers []string, cutoff t
 // chunk.
 func (s *Store) fxFixingFirstBarEnds(ctx context.Context, tickers []string) (map[string]time.Time, error) {
 	const q = `
-		SELECT t.ticker, f.bar_end
+		SELECT t.ticker, f.effective
 		  FROM unnest($1::text[]) AS t(ticker)
 		  CROSS JOIN LATERAL (
-		        SELECT bar_end FROM fx_fixings
+		        SELECT COALESCE(binds_at, bar_end) AS effective FROM fx_fixings
 		         WHERE ticker = t.ticker
+		           AND source <> ALL($2::text[])
 		         ORDER BY bar_start ASC, bar_end ASC
 		         LIMIT 1) f
 	`
-	rows, err := s.db.QueryContext(ctx, q, tickers)
+	rows, err := s.db.QueryContext(ctx, q, tickers, s.fxRead.excluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings first bar_end: %w", err)
 	}
@@ -267,25 +284,26 @@ func (s *Store) LoadFXFixingWindow(ctx context.Context, horizon time.Duration, i
 	// bar_start bounds let the hypertable prune chunks; a bar is at most a
 	// day wide.
 	const q = `
-		SELECT ticker, grain, bar_start, bar_end, rate_usd::text, source, generation
+		SELECT ticker, grain, bar_start, bar_end, rate_usd::text, source, generation, binds_at, COALESCE(provider, '')
 		  FROM fx_fixings
-		 WHERE bar_start >= $1::timestamptz - INTERVAL '1 day'
-		   AND bar_end >= $1::timestamptz
+		 WHERE bar_start >= $1::timestamptz - INTERVAL '1 day' - $4::interval
+		   AND COALESCE(binds_at, bar_end) >= $1::timestamptz
 		   AND ($2::timestamptz IS NULL OR ingested_at > $2::timestamptz)
+		   AND source <> ALL($3::text[])
 	`
 	var after any
 	if !ingestedAfter.IsZero() {
 		after = ingestedAfter.UTC()
 	}
-	rows, err := tx.QueryContext(ctx, q, floor, after)
+	rows, err := tx.QueryContext(ctx, q, floor, after, s.fxRead.excluded(), pgInterval(FXMaxSettle))
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("timescale: LoadFXFixingWindow: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []FXFixing
 	for rows.Next() {
-		var f FXFixing
-		if err := rows.Scan(&f.Ticker, &f.Grain, &f.BarStart, &f.BarEnd, &f.RateUSD, &f.Source, &f.Generation); err != nil {
+		f, err := scanFXFixing(rows)
+		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("timescale: LoadFXFixingWindow scan: %w", err)
 		}
 		out = append(out, f)
@@ -298,6 +316,20 @@ func (s *Store) LoadFXFixingWindow(ctx context.Context, horizon time.Duration, i
 
 // FXFixingIngestSlack is how far before a previous load L a delta load must re-read ingested_at, since a row committed after L was stamped at most one write transaction earlier.
 const FXFixingIngestSlack = fxFixingWriteTimeout
+
+// scanFXFixing reads one row in the column order of the binding and window selects.
+func scanFXFixing(rows *sql.Rows) (FXFixing, error) {
+	var f FXFixing
+	var binds sql.NullTime
+	if err := rows.Scan(&f.Ticker, &f.Grain, &f.BarStart, &f.BarEnd, &f.RateUSD, &f.Source, &f.Generation, &binds, &f.Provider); err != nil {
+		return FXFixing{}, err
+	}
+	f.BarStart, f.BarEnd = f.BarStart.UTC(), f.BarEnd.UTC()
+	if binds.Valid {
+		f.BindsAt = binds.Time.UTC()
+	}
+	return f, nil
+}
 
 func fxResolution(grain string) string {
 	if grain == FXGrainDay {

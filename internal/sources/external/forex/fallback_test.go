@@ -47,7 +47,7 @@ func newTestWorker(t *testing.T) *Worker {
 	}))
 	t.Cleanup(dead.Close)
 	return &Worker{
-		client:       NewClient("test-key").WithBase(dead.URL),
+		primary:      massiveProvider{c: NewClient("test-key").WithBase(dead.URL)},
 		cache:        NewCache(),
 		logger:       discardLogger(),
 		guards:       map[string]*rateGuard{},

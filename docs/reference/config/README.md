@@ -126,6 +126,13 @@ the `env:` column.
 | `external.openexchangerates.endpoint` | `string` | `` | — | API root override. Empty uses https://openexchangerates.org/api. |
 | `external.dune.api_key` | `string` | `` | `DUNE_API_KEY` | Dune API key, sent as X-Dune-API-Key. Empty makes curated-rwa-sync refuse the run and stamp its refused gauge. Prefer env var. |
 
+### `[forex]`
+
+| Key | Type | Default | Env override | Description |
+| --- | ---- | ------- | ------------ | ----------- |
+| `forex.primary` | `string` | `massive` | — | Forex primary: "massive" (hourly vendor bars) or "frankfurter" (daily central-bank reference rates resolved through fx_source_policy). Under frankfurter the read paths never bind a massive row and daily bindings age out at 124h. Must be identical on every API and aggregator host. |
+| `forex.switch_at` | `string` | `` | — | RFC 3339 instant before which no daily-primary fixing binds, so rows written at the switch for earlier days never change an earlier bucket. Required when primary is frankfurter; identical on every host. |
+
 ### `[aggregate]`
 
 | Key | Type | Default | Env override | Description |

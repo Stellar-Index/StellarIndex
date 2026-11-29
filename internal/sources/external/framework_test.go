@@ -62,8 +62,8 @@ func TestIsOnChain_Partition(t *testing.T) {
 		"massive": true, "exchangeratesapi": true,
 		// aggregators
 		"coingecko": true, "coinmarketcap": true, "cryptocompare": true, "coingecko_daily": true,
-		// sovereign anchor
-		"ecb": true,
+		// sovereign anchor and the daily FX primary
+		"ecb": true, "frankfurter": true, "frankfurter-historical": true, "fx-peg": true,
 		// Ethereum oracle (JSON-RPC), not Stellar
 		"chainlink": true,
 		// fund NAV vendor API

@@ -181,6 +181,7 @@ func run(cfgPath string, dryRun bool) error {
 		}
 	}()
 	logger.Info("storage connected")
+	store.SetFXReadPolicy(timescale.FXReadPolicyFor(cfg.Forex.Primary))
 
 	// One aggregator per database. Deferred before cancel so the lock is held
 	// through the drain; a dry-run takes none so it can run beside the daemon.

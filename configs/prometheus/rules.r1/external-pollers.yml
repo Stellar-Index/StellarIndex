@@ -403,6 +403,57 @@ groups:
             but not stored. Grep the API logs for "fx_fixings insert
             failed"; check Postgres health first.
 
+      # Daily FX primary (forex.primary = "frankfurter"). Its metrics are
+      # never written under the hourly vendor, so these stay silent there.
+      - alert: stellarindex_fx_daily_primary_fetch_failing
+        expr: |
+          sum(increase(stellarindex_fx_observation_fetches_total{status!="200"}[6h])) >= 3
+            unless sum(increase(stellarindex_fx_observation_fetches_total{status="200"}[6h])) > 0
+        for: 30m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_daily_primary_fetch_failing
+          summary: "daily FX primary has had no successful fetch in 6 h"
+          description: |
+            Every reference-rate request in the last 6 h failed. The
+            worker keeps serving the newest stored rates until they age
+            out (124 h for daily bindings).
+
+      - alert: stellarindex_fx_peg_witness_departed
+        expr: |
+          max by (ticker) (stellarindex_fx_peg_witness_departed) == 1
+        for: 1h
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_peg_witness_departed
+          summary: "{{ $labels.ticker }} peg refuted by its witnesses"
+          description: |
+            The witnesses for {{ $labels.ticker }} departed from its
+            fx_source_policy peg, so no peg row is written and its fiat
+            legs age out.
+
+      - alert: stellarindex_fx_policy_unresolved
+        expr: |
+          max(stellarindex_fx_policy_unresolved) > 0
+        for: 2h
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_policy_unresolved
+          summary: "{{ $value }} FX policy tickers unresolved by the daily primary"
+          description: |
+            Tickers with a serving fx_source_policy row got no rate at the
+            newest value date. Grep the API logs for "fx policy
+            unresolved".
+
       # Sustained error rate over 15 min — catches the case where
       # the poller is hitting the venue successfully sometimes but
       # >50% of attempts return non-nil err. Lower severity than

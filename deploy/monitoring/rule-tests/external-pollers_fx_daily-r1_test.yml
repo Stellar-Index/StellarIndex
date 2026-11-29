@@ -1,0 +1,65 @@
+---
+# The r1 tree's copy of the daily FX primary alerts fires on the same input as
+# deploy/monitoring/rules (external-pollers_fx_daily_test.yml covers the edges).
+#
+#   promtool test rules deploy/monitoring/rule-tests/external-pollers_fx_daily-r1_test.yml
+
+rule_files:
+  - ../../../configs/prometheus/rules.r1/external-pollers.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: r1 daily primary alerts
+    input_series:
+      - series: 'stellarindex_fx_observation_fetches_total{job="stellarindex_api",status="0"}'
+        values: '0+1x600'
+      - series: 'stellarindex_fx_peg_witness_departed{job="stellarindex_api",ticker="AED"}'
+        values: '1x600'
+      - series: 'stellarindex_fx_policy_unresolved{job="stellarindex_api"}'
+        values: '1x600'
+    alert_rule_test:
+      - eval_time: 400m
+        alertname: stellarindex_fx_daily_primary_fetch_failing
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_daily_primary_fetch_failing
+              summary: "daily FX primary has had no successful fetch in 6 h"
+              description: |
+                Every reference-rate request in the last 6 h failed. The
+                worker keeps serving the newest stored rates until they age
+                out (124 h for daily bindings).
+      - eval_time: 400m
+        alertname: stellarindex_fx_peg_witness_departed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              ticker: AED
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_peg_witness_departed
+              summary: "AED peg refuted by its witnesses"
+              description: |
+                The witnesses for AED departed from its
+                fx_source_policy peg, so no peg row is written and its fiat
+                legs age out.
+      - eval_time: 400m
+        alertname: stellarindex_fx_policy_unresolved
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_policy_unresolved
+              summary: "1 FX policy tickers unresolved by the daily primary"
+              description: |
+                Tickers with a serving fx_source_policy row got no rate at the
+                newest value date. Grep the API logs for "fx policy
+                unresolved".

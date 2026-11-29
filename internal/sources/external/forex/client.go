@@ -194,6 +194,8 @@ type FXBar struct {
 	BarEnd    time.Time
 	CloseText string
 	Source    string
+	BindsAt   time.Time // zero = BarEnd
+	Provider  string    // the contributor of a provider-series bar
 }
 
 // maxAggPages caps next_url pagination; the vendor's page size is not

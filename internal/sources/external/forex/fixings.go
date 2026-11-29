@@ -107,10 +107,10 @@ func (w *Worker) WithFixingWriter(fw FXFixingWriter) *Worker {
 	return w
 }
 
-// massiveTickers is the tickers of a raw snapshot the primary vendor itself
+// primaryTickers is the tickers of a raw snapshot the primary feed itself
 // served; a fallback provider's tickers are never queried for bars.
-func massiveTickers(raw *Snapshot, source string) []string {
-	if raw == nil || source != fxSource {
+func primaryTickers(raw *Snapshot, source, primary string) []string {
+	if raw == nil || source != primary {
 		return nil
 	}
 	out := make([]string, 0, len(raw.Currencies))
@@ -176,8 +176,7 @@ func (w *Worker) appendFixings(ctx context.Context, tickers []string, served *Sn
 		if ctx.Err() != nil {
 			return
 		}
-		from := now.Add(-fixingLiveWindow - FixingReferenceWindow)
-		series, err := w.client.ListAggBars(ctx, ticker, GrainHour, from, now)
+		accepted, refused, err := w.primary.FixingCandidates(ctx, ticker, now)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				return
@@ -189,7 +188,6 @@ func (w *Worker) appendFixings(ctx context.Context, tickers []string, served *Sn
 			}
 			continue
 		}
-		accepted, refused := liveFixingCandidates(series, now)
 		w.writeFixings(ctx, ticker, accepted, refused, guarded[ticker])
 	}
 }

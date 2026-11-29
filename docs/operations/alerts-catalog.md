@@ -21,7 +21,7 @@ its first link must be the rule's `runbook_url` page
   | Severity | Rules | AlertManager route | Delivery |
   | --- | --- | --- | --- |
   | `page` | 74 | `receiver: chat-page` | Discord **#stellarindex-pages**, `repeat_interval` 12 h. There is **no** PagerDuty leg: nothing wakes anyone up. |
-  | `ticket` | 348 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
+  | `ticket` | 351 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
   | `informational` | 13 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
 
   **`informational` is not a low-priority ticket.** Nothing files a
@@ -142,6 +142,9 @@ its first link must be the rule's `runbook_url` page
 | `stellarindex_fx_fixings_ticker_fetch_failing` | `increase(fx_fixings_fetch_errors_total[6h])` per ticker | >= 4 for 30 min (one ticker's hourly fetch fails most cycles) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_ticker_fetch_failing) |
 | `stellarindex_fx_fixings_ticker_bars_refused` | `increase(fx_fixings_bars_refused_total[6h])` per ticker | >= 4 for 30 min (the gate refuses a bar every cycle) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_ticker_bars_refused) |
 | `stellarindex_fx_fixings_write_failing` | `increase(fx_fixings_write_errors_total[3h])` | >= 2 for 30 min (accepted bars not stored) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_write_failing) |
+| `stellarindex_fx_daily_primary_fetch_failing` | `increase(fx_observation_fetches_total[6h])` by status | >= 3 failures and no 200, for 30 min (daily primary only) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_daily_primary_fetch_failing) |
+| `stellarindex_fx_peg_witness_departed` | `fx_peg_witness_departed` per ticker | == 1 for 1 h (witnesses refute the peg; no peg row written) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_peg_witness_departed) |
+| `stellarindex_fx_policy_unresolved` | `fx_policy_unresolved` | > 0 for 2 h (policy tickers with no rate at the newest value date) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_policy_unresolved) |
 
 ## Storage alerts
 

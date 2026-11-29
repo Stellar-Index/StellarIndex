@@ -31,6 +31,7 @@ type fxFixingCache struct {
 	reader FXFixingReader
 	logger *slog.Logger
 	maxAge time.Duration
+	policy timescale.FXReadPolicy // the reader's; excluded rows never reach the cache because the window load filters them
 
 	mu       sync.Mutex
 	rows     map[string][]timescale.FXFixing
@@ -43,11 +44,20 @@ func newFXFixingCache(reader FXFixingReader, logger *slog.Logger, maxAge time.Du
 	if reader == nil {
 		return nil
 	}
-	return &fxFixingCache{reader: reader, logger: logger, maxAge: maxAge}
+	c := &fxFixingCache{reader: reader, logger: logger, maxAge: maxAge}
+	if p, ok := reader.(interface{ FXReadPolicy() timescale.FXReadPolicy }); ok {
+		c.policy = p.FXReadPolicy()
+	}
+	return c
+}
+
+// lookback is the oldest effective time any binding may have: the longer of the two grain limits.
+func (c *fxFixingCache) lookback() time.Duration {
+	return max(c.maxAge, c.policy.MaxAgeFor(timescale.FXGrainDay, c.maxAge))
 }
 
 func (c *fxFixingCache) horizon() time.Duration {
-	return c.maxAge + timescale.FXFixingLag + 24*time.Hour
+	return c.lookback() + timescale.FXFixingLag + 24*time.Hour
 }
 
 // bind returns every ticker's binding at bucket end e, or errFXLegMissing
@@ -78,12 +88,12 @@ func (c *fxFixingCache) fromMemory(tickers []string, e time.Time) (map[string]ti
 		return nil, false
 	}
 	cutoff := e.Add(-timescale.FXFixingLag)
-	if cutoff.Add(-c.maxAge).Before(c.floor) {
+	if cutoff.Add(-c.lookback()).Before(c.floor) {
 		return nil, false
 	}
 	out := make(map[string]timescale.FXFixingBinding, len(tickers))
 	for _, t := range tickers {
-		f, ok := selectFixing(c.rows[t], cutoff, c.maxAge)
+		f, ok := c.policy.SelectFXFixing(c.rows[t], cutoff, c.maxAge)
 		if !ok {
 			return nil, false
 		}
@@ -148,40 +158,13 @@ func (c *fxFixingCache) mergeLocked(rows []timescale.FXFixing, at time.Time) {
 	for t, held := range c.rows {
 		kept := held[:0]
 		for _, h := range held {
-			if !h.BarEnd.Before(floor) {
+			if !h.Effective().Before(floor) {
 				kept = append(kept, h)
 			}
 		}
 		c.rows[t] = kept
 	}
 	c.loadedAt, c.floor = at, floor
-}
-
-// selectFixing is the store's binding rule (timescale.FXFixingAtOrBefore) over held rows: greatest bar_end in (cutoff - maxAge,
-// cutoff], then grain '1h' over '1d', then highest generation.
-func selectFixing(rows []timescale.FXFixing, cutoff time.Time, maxAge time.Duration) (timescale.FXFixing, bool) {
-	var best timescale.FXFixing
-	found := false
-	lower := cutoff.Add(-maxAge)
-	for _, r := range rows {
-		if r.BarEnd.After(cutoff) || !r.BarEnd.After(lower) {
-			continue
-		}
-		if !found || fixingOutranks(r, best) {
-			best, found = r, true
-		}
-	}
-	return best, found
-}
-
-func fixingOutranks(a, b timescale.FXFixing) bool {
-	if !a.BarEnd.Equal(b.BarEnd) {
-		return a.BarEnd.After(b.BarEnd)
-	}
-	if a.Grain != b.Grain {
-		return a.Grain > b.Grain
-	}
-	return a.Generation > b.Generation
 }
 
 func fxResolutionOf(grain string) string {
