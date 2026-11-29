@@ -836,9 +836,10 @@ groups:
           description: |
             The substance gate could not measure market substance (store
             error or deadline), continuously for the last 5 minutes. On
-            single lookups the price is served unguarded, so a dust-seeded
-            market can be priced; shared and cached reads fail closed and
-            are withheld instead.
+            single lookups of a closed bucket the price is served
+            unguarded, so a dust-seeded market can be priced; an on-chain
+            asset's fiat/crypto-quoted /v1/price fallback answers 503, and
+            shared and cached reads fail closed and are withheld instead.
 
             Check Postgres load and prices_1m (cagg refresh, lock
             contention). A deadline leaves no WARN line, so this counter

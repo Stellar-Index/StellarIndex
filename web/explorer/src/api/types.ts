@@ -828,6 +828,22 @@ export interface paths {
          *     the SEP-40 oracle endpoints, and the `price_usd` enrichment on
          *     asset surfaces.
          *
+         *     An on-chain asset (classic or Soroban; XLM in every spelling is
+         *     exempt) has no literal fiat or crypto-ticker market, so such a
+         *     quote is answered by the fallback chain above, from the
+         *     aggregator's cached VWAP or a cross over it. Before such an
+         *     answer is served, the asset's USD price is judged as the asset
+         *     listing judges it: it stands when any of its native, fiat:USD
+         *     and USD-peg books clears the floor, so this route never serves
+         *     a price the listing withholds. When none does it answers
+         *     `price-withheld` (`substance`), or under `include_thin=true` the
+         *     price flagged `thin_market` with the measured evidence; when the
+         *     books cannot be measured it answers 503 `price-unavailable`
+         *     (`unread` on `/v1/price/batch`). The same judgement covers a
+         *     cached answer for an on-chain quote (a triangulated pair). A
+         *     pair no layer can answer stays `price-not-found`, and an
+         *     off-chain base is unaffected.
+         *
          *     A fiat cross this route derives (fiat/fiat, or a non-fiat asset
          *     in a fiat with no market of its own) converts at the vendor FX
          *     fixing bound to the bucket's close, never at the live rate. When
