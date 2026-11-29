@@ -62,9 +62,20 @@ func decodePricePushed(e *events.Event, closedAt time.Time) ([]canonical.OracleU
 	if err := checkFanoutBounds(e, len(members)); err != nil {
 		return nil, err
 	}
+	if len(e.OpArgs) == 0 {
+		return nil, ErrMissingOpArgs
+	}
+	defs, err := pushDefinitions(e.OpArgs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: op args: %w", ErrMalformedPayload, err)
+	}
+	ema, err := assignVariants(members, defs)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]canonical.OracleUpdate, 0, len(members))
 	for i, m := range members {
-		u, err := toUpdate(e, closedAt, i, m)
+		u, err := toUpdate(e, closedAt, i, m, ema[i])
 		if err != nil {
 			return nil, err
 		}
@@ -73,14 +84,19 @@ func decodePricePushed(e *events.Event, closedAt time.Time) ([]canonical.OracleU
 	return out, nil
 }
 
-func toUpdate(e *events.Event, closedAt time.Time, i int, m member) (canonical.OracleUpdate, error) {
+func toUpdate(e *events.Event, closedAt time.Time, i int, m member, ema bool) (canonical.OracleUpdate, error) {
 	if m.Value == 0 {
 		return canonical.OracleUpdate{}, fmt.Errorf("%w: feed %d value 0", ErrNonPositivePrice, m.FeedID)
 	}
 	if m.Exponent > maxExponent {
 		return canonical.OracleUpdate{}, fmt.Errorf("%w: feed %d exponent %d > %d", ErrExponentRange, m.FeedID, m.Exponent, maxExponent)
 	}
-	feed := resolveFeed(m.FeedID)
+	var feed feedEntry
+	if ema {
+		feed = resolveEMA(m.FeedID)
+	} else {
+		feed = resolveFeed(m.FeedID)
+	}
 	u := canonical.OracleUpdate{
 		Source:     SourceName,
 		ContractID: e.ContractID,
@@ -97,6 +113,120 @@ func toUpdate(e *events.Event, closedAt time.Time, i int, m member) (canonical.O
 		return canonical.OracleUpdate{}, fmt.Errorf("%w: feed %d: %w", ErrMalformedPayload, m.FeedID, err)
 	}
 	return u, nil
+}
+
+// definition is one feed-keyed PriceDefinition the push named: PythLazer(id) or PythLazerEma(id).
+type definition struct {
+	id  uint32
+	ema bool
+}
+
+// pushDefinitions reads the definitions argument of push_pyth_lazer(pusher, definitions, message) and
+// push_pyth_lazer_and_refresh (same three, plus refresh). Variants without a feed id are skipped.
+func pushDefinitions(opArgs []string) ([]definition, error) {
+	if len(opArgs) < 3 {
+		return nil, fmt.Errorf("want >= 3 args, got %d", len(opArgs))
+	}
+	if err := checkPushSignature(opArgs); err != nil {
+		return nil, err
+	}
+	sv, err := scval.Parse(opArgs[1])
+	if err != nil {
+		return nil, err
+	}
+	vec, err := scval.AsVec(sv)
+	if err != nil {
+		return nil, fmt.Errorf("definitions: %w", err)
+	}
+	var out []definition
+	for i, el := range vec {
+		d, ok, err := decodeDefinition(el)
+		if err != nil {
+			return nil, fmt.Errorf("definitions[%d]: %w", i, err)
+		}
+		if ok {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// checkPushSignature binds the args to a push call (the function name is not plumbed): an Address
+// pusher and a Bytes message around the definitions.
+func checkPushSignature(opArgs []string) error {
+	pusher, err := scval.Parse(opArgs[0])
+	if err != nil {
+		return err
+	}
+	if _, err := scval.AsAddressStrkey(pusher); err != nil {
+		return fmt.Errorf("pusher: %w", err)
+	}
+	msg, err := scval.Parse(opArgs[2])
+	if err != nil {
+		return err
+	}
+	if _, err := scval.AsBytes(msg); err != nil {
+		return fmt.Errorf("message: %w", err)
+	}
+	return nil
+}
+
+func decodeDefinition(sv scval.ScVal) (definition, bool, error) {
+	parts, err := scval.AsVec(sv)
+	if err != nil || len(parts) == 0 {
+		return definition{}, false, fmt.Errorf("not an enum case: %v", err)
+	}
+	name, err := scval.AsSymbol(parts[0])
+	if err != nil {
+		return definition{}, false, err
+	}
+	if name != "PythLazer" && name != "PythLazerEma" {
+		return definition{}, false, nil
+	}
+	if len(parts) != 2 {
+		return definition{}, false, fmt.Errorf("%s: want 1 field, got %d", name, len(parts)-1)
+	}
+	id, err := scval.AsU32(parts[1])
+	if err != nil {
+		return definition{}, false, fmt.Errorf("%s: %w", name, err)
+	}
+	return definition{id: id, ema: name == "PythLazerEma"}, true, nil
+}
+
+// assignVariants says, per member, whether it is the EMA entry. Members are the stored subset of the
+// definitions in order (push_skipped names the rest), so an id named under one variant only is
+// unambiguous; an id named under both is matched by position, which holds only when nothing was skipped.
+func assignVariants(members []member, defs []definition) ([]bool, error) {
+	spot, ema := map[uint32]bool{}, map[uint32]bool{}
+	for _, d := range defs {
+		if d.ema {
+			ema[d.id] = true
+		} else {
+			spot[d.id] = true
+		}
+	}
+	positional := len(members) == len(defs)
+	out := make([]bool, len(members))
+	seen := map[definition]bool{}
+	for i, m := range members {
+		switch {
+		case spot[m.FeedID] && ema[m.FeedID]:
+			if !positional || defs[i].id != m.FeedID {
+				return nil, fmt.Errorf("%w: feed %d", ErrAmbiguousVariant, m.FeedID)
+			}
+			out[i] = defs[i].ema
+		case ema[m.FeedID]:
+			out[i] = true
+		case !spot[m.FeedID]:
+			return nil, fmt.Errorf("%w: feed %d", ErrUndeclaredMember, m.FeedID)
+		}
+		k := definition{id: m.FeedID, ema: out[i]}
+		if seen[k] {
+			return nil, fmt.Errorf("%w: feed %d", ErrDuplicateMember, m.FeedID)
+		}
+		seen[k] = true
+	}
+	return out, nil
 }
 
 func checkFanoutBounds(e *events.Event, n int) error {

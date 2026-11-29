@@ -40,3 +40,20 @@ func TestDetectLiquidationCascades_RawOracleRowsAreNotEvidence(t *testing.T) {
 		t.Errorf("evidence asset = %q, want %q", d.OracleUpdates[0].Asset, usdc)
 	}
 }
+
+// TestDetectLiquidationCascades_ConsumerCopyIsNotEvidence pins that a consumer's stored copy of a feed
+// (pyth-onchain), which no Blend pool reads, never correlates a cascade even on the position's asset.
+func TestDetectLiquidationCascades_ConsumerCopyIsNotEvidence(t *testing.T) {
+	fills := []AuctionFill{
+		fill("CPOOLA", "GUSER1", "GFILL1", txA, 100),
+		fill("CPOOLB", "GUSER2", "GFILL2", txB, 105),
+	}
+	pyth := OracleRef{Source: "pyth-onchain", Asset: usdc, Quote: "fiat:USD", Ledger: 102, TxHash: txO}
+	if got := DetectLiquidationCascades(fills, []OracleRef{pyth}); len(got) != 0 {
+		t.Fatalf("pyth-onchain row produced %d cascade candidate(s): %+v", len(got), got)
+	}
+	reflector := OracleRef{Source: "reflector-dex", Asset: usdc, Quote: "fiat:USD", Ledger: 102, TxHash: txO}
+	if got := DetectLiquidationCascades(fills, []OracleRef{pyth, reflector}); len(got) != 1 {
+		t.Fatalf("got %d candidates with a pool oracle row present, want 1", len(got))
+	}
+}

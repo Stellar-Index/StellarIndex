@@ -35,7 +35,7 @@ var Registry = map[string]Metadata{
 	"reflector-fx":      {Class: ClassOracle, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, OracleResolution: 5 * time.Minute, BackfillAvailable: true, Backfill: BackfillPerWASM /* audited; see docs/operations/wasm-audits/reflector.md */},
 	"redstone":          {Class: ClassOracle, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, OracleResolution: 24 * time.Hour, BackfillAvailable: true, Backfill: BackfillPerWASM /* audited; see docs/operations/wasm-audits/redstone.md */},
 	"chainlink-stellar": {Class: ClassOracle, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, OracleResolution: 24 * time.Hour, BackfillAvailable: true, Backfill: BackfillPerWASM /* audited; see docs/operations/wasm-audits/chainlink-stellar.md */},
-	"pyth-onchain":      {Class: ClassOracle, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, RedistributionBarred: true, OracleResolution: 2 * time.Minute, BackfillAvailable: true, Backfill: BackfillPerWASM /* audited; see docs/operations/wasm-audits/pyth-onchain.md */},
+	"pyth-onchain":      {Class: ClassOracle, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, RedistributionBarred: true, ConsumerCopy: true, OracleResolution: 2 * time.Minute, BackfillAvailable: true, Backfill: BackfillPerWASM /* audited; see docs/operations/wasm-audits/pyth-onchain.md */},
 	"band":              {Class: ClassOracle, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, OracleResolution: time.Hour, BackfillAvailable: true, Backfill: BackfillPerWASM /* audited; see docs/operations/wasm-audits/band.md */},
 
 	// ─── On-chain lending protocols ─────────────────────────────

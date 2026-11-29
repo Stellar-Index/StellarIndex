@@ -545,7 +545,8 @@ func buildReconciliationCatalogue(cfg config.Config) ([]reconSource, *soroswap.D
 
 	cat = append(cat, reconSource{
 		name: pyth_onchain.SourceName, genesis: pyth_onchain.GenesisLedger, dec: pyth_onchain.NewDecoder(), contractIDs: pyth_onchain.MainnetContracts,
-		targets: []reconTarget{{"oracle_updates", "source = 'pyth-onchain'", []string{"pyth_onchain.update"}}},
+		needsOpArgs: true, // spot vs EMA comes from push_pyth_lazer's definitions argument
+		targets:     []reconTarget{{"oracle_updates", "source = 'pyth-onchain'", []string{"pyth_onchain.update"}}},
 	})
 
 	// Event-less ContractCall sources: the census is re-derived from the lake's InvokeContract

@@ -75,6 +75,9 @@ type Metadata struct {
 	// RedistributionBarred: docs/operations/data-licensing-register.md bars re-serving this source's raw values through our
 	// API on the licence we hold. Unset means allowed or not yet classified there; it is not a licence grant.
 	RedistributionBarred bool
+	// ConsumerCopy: the values are one consumer contract's stored copy of an off-chain feed, read by no
+	// protocol we index, so they are never evidence that a protocol acted on a price (MEV cascades).
+	ConsumerCopy bool
 	// Credit names the vendor to credit wherever this source's value is served on its own (a
 	// composite with provenance is allowed, a raw vendor proxy is not). Empty for on-chain sources.
 	Credit string

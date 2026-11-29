@@ -36,6 +36,19 @@ func resolveFeed(id uint32) feedEntry {
 	return feedEntry{Base: rawFeedAsset(id), Quote: rawQuote}
 }
 
+// resolveEMA labels a PythLazerEma member raw:pyth-lazer-ema:<id>: an EMA is not the feed's spot price,
+// so it must never share the spot series, and raw keeps it out of VWAP, divergence and MEV.
+func resolveEMA(id uint32) feedEntry {
+	quote := rawQuote
+	if e, ok := feedRegistry[id]; ok {
+		quote = e.Quote
+	}
+	return feedEntry{
+		Base:  mustAsset(canonical.NewOracleRawAsset("pyth-lazer-ema:" + strconv.FormatUint(uint64(id), 10))),
+		Quote: quote,
+	}
+}
+
 func rawFeedAsset(id uint32) canonical.Asset {
 	return mustAsset(canonical.NewOracleRawAsset("pyth-lazer:" + strconv.FormatUint(uint64(id), 10)))
 }

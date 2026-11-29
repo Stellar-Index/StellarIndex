@@ -50,6 +50,17 @@ sample admitted)".
 - A zero value, an exponent over 38 or a price over the `oracle_updates` bound fails the whole
   event as a decode error.
 - `op_index` is `(operation_index × 64 + event_index) × 1024 + member position`.
+- **Spot versus EMA.** The contract keys entries by a typed definition, `PythLazer(id)` (spot) or
+  `PythLazerEma(id)` (EMA), but a member carries only the bare id. The decoder takes the variant from
+  the push call's `definitions` argument (`push_pyth_lazer(pusher, definitions, message)`), which the
+  dispatcher, the lake and `soroban_events` all carry for a top-level call into this contract. Spot
+  members are stored under the feed's pair; EMA members as `raw:pyth-lazer-ema:<id>`, so an EMA never
+  joins the spot series and never reaches VWAP, divergence or MEV. What is provable: which variants
+  the call named. What is assumed: that stored members keep the definitions' order (the spec says
+  "in order"), used only when one id is named as both variants and nothing was skipped. Everything
+  else fails the whole event as a decode error: no call args (a push made through another contract),
+  a member not among the definitions, an id named as both variants with a member skipped, or a
+  repeated (id, variant).
 - `entry_configured`, `alias_bound`, `alias_removed`, `definition_removed`, `push_skipped`,
   `freeze_set`, `role_set`, `twap_configured`, `twap_reset` and `twap_sampled` are matched, counted in
   `stellarindex_source_unpersisted_events_total{source="pyth-onchain"}` and not stored. No table
@@ -74,14 +85,24 @@ are not USD-quoted) and bumps `stellarindex_source_unknown_symbols_total{source=
 
 Class `Oracle` / `IncludeInVWAP=false`, so it never reaches VWAP or `/v1/price`. With
 `RedistributionBarred` set, `/v1/oracle/latest`, `/v1/oracle/streams` and the RWA reference
-surfaces drop its rows. It has no `/v1/protocols` entry and is not a divergence reference.
+surfaces drop its rows. It has no `/v1/protocols` entry and is not a divergence reference. The hold
+is silent today: `/v1/sources` lists the source with nothing saying its values are withheld, and
+`/v1/oracle/latest?source=pyth-onchain` returns an empty list, as for a source with no data. Marking
+it needs an API field (follow-up). The registry also sets `ConsumerCopy`: no Blend pool reads this
+contract, so its rows are never liquidation-cascade evidence.
 Staleness uses a 2-minute resolution (the observed cadence), so `stellarindex_oracle_stale` fires
 after 20 minutes without a push for a feed.
 
 ## Backfill safety
 
-`BackfillPerWASM`: the one WASM the contract has run (`54eabcc1…3a44`) is audited. Catch-up is
-`stellarindex-ops projector-replay -config /etc/stellarindex.toml -source pyth-onchain -from 65527042 -write`.
+`BackfillPerWASM`: the one WASM the contract has run (`54eabcc1…3a44`) is audited. A contract
+upgrade does not stop live decoding: events keep decoding (or failing as decode errors) until the
+daily `wasm-drift` run raises `stellarindex_wasm_drift` (ticket) for the unaudited hash, and
+replays over a range with that hash are refused.
+
+A new projected source with no cursor starts at its genesis, the creation ledger 65,527,036, so no
+replay is needed on first deploy. Replay only if the cursor was created past it:
+`stellarindex-ops projector-replay -config /etc/stellarindex.toml -source pyth-onchain -from 65527036 -write`.
 
 ## References
 

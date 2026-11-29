@@ -163,7 +163,7 @@ var sourceGenesisLedger = map[string]int64{
 	"band":              50_842_736, // single stable WASM since first deploy (band.md:198)
 	"redstone":          58_758_722, // first-deploy hotfix, replaced +420 ledgers (redstone.md:179)
 	"chainlink-stellar": 64_442_968, // DataFeedsCache first event (chainlink-stellar.md)
-	"pyth-onchain":      65_527_042, // consumer store first event (pyth-onchain.md)
+	"pyth-onchain":      65_527_036, // consumer store creation (pyth-onchain.md)
 	// defindex: MIN across every contract the source routes, including the earliest of its four
 	// factories, not only the current one.
 	"defindex": int64(defindex.GenesisLedger),

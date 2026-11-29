@@ -21,8 +21,9 @@ const MainnetConsumerContract = "CASCOPETQOWD345ZXVCIM5MCH5KOX4COKTZQIRGMISR5DHC
 // MainnetContracts is the curated ADR-0035 gate set.
 var MainnetContracts = []string{MainnetConsumerContract}
 
-// GenesisLedger is the contract's first event (entry_configured); the first price_pushed is 65527662.
-const GenesisLedger uint32 = 65_527_042
+// GenesisLedger is the contract's creation ledger; its first event (entry_configured) is 65527042 and
+// its first price_pushed 65527662.
+const GenesisLedger uint32 = 65_527_036
 
 // EventPricePushed is the only event that carries prices: {prices: Vec<(feed id, value, exponent,
 // unix timestamp, sample admitted)>}, per the WASM's contractspecv0 doc string.
@@ -51,6 +52,16 @@ var (
 	ErrNonPositivePrice = errors.New("pyth_onchain: non-positive price")
 
 	ErrExponentRange = errors.New("pyth_onchain: exponent out of range")
+
+	// ErrMissingOpArgs: a member's feed id does not say whether it is the spot or the EMA entry; only
+	// the push call's definitions do, so without them the event is not decoded.
+	ErrMissingOpArgs = errors.New("pyth_onchain: price_pushed without the push call's definitions")
+
+	ErrUndeclaredMember = errors.New("pyth_onchain: member feed id not among the push call's definitions")
+
+	ErrAmbiguousVariant = errors.New("pyth_onchain: feed id pushed as both spot and EMA with members skipped")
+
+	ErrDuplicateMember = errors.New("pyth_onchain: same feed and variant stored twice in one push")
 
 	ErrEventIndexOverflow = errors.New("pyth_onchain: EventIndex exceeds OpIndex fanout stride")
 

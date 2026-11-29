@@ -33,7 +33,17 @@ from them.
 | --- | --- |
 | Consumer store (mainnet) | `CASCOPETQOWD345ZXVCIM5MCH5KOX4COKTZQIRGMISR5DHCV5SW5SLMQ` |
 
-First event ledger 65527042; first `price_pushed` ledger 65527662.
+Created at ledger 65527036 (the source's genesis); first event ledger 65527042; first `price_pushed`
+ledger 65527662.
+
+## Spot or EMA
+
+A member carries a bare feed id, but the contract keys entries by `PythLazer(id)` (spot) or
+`PythLazerEma(id)` (EMA). The decoder reads the push call's `definitions` argument (`events.Event.OpArgs`,
+present on the dispatcher, lake and `soroban_events` paths for a top-level call into this contract):
+spot members get the feed's pair, EMA members `raw:pyth-lazer-ema:<id>`. A push without call args, a
+member not among the definitions, an id pushed as both variants when some member was skipped, or a
+repeated (id, variant) fails the whole event as a decode error.
 
 ## Unregistered feeds
 

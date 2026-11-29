@@ -32,10 +32,13 @@ From `stellar.contract_instance_changes` (r1 lake, 2026-11-29):
 The decoder writes only `price_pushed`: topics `[Symbol("price_pushed")]`, body map
 `{prices: Vec<(u32, u64, u32, u64, bool)>}` with `prices` read by field name and each tuple
 required to have exactly five fields. The contract's `contractspecv0` (fetched from mainnet with
-`stellar contract info interface`) declares `PricePushed { prices: Vec<(u32, u64, u32, u64, bool)> }`
-and documents it as "Stored members in order: (feed id, value, exponent, unix timestamp, sample
+`stellar contract info interface`; committed verbatim with its provenance as
+`internal/sources/pyth_onchain/testdata/contractspecv0-54eabcc1…3a44.json`) declares
+`PricePushed { prices: Vec<(u32, u64, u32, u64, bool)> }` and documents it as "Stored members in order: (feed id, value, exponent, unix timestamp, sample
 admitted)". `DatedPrice { exp: u32, unix_timestamp: u64, value: u64 }` confirms the exponent is an
-unsigned decimal count.
+unsigned decimal count. `PriceDefinition` has both `PythLazer(u32)` and `PythLazerEma(u32)`, and the
+member tuple does not say which, so the decoder takes the variant from the `push_pyth_lazer(pusher,
+definitions, message)` call args and refuses an event it cannot attribute.
 
 The spec declares ten more events (`entry_configured`, `alias_bound`, `alias_removed`,
 `definition_removed`, `push_skipped`, `freeze_set`, `role_set`, `twap_configured`, `twap_reset`,
