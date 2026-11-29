@@ -1,0 +1,14 @@
+# Every reference URL a record cites. A new reference is added here and in its record, in the same reviewed change.
+https://x.com/script3official/status/2025403423840141450
+https://x.com/script3official/status/2025722569039778261
+https://x.com/script3official/status/2026013344453501130
+https://x.com/in_reflector/status/2025700372489142414
+https://github.com/yieldblox/oracle-aggregator/releases/tag/v2.0.0_oracle-aggregator_cli22.0.1
+https://github.com/script3/yieldblox-incident-remediation/blob/main/src/config.js
+https://blocksec.com/blog/yieldblox-dao-incident-on-stellar-oracle-misconfiguration-enabled-a-10m-drain
+https://blockaid.io/blog/73-quarantined-how-blockaid-and-stellar-validators-contained-a-10m-price-manipulation-attack
+https://www.halborn.com/blog/post/explained-the-yieldblox-hack-february-2026
+https://rekt.news/yieldblox-rekt
+https://github.com/CometDEX/comet-contracts-v1
+https://github.com/CometDEX/comet-contracts-v1/releases/tag/v1.1.0
+https://github.com/blend-capital/blend-ui/pull/238

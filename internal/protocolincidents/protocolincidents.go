@@ -230,7 +230,7 @@ func parse(fsys fs.FS) ([]Incident, error) {
 		return nil, fmt.Errorf("protocolincidents: read embedded dir: %w", err)
 	}
 	var out []Incident
-	seen := map[string]bool{}
+	// File names are unique and each must be <id>.json, so ids are unique too.
 	for _, e := range entries {
 		raw, err := fs.ReadFile(fsys, "data/"+e.Name())
 		if err != nil {
@@ -243,10 +243,6 @@ func parse(fsys fs.FS) ([]Incident, error) {
 		if e.Name() != inc.ID+".json" {
 			return nil, fmt.Errorf("protocolincidents: %s: file name must be <id>.json", e.Name())
 		}
-		if seen[inc.ID] {
-			return nil, fmt.Errorf("protocolincidents: duplicate id %q", inc.ID)
-		}
-		seen[inc.ID] = true
 		out = append(out, inc)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Window.FirstCloseTime.After(out[j].Window.FirstCloseTime) })

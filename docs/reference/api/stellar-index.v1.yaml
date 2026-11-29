@@ -10148,14 +10148,14 @@ paths:
                       currency: USD
                       amount: "3900000"
                       basis: estimate
-                      price_basis: about 5 times the USDC held (80/20 BLND/USDC weights), with BLND at the pool's own spot price of 0.0421 USDC and USDC at 1
+                      price_basis: 5 times the USDC held (80/20 BLND/USDC weights, so BLND is valued at the pool's own spot price, 0.0421 USDC) with USDC at 1, rounded to the nearest 100000
                       values: [pool_usdc_start]
                       headline: false
                       lower_bound: false
                   followups:
                     - date: "2026-08-26"
                       source: onchain
-                      text: Backstop V2's reward zone was emptied by six removals.
+                      text: Six reward-zone removals on 26 Aug; the zone is empty as of our last read.
                   data_gaps:
                     - We did not locate a public post-mortem.
                   references:

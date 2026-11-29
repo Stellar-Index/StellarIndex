@@ -61,12 +61,26 @@ describe('IncidentView', () => {
     }
   });
 
-  it('marks a lower bound and names what it leaves out', () => {
+  it('renders an exact figure without "at least"', () => {
     render(<IncidentView incident={record(YIELDBLOX)} />);
+    expect(screen.getByText(/162,378 USDC/).textContent).not.toMatch(
+      /at least/,
+    );
+  });
+
+  it('marks a lower bound and names what it leaves out', () => {
+    const inc = record(YIELDBLOX);
+    const bounded = {
+      ...inc,
+      figures: inc.figures.map((f) =>
+        f.key === 'collateral_purchase_usdc'
+          ? { ...f, lower_bound: true, excludes: 'a test exclusion' }
+          : f,
+      ),
+    };
+    render(<IncidentView incident={bounded} />);
     expect(screen.getByText(/at least 162,378 USDC/)).toBeTruthy();
-    expect(
-      screen.getByText(/Excludes the cost of the 161\.11 USTRY/),
-    ).toBeTruthy();
+    expect(screen.getByText(/Excludes a test exclusion/)).toBeTruthy();
   });
 
   it('links each timeline step to our own transaction page', () => {

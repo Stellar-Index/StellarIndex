@@ -5,9 +5,14 @@ package protocolincidents
 
 import (
 	"encoding/json"
+	"math/big"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
 func mustAll(t *testing.T) []Incident {
@@ -69,12 +74,8 @@ func TestEmbeddedRecords_FigureInvariants(t *testing.T) {
 }
 
 func TestEmbeddedRecords_TimelineAndReferences(t *testing.T) {
-	ids := map[string]bool{}
+	allowed := referenceAllowlist(t)
 	for _, inc := range mustAll(t) {
-		if ids[inc.ID] {
-			t.Errorf("duplicate id %s", inc.ID)
-		}
-		ids[inc.ID] = true
 		for i, e := range inc.Timeline {
 			if !txHashRE.MatchString(e.TxHash) {
 				t.Errorf("%s timeline[%d]: tx hash %q", inc.ID, i, e.TxHash)
@@ -87,7 +88,129 @@ func TestEmbeddedRecords_TimelineAndReferences(t *testing.T) {
 			if !strings.HasPrefix(r.URL, "https://") {
 				t.Errorf("%s: reference %q is not https", inc.ID, r.URL)
 			}
+			if !allowed[r.URL] {
+				t.Errorf("%s: reference %s is not in data/reference-allowlist.txt", inc.ID, r.URL)
+			}
 		}
+	}
+}
+
+// The EURC reserve and BLND are identified by deriving each asset's mainnet SAC, not by their code.
+func TestEmbeddedRecords_DerivedAssetIdentities(t *testing.T) {
+	want := map[string]string{
+		"EURC-GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+		"BLND-GDJEHTBE6ZHUXSWFI642DCGLUOECLHPF3KSXHPXTSTJ7E3JF6MQ5EZYY": "CD25MNVTZDL4Y3XBCPCJXGXATV5WUHHOWMYFF4YBEGU5FCPGMYTVG5JY",
+	}
+	for id, contract := range want {
+		a, err := canonical.ParseAsset(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sac, err := a.SacContractID(); err != nil || sac != contract {
+			t.Errorf("SAC of %s = %s (%v), want %s", id, sac, err, contract)
+		}
+	}
+	found := map[string]bool{}
+	for _, inc := range mustAll(t) {
+		for _, f := range inc.Figures {
+			if f.Asset != nil && want[f.Asset.Asset] != "" {
+				found[f.Asset.Asset] = f.Asset.Contract == want[f.Asset.Asset]
+			}
+		}
+	}
+	for id := range want {
+		if !found[id] {
+			t.Errorf("no figure carries %s with its SAC", id)
+		}
+	}
+}
+
+// referenceAllowlist reads data/reference-allowlist.txt: a reference is added only by listing it there too.
+func referenceAllowlist(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile("data/reference-allowlist.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			out[line] = true
+		}
+	}
+	return out
+}
+
+// derivedEstimate restates an estimate's inputs; every number here must also appear in its price_basis.
+type derivedEstimate struct {
+	prices  map[string]string // valued figure key -> unit price in USD
+	addends []string          // USD values summed as given
+	scale   int64             // multiplier applied before rounding (1 when none)
+	roundTo string            // half-up rounding unit
+}
+
+var derivedEstimates = map[string]derivedEstimate{
+	"borrowed_value_at_oracle": {prices: map[string]string{"borrowed_xlm": "0.1609348", "borrowed_usdc": "1"}, roundTo: "0.01"},
+	"supplier_loss_value":      {addends: []string{"9570288.99", "982381.38", "15743.65"}, roundTo: "0.01"},
+	"backstop_lp_drawn_value":  {prices: map[string]string{"backstop_lp_drawn": "0.3696"}, roundTo: "0.01"},
+	"collateral_market_value":  {prices: map[string]string{"collateral_ustry": "1.0574237"}, roundTo: "0.01"},
+	"collateral_pool_value":    {prices: map[string]string{"collateral_ustry": "106.737283"}, roundTo: "0.01"},
+	"pool_value_start":         {prices: map[string]string{"pool_usdc_start": "1"}, scale: 5, roundTo: "100000"},
+}
+
+// Every estimate is recomputed from its stated inputs and rounding rule.
+func TestEmbeddedRecords_EstimatesRecomputeFromInputs(t *testing.T) {
+	rat := func(s string) *big.Rat {
+		r, ok := new(big.Rat).SetString(s)
+		if !ok {
+			t.Fatalf("bad decimal %q", s)
+		}
+		return r
+	}
+	seen := 0
+	for _, inc := range mustAll(t) {
+		amounts := map[string]string{}
+		for _, f := range inc.Figures {
+			amounts[f.Key] = f.Amount
+		}
+		for _, f := range inc.Figures {
+			if f.Basis != BasisEstimate {
+				continue
+			}
+			d, ok := derivedEstimates[f.Key]
+			if !ok {
+				t.Errorf("%s/%s: estimate has no recomputation in derivedEstimates", inc.ID, f.Key)
+				continue
+			}
+			seen++
+			sum := new(big.Rat)
+			for k, p := range d.prices {
+				if !strings.Contains(f.PriceBasis, p) || !slices.Contains(f.Values, k) {
+					t.Errorf("%s/%s: price %s for %s is not stated in price_basis or values", inc.ID, f.Key, p, k)
+				}
+				sum.Add(sum, new(big.Rat).Mul(rat(amounts[k]), rat(p)))
+			}
+			for _, a := range d.addends {
+				if !strings.Contains(f.PriceBasis, a) {
+					t.Errorf("%s/%s: addend %s is not stated in price_basis", inc.ID, f.Key, a)
+				}
+				sum.Add(sum, rat(a))
+			}
+			if d.scale > 0 {
+				sum.Mul(sum, new(big.Rat).SetInt64(d.scale))
+			}
+			unit := rat(d.roundTo)
+			q := new(big.Rat).Quo(sum, unit)
+			q.Add(q, big.NewRat(1, 2))
+			n := new(big.Int).Quo(q.Num(), q.Denom()) // floor; values are positive
+			got := new(big.Rat).Mul(new(big.Rat).SetInt(n), unit)
+			if got.Cmp(rat(f.Amount)) != 0 {
+				t.Errorf("%s/%s: amount %s, recomputed %s", inc.ID, f.Key, f.Amount, got.FloatString(2))
+			}
+		}
+	}
+	if seen != len(derivedEstimates) {
+		t.Errorf("checked %d estimates, derivedEstimates lists %d", seen, len(derivedEstimates))
 	}
 }
 
@@ -209,7 +332,7 @@ func TestValidate_RejectsBrokenRecords(t *testing.T) {
 	}
 }
 
-func TestParse_RejectsUnknownFieldsAndDuplicates(t *testing.T) {
+func TestParse_RejectsUnknownFieldsAndMisnamedFiles(t *testing.T) {
 	good, err := dataFS.ReadFile("data/2026-08-25-comet-pool-exploit.json")
 	if err != nil {
 		t.Fatal(err)
