@@ -20,8 +20,8 @@ Every path in `openapi/stellar-index.v1.yaml` against what `web/explorer` calls 
 
 | | Count |
 |---|---:|
-| Paths in the OpenAPI contract | **166** |
-| Level 3 — reachable | **123** |
+| Paths in the OpenAPI contract | **167** |
+| Level 3 — reachable | **124** |
 | Level 2 — consumed but unreachable | **0** |
 | Level 1 — not consumed | **39** |
 | Deliberately excluded (operational) | **4** |
@@ -107,6 +107,7 @@ Level `ex` = deliberately excluded. "Consumed in" is the first call site.
 | `/divergence` | GET | 3 | app/divergences/DivergenceFeed.tsx |
 | `/divergence/series` | GET | 3 | app/divergences/DivergenceFeed.tsx |
 | `/oracle/streams` | GET | 3 | app/HomeTryAPI.tsx |
+| `/oracle/board` | GET | 3 | app/divergences/OracleBoard.tsx |
 | `/markets` | GET | 3 | app/HomeTopMarkets.tsx |
 | `/markets/sources` | GET | 3 | app/docs/page.tsx |
 | `/issuers` | GET | 3 | app/docs/page.tsx |

@@ -1487,8 +1487,8 @@ func (s *Server) mountRoutes() { //nolint:funlen // route registration is intent
 	// Latest oracle readings per source for an asset.
 	s.mux.HandleFunc("GET /v1/oracle/latest", s.handleOracleLatest)
 
-	// One row per (source, asset, quote) with its latest observation in the trailing 7d window.
-	s.mux.HandleFunc("GET /v1/oracle/streams", s.handleOracleStreams)
+	// /v1/oracle/streams (latest observation per stream, trailing 7d) and /v1/oracle/board built from it.
+	s.registerOracleStreamRoutes()
 
 	// SEP-40 passthrough: /v1/price data reshaped to the single-quote contract on-chain oracle
 	// readers expect. Quote is fixed at fiat:USD on /lastprice; /x_last_price takes base + quote.

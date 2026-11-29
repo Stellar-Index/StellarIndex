@@ -3391,6 +3391,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/oracle/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every oracle-priced market beside our price, with divergence.
+         * @description Display-only. One entry per market any public oracle published in
+         *     the trailing 7 days (the `/v1/oracle/streams` read, same source
+         *     gate: oracle-class, not retired, not redistribution-barred), ordered
+         *     by `source_count` descending, ties by `asset_id` then `quote_id`.
+         *     Not paginated; computed at most once per 60 s.
+         *
+         *     `our_price` is the answer `/v1/price` gives for the entry, read
+         *     through that handler. Assets are identified by full identity, never
+         *     by code alone. Spellings of one asset (`native`, `crypto:XLM`) merge
+         *     into one entry only when our price for them is the same answer; two
+         *     different answers stay two entries, each labelled with `market`.
+         *     `raw:<symbol>` streams are oracle-only entries (`mapped: false`).
+         *
+         *     `divergence_bps` is (oracle − ours) / ours × 10000, exact, two places
+         *     truncated toward zero. It is null with a `reason` when there is
+         *     nothing honest to compare: `unmapped`, `declared_peg`,
+         *     `no_market_price`, `thin_withheld`, `withheld`, `unavailable`, or
+         *     `stale` (our price is stale, or the reading is older than the
+         *     divergence worker's comparability ceiling). A reading that is one of
+         *     our own inputs or reads the same book (`independent: false`) still
+         *     shows its divergence but never counts toward `max_abs_divergence_bps`.
+         *     This listing does not drive alerts; `divergence_monitored` marks the
+         *     markets the divergence worker compared in the trailing 7 days.
+         */
+        get: operations["getOracleBoard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/markets": {
         parameters: {
             query?: never;
@@ -23746,6 +23788,145 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["OracleLatestEnvelope"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getOracleBoard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The oracle board. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "entries": [
+                     *           {
+                     *             "asset_id": "crypto:BTC",
+                     *             "quote_id": "fiat:USD",
+                     *             "name": "Bitcoin",
+                     *             "market": null,
+                     *             "spellings": [
+                     *               "crypto:BTC"
+                     *             ],
+                     *             "mapped": true,
+                     *             "source_count": 2,
+                     *             "divergence_monitored": true,
+                     *             "our_price": {
+                     *               "status": "priced",
+                     *               "price": "100000",
+                     *               "price_type": "vwap",
+                     *               "observed_at": "2026-11-29T12:00:00Z",
+                     *               "stale": false,
+                     *               "thin_market": false,
+                     *               "withheld_reason": null
+                     *             },
+                     *             "max_abs_divergence_bps": "25.00",
+                     *             "readings": [
+                     *               {
+                     *                 "source": "band",
+                     *                 "asset_id": "crypto:BTC",
+                     *                 "price": "100250.000000000",
+                     *                 "observed_at": "2026-11-29T11:59:30Z",
+                     *                 "age_seconds": 30,
+                     *                 "stale": false,
+                     *                 "independent": true,
+                     *                 "not_independent_reason": null,
+                     *                 "divergence_bps": "25.00",
+                     *                 "reason": null
+                     *               },
+                     *               {
+                     *                 "source": "redstone",
+                     *                 "asset_id": "crypto:BTC",
+                     *                 "price": "99990.00000000",
+                     *                 "observed_at": "2026-11-29T11:58:00Z",
+                     *                 "age_seconds": 120,
+                     *                 "stale": false,
+                     *                 "independent": true,
+                     *                 "not_independent_reason": null,
+                     *                 "divergence_bps": "-1.00",
+                     *                 "reason": null
+                     *               }
+                     *             ]
+                     *           }
+                     *         ]
+                     *       },
+                     *       "as_of": "2026-11-29T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EnvelopeMeta"] & {
+                        data: {
+                            entries: {
+                                /** @description Canonical asset id of this market (the family's canonical spelling when present). */
+                                asset_id: string;
+                                quote_id: string;
+                                /** @description Catalogue display name; null when the catalogue does not name this exact identity. */
+                                name: string | null;
+                                /** @description Set only when one asset has two markets with different prices of ours; names this entry's spelling. */
+                                market: string | null;
+                                /** @description Every asset id whose oracle rows were merged into this entry. */
+                                spellings: string[];
+                                /** @description false for a `raw:<symbol>` stream: oracle-only, never joined to an asset or compared. */
+                                mapped: boolean;
+                                /** @description Distinct oracle sources with a reading here. */
+                                source_count: number;
+                                /** @description The divergence worker compared this market in the trailing 7 days. */
+                                divergence_monitored: boolean;
+                                our_price: {
+                                    /** @enum {string} */
+                                    status: "priced" | "declared_peg" | "no_market_price" | "thin_withheld" | "withheld" | "unavailable" | "unmapped";
+                                    /** @description Decimal string; null unless /v1/price served one. A declared peg is shown but is not an observation. */
+                                    price: string | null;
+                                    price_type: string | null;
+                                    /** Format: date-time */
+                                    observed_at: string | null;
+                                    stale: boolean;
+                                    thin_market: boolean;
+                                    /** @description /v1/price's withheld reason when status is thin_withheld or withheld. */
+                                    withheld_reason: string | null;
+                                };
+                                /** @description Widest absolute divergence among independent readings that have one; null when none does. */
+                                max_abs_divergence_bps: string | null;
+                                readings: {
+                                    source: string;
+                                    /** @description Vendor behind a licensed off-chain feed; absent for on-chain oracles. */
+                                    credit?: string;
+                                    /** @description The spelling this oracle publishes under. */
+                                    asset_id: string;
+                                    /** @description Decimal string at the source's declared decimals. */
+                                    price: string;
+                                    /** Format: date-time */
+                                    observed_at: string;
+                                    /**
+                                     * Format: int64
+                                     * @description Age when the board was computed.
+                                     */
+                                    age_seconds: number;
+                                    /** @description Older than the divergence worker's comparability ceiling at our price's time. */
+                                    stale: boolean;
+                                    independent: boolean;
+                                    /** @enum {string|null} */
+                                    not_independent_reason: "our_input" | "consumer_copy" | "same_book" | null;
+                                    divergence_bps: string | null;
+                                    /** @enum {string|null} */
+                                    reason: "unmapped" | "declared_peg" | "no_market_price" | "thin_withheld" | "withheld" | "unavailable" | "stale" | null;
+                                }[];
+                            }[];
+                        };
+                    };
                 };
             };
             429: components["responses"]["RateLimited"];

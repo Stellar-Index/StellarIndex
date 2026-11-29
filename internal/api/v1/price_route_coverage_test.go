@@ -70,6 +70,7 @@ var priceRouteCoverage = map[string]priceCoverage{
 	"GET /v1/observations/stream":           uncovered("raw per-source observations"),
 	"GET /v1/oracle/latest":                 uncovered("oracle readings"),
 	"GET /v1/oracle/streams":                uncovered("oracle readings"),
+	"GET /v1/oracle/board":                  gated, // our_price is read through handlePrice itself (boardOurPrice)
 	"GET /v1/markets":                       uncovered("market prices and USD volume"),
 	"GET /v1/markets/sources":               uncovered("per-source market figures"),
 	"GET /v1/pools":                         uncovered("pool USD figures"),
