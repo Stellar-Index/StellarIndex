@@ -31,7 +31,12 @@ import { PoolHeadlineStats } from './PoolHeadlineStats';
 import { PoolReserves } from './PoolReserves';
 import { TopAccountsPanel } from './TopAccountsPanel';
 import { CURRENT_NETWORK } from '@/lib/networks';
-import { LENDING_POOL_META, poolProtocol } from '../poolMeta';
+import {
+  LENDING_POOL_META,
+  ON_CHAIN_NAME_TITLE,
+  poolDisplayName,
+  poolProtocol,
+} from '../poolMeta';
 import { hrefFor } from '@/lib/hrefFor';
 
 type Params = Promise<{ pool: string }>;
@@ -81,8 +86,8 @@ export async function generateMetadata({
       'Lending-pool detail, rendered live from the Stellar Index API.',
     );
   }
-  const label =
-    LENDING_POOL_META[pool]?.name ?? `${pool.slice(0, 6)}…${pool.slice(-6)}`;
+  // Curated or id only: untrusted on-chain text stays out of metadata and OG tags.
+  const label = poolDisplayName(pool).text;
   const { row } = await fetchPool(pool);
   const protocol = poolProtocol(pool, row?.protocol)?.name;
   const canonical = `${CURRENT_NETWORK.explorerUrl}/lending/${pool}`;
@@ -169,7 +174,7 @@ export default async function LendingPoolPage({ params }: { params: Params }) {
     );
   }
 
-  const poolName = label?.name || `${pool.slice(0, 8)}…${pool.slice(-8)}`;
+  const name = poolDisplayName(pool, data?.name, data?.protocol);
   const protocolPage = protocol && lendingProtocolHref(protocol.slug);
   const protocolCrumb =
     protocol && protocolPage
@@ -184,9 +189,15 @@ export default async function LendingPoolPage({ params }: { params: Params }) {
           { label: 'Home', href: '/' },
           { label: 'Lending', href: '/lending' },
           ...protocolCrumb,
-          { label: poolName },
+          { label: name.text },
         ]}
-        title={label?.name ?? `${protocol?.name ?? 'Lending'} pool`}
+        title={
+          name.onChain ? (
+            <span title={ON_CHAIN_NAME_TITLE}>{name.text}</span>
+          ) : (
+            name.text
+          )
+        }
         meta={
           <span className="flex flex-wrap items-center gap-2">
             {protocol && <Badge>{protocol.name}</Badge>}

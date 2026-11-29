@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
@@ -47,6 +48,7 @@ type LendingReserveConfigView struct {
 
 // LendingPoolConfigView is a pool's PoolConfig and admin; a config-history item carries only the fields its event set.
 type LendingPoolConfigView struct {
+	Name             *string `json:"name,omitempty"` // the deployer's unverified label, sanitised by poolName
 	Oracle           *string `json:"oracle,omitempty"`
 	Admin            *string `json:"admin,omitempty"`
 	BackstopTakeRate *string `json:"backstop_take_rate,omitempty"`
@@ -97,6 +99,30 @@ func poolStatusLabel(status uint32, version blend.PoolVersion) *string {
 	return &poolStatusLabels[status]
 }
 
+// poolNameMaxRunes caps a served on-chain pool name; the contract bounds only the transaction size.
+const poolNameMaxRunes = 64
+
+// poolName is the instance's deployer-set name made safe to transport: invalid UTF-8 and every non-printable rune (control, bidi
+// and other format characters, non-ASCII spaces) dropped, outer spaces trimmed, capped at poolNameMaxRunes; "" when nothing is left.
+func poolName(inst *clickhouse.PoolInstance) string {
+	if inst == nil {
+		return ""
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.TrimSpace(strings.ToValidUTF8(inst.Name, "")) {
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		if n == poolNameMaxRunes {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func poolConfigView(inst *clickhouse.PoolInstance, version blend.PoolVersion) *LendingPoolConfigView {
 	if inst == nil {
 		return nil
@@ -104,6 +130,7 @@ func poolConfigView(inst *clickhouse.PoolInstance, version blend.PoolVersion) *L
 	c := inst.Config
 	rate, maxPos, status := u32String(c.BstopRate), c.MaxPositions, c.Status
 	return &LendingPoolConfigView{
+		Name:   nonEmptyPtr(poolName(inst)),
 		Oracle: nonEmptyPtr(c.Oracle), Admin: nonEmptyPtr(inst.Admin), BackstopTakeRate: &rate, MaxPositions: &maxPos,
 		MinCollateral: bigString(c.MinCollateral), Status: &status, StatusLabel: poolStatusLabel(status, version),
 	}

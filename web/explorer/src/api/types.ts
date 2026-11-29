@@ -8295,6 +8295,8 @@ export interface components {
          *     its event set.
          */
         LendingPoolConfig: {
+            /** @description The pool's on-chain name: an on-chain label set by the pool's deployer; not verified. Served from the instance's `Name` entry with invalid UTF-8 and every non-printable character (controls, bidi and other format characters, non-ASCII spaces) removed, outer spaces trimmed, capped at 64 characters. Omitted when absent or empty after cleaning, and on config-history items. */
+            name?: string;
             /** @description Price oracle contract C-strkey. */
             oracle?: string;
             /** @description Pool admin address (on `set_admin`, the new admin). */
@@ -19828,6 +19830,8 @@ export interface operations {
                         data?: {
                             protocol?: string;
                             pool?: string;
+                            /** @description On-chain label set by the pool's deployer; not verified. Sanitised as `LendingPoolConfig.name` and taken from the cached reserves view, so omitted while `summary` is null and when the pool has no name. */
+                            name?: string;
                             /** Format: int64 */
                             auctions_24h?: number;
                             /** Format: int64 */

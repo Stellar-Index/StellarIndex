@@ -15,6 +15,7 @@ vi.mock('@/api/client', async () => {
 });
 
 import { apiGet } from '@/api/client';
+import { ON_CHAIN_NAME_TITLE } from './poolMeta';
 
 function renderIt() {
   const client = new QueryClient({
@@ -268,10 +269,48 @@ describe('LendingPoolsTable', () => {
     });
     renderIt();
     await waitFor(() =>
-      expect(screen.getByText('BLNT V3 pool')).toBeInTheDocument(),
+      expect(
+        screen.getAllByText('BLNT V3 pool CUNC…D000').length,
+      ).toBeGreaterThan(0),
     );
-    expect(screen.getByText('Lending pool')).toBeInTheDocument();
+    expect(
+      screen.getAllByText('Lending pool CUNK…N000').length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByText(/Blend/)).toBeNull();
+  });
+
+  it('renders a hostile on-chain name as inert text, marked on-chain, never over a curated name', async () => {
+    const UNCURATED = 'CUNCURATED000';
+    const hostile =
+      '<script>alert(1)</script><img src=x onerror=alert(2)>' +
+      String.fromCodePoint(0x202e) + // RIGHT-TO-LEFT OVERRIDE
+      'evil 🚀' +
+      String.fromCodePoint(0x07) +
+      'x'.repeat(500);
+    vi.mocked(apiGet).mockResolvedValue({
+      data: [
+        row({ pool: UNCURATED, name: hostile, auctions_total: 2 }),
+        row({ name: 'Impostor', auctions_total: 1 }),
+      ],
+    });
+    const { container } = renderIt();
+    const link = await waitFor(() => {
+      const a = screen
+        .getAllByRole('link')
+        .find((el) => el.textContent === hostile);
+      expect(a).toBeDefined();
+      return a!;
+    });
+    expect(link).toHaveAttribute('title', ON_CHAIN_NAME_TITLE);
+    expect(link).toHaveAttribute('href', `/lending/${UNCURATED}`);
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('img[onerror]')).toBeNull();
+    // The curated row keeps its curated name and its id tooltip.
+    expect(screen.queryByText('Impostor')).toBeNull();
+    const curated = screen
+      .getAllByRole('link')
+      .find((a) => a.textContent === 'Pool #1 (genesis)');
+    expect(curated).toHaveAttribute('title', POOL);
   });
 
   it('sorts by TVL, hides stateless pools behind a toggle and never shows ≥$0', async () => {

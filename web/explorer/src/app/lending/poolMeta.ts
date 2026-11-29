@@ -1,8 +1,10 @@
 import { protocolMeta } from '@/app/protocols/registry';
+import { truncateMiddle } from '@/lib/format';
 
 export interface PoolMeta {
   protocol: 'blend' | 'blnt';
-  name: string;
+  /** Curated name; absent when none is known, so the on-chain name shows. */
+  name?: string;
   note?: string;
   deployedAt?: string;
   initiator?: string;
@@ -40,7 +42,7 @@ export const LENDING_POOL_META: Record<string, PoolMeta> = {
   },
   CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS: {
     protocol: 'blend',
-    name: 'Pool #3',
+    name: 'YieldBlox',
     deployedAt: '2025-04-17',
     initiator: 'GBCAS7XIGDRZY4BMABJMGGW7J3YTITRRV5BTEMFQE5ZZSSVWHHX2ZSS4',
   },
@@ -79,6 +81,10 @@ export const LENDING_POOL_META: Record<string, PoolMeta> = {
     name: 'Pool #9',
     deployedAt: '2025-11-25',
     initiator: 'GDH3FRHOOWXYXEASH43N2VOVFOPJSVJF3EQFSLBLJYFPHOUAF4N4AETH',
+  },
+  // The tenth Pool Factory V2 child (docs/protocols/blend.md); no curated name is known.
+  CDZVHCO7LDUJZSME3PJPJXAKT7F6W5IXSOXTJ2QEK3Y2X2CDUREBUMUY: {
+    protocol: 'blend',
   },
 
   CACSQWCMKG45TUHCQ3LXHOB7YEEJH4W376ZHQPXH2IZ3TE4NJHFZMCY7: {
@@ -120,4 +126,35 @@ export function poolProtocol(
   rowProtocol?: string | null,
 ): ProtocolDisplay | null {
   return lendingProtocol(LENDING_POOL_META[pool]?.protocol ?? rowProtocol);
+}
+
+export interface PoolDisplayName {
+  text: string;
+  /** The text is the deployer's unverified on-chain name, not a curated one. */
+  onChain: boolean;
+}
+
+/** Tooltip for a name that came from the pool's own storage. */
+export const ON_CHAIN_NAME_TITLE =
+  'On-chain name set by the deployer; not verified';
+
+/**
+ * A pool's name: curated, else the API's sanitised on-chain `name`, else
+ * "<Protocol> pool <short id>". The on-chain name is untrusted text: render it
+ * as a React text child only.
+ */
+export function poolDisplayName(
+  pool: string,
+  apiName?: string | null,
+  rowProtocol?: string | null,
+): PoolDisplayName {
+  const curated = LENDING_POOL_META[pool]?.name;
+  if (curated) return { text: curated, onChain: false };
+  const onChain = apiName?.trim();
+  if (onChain) return { text: onChain, onChain: true };
+  const protocol = poolProtocol(pool, rowProtocol)?.name ?? 'Lending';
+  return {
+    text: `${protocol} pool ${truncateMiddle(pool, 4, 4)}`,
+    onChain: false,
+  };
 }
