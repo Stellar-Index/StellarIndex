@@ -6642,6 +6642,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/contracts/{contract_id}/invocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Executed calls into a contract, newest first.
+         * @description Every executed call whose callee is this contract, from the lake's
+         *     `contract_invocations` table: top-level calls and sub-calls from other
+         *     contracts. This is the execution trace reported by the node, not
+         *     consensus-hashed. `coverage.history` says whether the list is proven
+         *     complete through a ledger (`proven_through`) or only holds what the
+         *     live sink captured (`not_loaded`). A host without the table answers 200
+         *     with an empty list and `not_loaded`. Read each row's `outcome`, not
+         *     `success`: a call that never returned in a truncated trace is
+         *     `unknown_truncated`.
+         */
+        get: operations["getContractInvocations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tx/{hash}/invocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A transaction's executed call tree, as a flat pre-order list.
+         * @description Every executed contract call in the transaction, ordered by
+         *     (op_index, call_index); `depth` and `call_path` rebuild the tree. Read
+         *     by the transaction's ledger and position, from the execution trace
+         *     reported by the node (not consensus-hashed). `coverage.state` is
+         *     `proven` at or below the proven watermark; `derived_unproven` above it
+         *     when the ledger's census exists and either the tx has rows or no tx in
+         *     the ledger lacked diagnostics (an empty list there is "no calls", not
+         *     yet proven); and `not_derived` otherwise, including a host without the
+         *     table — an empty list then does not mean no calls. A `not_derived` or
+         *     `not_loaded` answer carries a 10 s cache band, not the tx detail band. When
+         *     `coverage.trace_truncated` is true the host dropped the trace's tail:
+         *     later calls are missing and an unreturned call's `outcome` is
+         *     `unknown_truncated`, not `failed`.
+         */
+        get: operations["getTransactionInvocations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/accounts": {
         parameters: {
             query?: never;
@@ -7587,6 +7647,74 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One executed contract call from the node's diagnostic events: an execution trace reported by the node, not consensus-hashed. */
+        ContractInvocation: {
+            /** Format: int64 */
+            ledger: number;
+            /** Format: date-time */
+            close_time: string;
+            tx_hash: string;
+            /** Format: int64 */
+            op_index: number;
+            /**
+             * Format: int64
+             * @description Pre-order position of the call within its operation.
+             */
+            call_index: number;
+            /** @description 0 for the top-level call. */
+            depth: number;
+            /** @description Child positions from the root to this call; with depth, rebuilds the tree. */
+            call_path: number[];
+            /** @description Calling contract; empty for a top-level call. The invoking account is not recorded. */
+            caller: string;
+            /** @description The callee contract. */
+            contract: string;
+            function: string;
+            /** @description The call returned. Read `outcome`: under a truncated trace false is not a failure. */
+            success: boolean;
+            /**
+             * @description `unknown_truncated`: the call never returned in a trace the host truncated, so it may have succeeded.
+             * @enum {string}
+             */
+            outcome: "succeeded" | "failed" | "unknown_truncated";
+            /** @description False when the transaction failed, so every call in it was rolled back. */
+            in_successful_tx: boolean;
+            /** @description The host dropped the tail of this transaction's trace: later calls are missing. */
+            trace_truncated: boolean;
+            /**
+             * @description A top-level return value checked against the consensus result hash; not_checked on every sub-call.
+             * @enum {string}
+             */
+            root_return_verified: "verified" | "mismatch" | "not_checked";
+            /** @description Base64 SCVal of the call arguments as emitted: one argument bare, several as a Vec. */
+            args_xdr: string;
+            /** @description Human-readable rendering of args_xdr; display only, lossy. */
+            args_display?: string;
+            /** @description Base64 SCVal return value; absent when the call never returned. */
+            return_xdr?: string;
+            /** @description Human-readable rendering of return_xdr; display only, lossy. */
+            return_display?: string;
+        };
+        /** @description How far an invocations list can be trusted. */
+        InvocationsCoverage: {
+            /**
+             * @description `proven_through`: every ledger through proven_through_ledger is loaded and matches its per-ledger census. `not_loaded`: no proof yet; rows come from the live lake sink only.
+             * @enum {string}
+             */
+            history: "proven_through" | "not_loaded";
+            /** Format: int64 */
+            proven_through_ledger: number | null;
+            /** @description Always `execution trace reported by the node, not consensus-hashed`. */
+            trace_source: string;
+            /**
+             * @description Transaction route only. `proven`: the ledger is at or below the watermark. `derived_unproven`: above it, with a census and either rows or no tx in the ledger missing diagnostics. `not_derived`: otherwise; an empty list then does not mean no calls.
+             * @enum {string}
+             */
+            state?: "proven" | "derived_unproven" | "not_derived";
+            /** @description Transaction route only: the trace was truncated, so later calls are missing. */
+            trace_truncated?: boolean;
+            note: string;
+        };
         /** @description One auction bid or lot entry left out of its side's USD sum. */
         LendingAuctionUnvaluedLeg: {
             /** @description The leg's map key: the reserve's underlying asset, or the backstop token. */
@@ -31769,6 +31897,105 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getContractInvocations: {
+        parameters: {
+            query?: {
+                /** @description Only calls to this function (1-32 characters of [A-Za-z0-9_]). */
+                function?: string;
+                /** @description Maximum rows to return (1-200, default 50). Out-of-range values return 400. */
+                limit?: number;
+                /** @description Opaque `next_cursor` from a prior page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description C-strkey contract id. */
+                contract_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of calls and the coverage they carry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "contract_id": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                     *         "invocations": [],
+                     *         "coverage": {
+                     *           "history": "not_loaded",
+                     *           "proven_through_ledger": null,
+                     *           "trace_source": "execution trace reported by the node, not consensus-hashed",
+                     *           "note": "invocation history is not loaded on this deployment: the list holds only the calls the live lake sink captured and is not complete"
+                     *         }
+                     *       },
+                     *       "as_of": "2026-11-29T12:00:00Z",
+                     *       "flags": {
+                     *         "stale": false,
+                     *         "reduced_redundancy": false,
+                     *         "triangulated": false,
+                     *         "divergence_warning": false,
+                     *         "divergence_checked": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["EnvelopeMeta"] & {
+                        data?: {
+                            contract_id: string;
+                            function?: string;
+                            invocations: components["schemas"]["ContractInvocation"][];
+                            /** @description Set only on a full page. */
+                            next_cursor?: string;
+                            coverage: components["schemas"]["InvocationsCoverage"];
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getTransactionInvocations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 64-char hex transaction hash. */
+                hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The call list and its coverage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvelopeMeta"] & {
+                        data?: {
+                            tx_hash: string;
+                            /** Format: int64 */
+                            ledger: number;
+                            invocations: components["schemas"]["ContractInvocation"][];
+                            coverage: components["schemas"]["InvocationsCoverage"];
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

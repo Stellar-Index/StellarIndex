@@ -221,11 +221,14 @@ CREATE TABLE IF NOT EXISTS stellar.contract_invocations
     meta_version           UInt8,
     trace_truncated        UInt8,
     root_return_verified   UInt8,
-    ingested_at            DateTime DEFAULT now()
+    ingested_at            DateTime DEFAULT now(),
+    -- The tx route's read: the callee-first key would scan most of a partition per transaction.
+    PROJECTION by_tx (SELECT * ORDER BY ledger_seq, tx_index, op_index, call_index)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
-ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index);
+ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index)
+SETTINGS deduplicate_merge_projection_mode = 'rebuild';
 
 -- State deltas — supply/account/trustline/offer/contract-data observers.
 -- op_index = -1 for fee-meta / tx-level changes.

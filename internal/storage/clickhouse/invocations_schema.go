@@ -29,11 +29,22 @@ CREATE TABLE IF NOT EXISTS stellar.contract_invocations
     meta_version           UInt8,
     trace_truncated        UInt8,
     root_return_verified   UInt8,
-    ingested_at            DateTime DEFAULT now()
+    ingested_at            DateTime DEFAULT now(),
+    PROJECTION by_tx (SELECT * ORDER BY ledger_seq, tx_index, op_index, call_index)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
-ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index)`
+ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index)
+SETTINGS deduplicate_merge_projection_mode = 'rebuild'`
+
+// A table created before by_tx gets it here; a ReplacingMergeTree refuses ADD PROJECTION under the default
+// deduplicate_merge_projection_mode (throw), so the setting goes first. Parts written before need MATERIALIZE PROJECTION.
+const (
+	contractInvocationsProjectionModeDDL = `ALTER TABLE stellar.contract_invocations
+    MODIFY SETTING deduplicate_merge_projection_mode = 'rebuild'`
+	contractInvocationsProjectionDDL = `ALTER TABLE stellar.contract_invocations
+    ADD PROJECTION IF NOT EXISTS by_tx (SELECT * ORDER BY ledger_seq, tx_index, op_index, call_index)`
+)
 
 // ledgersInvocationCensusDDL adds the census columns; Nullable with no default is metadata-only on existing parts, and
 // NULL reads "not derived".
@@ -52,7 +63,7 @@ func EnsureContractInvocationsSchema(ctx context.Context, addr string) error {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	for _, q := range []string{contractInvocationsDDL, ledgersInvocationCensusDDL} {
+	for _, q := range []string{contractInvocationsDDL, contractInvocationsProjectionModeDDL, contractInvocationsProjectionDDL, ledgersInvocationCensusDDL} {
 		if err := conn.Exec(ctx, q); err != nil {
 			return fmt.Errorf("clickhouse: ensure contract_invocations schema: %w", err)
 		}

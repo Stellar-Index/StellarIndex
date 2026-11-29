@@ -567,16 +567,18 @@ var (
 	convergeStellarRef    = regexp.MustCompile(`\bstellar\.`)
 	convergeCreateDB      = regexp.MustCompile(`(?i)^CREATE\s+DATABASE\s+IF\s+NOT\s+EXISTS\s+stellar$`)
 	convergeAlterTable    = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(\S+)\s+(.*)$`)
-	convergeAddIfMissing  = regexp.MustCompile(`(?is)^ADD\s+(COLUMN|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)\s`)
+	convergeAddIfMissing  = regexp.MustCompile(`(?is)^ADD\s+(COLUMN|INDEX|PROJECTION)\s+IF\s+NOT\s+EXISTS\s+(\w+)\s`)
+	convergeModifySetting = regexp.MustCompile(`(?is)^MODIFY\s+SETTING\s+(\w+)\s*=\s*\S.*$`)
 	convergeUnconditional = regexp.MustCompile(`(?is)^(ADD\s+(COLUMN|INDEX)|DROP\s+INDEX|MODIFY\s+COLUMN)\s`)
 )
 
-// convergeSchema is table -> "column x" / "index y" -> full definition.
+// convergeSchema is table -> "column x" / "index y" / "projection z" / "setting k" -> full definition.
 type convergeSchema map[string]map[string]string
 
-// Every ALTER-bearing deploy/clickhouse/*.sql artifact (the hand-applied upgrade path) must land on the same columns and
-// skip indexes as tier1_schema.sql's CREATE TABLE. Unconditional ALTERs run against the fresh schema and must change
-// nothing; `IF NOT EXISTS` ALTERs are replayed on a stripped structural copy and must rebuild it.
+// Every ALTER-bearing deploy/clickhouse/*.sql artifact (the hand-applied upgrade path) must land on the same columns,
+// skip indexes, projections and table settings as tier1_schema.sql's CREATE TABLE. Unconditional ALTERs run against the
+// fresh schema and must change nothing; `IF NOT EXISTS` and `MODIFY SETTING` ALTERs are replayed on a stripped copy
+// and must rebuild it.
 func TestClickHouseAlterMigrationsConvergeWithFreshSchema(t *testing.T) {
 	ctx := context.Background()
 	conn := dialClickHouse(t, ctx, "default")
@@ -602,7 +604,7 @@ func TestClickHouseAlterMigrationsConvergeWithFreshSchema(t *testing.T) {
 	for _, f := range files {
 		replayed += convergeReplayConditionalAdds(t, ctx, conn, f)
 	}
-	t.Logf("checked %d ALTER artifacts (%d IF NOT EXISTS statements replayed) against %d fresh tier-1 tables",
+	t.Logf("checked %d ALTER artifacts (%d IF NOT EXISTS / MODIFY SETTING statements replayed) against %d fresh tier-1 tables",
 		len(files), replayed, len(fresh))
 }
 
@@ -669,59 +671,123 @@ func convergeAlterFiles(t *testing.T) []string {
 	return out
 }
 
-// Replays each all-`IF NOT EXISTS` ALTER against a `CREATE TABLE ... AS` copy (no MV pinning columns) with the statement's
-// objects dropped, and requires the copy to match the table again. Fails on any clause it does not model.
+// For each table a file alters, rebuilds the older shape (a copy of the table with every object the file's replayable
+// ALTERs add dropped and every setting they set reset), runs those ALTERs in file order, and requires the copy to match
+// the table again. Fails on any clause it does not model.
 func convergeReplayConditionalAdds(t *testing.T, ctx context.Context, conn driver.Conn, name string) int {
 	t.Helper()
-	replayed := 0
+	type group struct {
+		strip  convergeStrip
+		bodies []string
+	}
+	groups := map[string]*group{}
+	var order []string
 	for _, s := range convergeStatements(t, name) {
 		m := convergeAlterTable.FindStringSubmatch(s)
 		if m == nil {
 			continue
 		}
 		strip := convergeStripStatements(t, name, m[2])
-		if len(strip) == 0 {
+		if strip.empty() {
 			continue
 		}
+		g := groups[m[1]]
+		if g == nil {
+			g = &group{}
+			groups[m[1]] = g
+			order = append(order, m[1])
+		}
+		g.strip.merge(strip)
+		g.bodies = append(g.bodies, m[2])
+	}
+	replayed := 0
+	for _, table := range order {
+		g := groups[table]
 		convergeExec(t, ctx, conn, name, "DROP TABLE IF EXISTS "+convergeProbe+" SYNC")
-		convergeExec(t, ctx, conn, name, "CREATE TABLE "+convergeProbe+" AS "+m[1])
-		for _, st := range strip {
+		convergeCreateProbe(t, ctx, conn, name, table)
+		for _, st := range g.strip.statements() {
 			convergeExec(t, ctx, conn, name, "ALTER TABLE "+convergeProbe+" "+st)
 		}
-		convergeExec(t, ctx, conn, name, "ALTER TABLE "+convergeProbe+" "+m[2])
-		want := convergeSnapshot(t, ctx, conn, strings.TrimPrefix(m[1], convergeDB+"."))
+		for _, body := range g.bodies {
+			convergeExec(t, ctx, conn, name, "ALTER TABLE "+convergeProbe+" "+body)
+		}
+		want := convergeSnapshot(t, ctx, conn, strings.TrimPrefix(table, convergeDB+"."))
 		got := convergeSnapshot(t, ctx, conn, strings.TrimPrefix(convergeProbe, convergeDB+"."))
-		convergeDiff(t, fmt.Sprintf("%s: %.60q replayed onto %s", name, s, m[1]),
+		convergeDiff(t, fmt.Sprintf("%s: %d ALTER(s) replayed onto an older %s", name, len(g.bodies), table),
 			convergeOnly(want), convergeOnly(got))
 		convergeExec(t, ctx, conn, name, "DROP TABLE IF EXISTS "+convergeProbe+" SYNC")
-		replayed++
+		replayed += len(g.bodies)
 	}
 	return replayed
 }
 
-// Returns the DROP clauses that undo body's `ADD ... IF NOT EXISTS` clauses, indexes first so a column's index never
-// blocks its drop. nil for unconditional statements (the fresh-schema pass ran those); fails on a mix.
-func convergeStripStatements(t *testing.T, name, body string) []string {
+// convergeCreateProbe copies table's SHOW CREATE (settings and projections included; CREATE TABLE ... AS drops the
+// settings, and a ReplacingMergeTree projection without its dedup-mode setting is refused) under the probe's name.
+func convergeCreateProbe(t *testing.T, ctx context.Context, conn driver.Conn, name, table string) {
 	t.Helper()
-	var indexes, columns []string
+	var ddl string
+	if err := conn.QueryRow(ctx, "SHOW CREATE TABLE "+table).Scan(&ddl); err != nil {
+		t.Fatalf("%s: show create %s: %v", name, table, err)
+	}
+	head := "CREATE TABLE " + table
+	if !strings.HasPrefix(ddl, head) {
+		t.Fatalf("%s: SHOW CREATE %s starts %.60q, want %q", name, table, ddl, head)
+	}
+	convergeExec(t, ctx, conn, name, "CREATE TABLE "+convergeProbe+strings.TrimPrefix(ddl, head))
+}
+
+// convergeStrip holds the clauses that take a table back to before a file's replayable ALTERs.
+type convergeStrip struct{ projections, indexes, columns, settings []string }
+
+func (s convergeStrip) empty() bool {
+	return len(s.projections)+len(s.indexes)+len(s.columns)+len(s.settings) == 0
+}
+
+func (s *convergeStrip) merge(o convergeStrip) {
+	s.projections = append(s.projections, o.projections...)
+	s.indexes = append(s.indexes, o.indexes...)
+	s.columns = append(s.columns, o.columns...)
+	s.settings = append(s.settings, o.settings...)
+}
+
+// statements orders the undo so nothing blocks it: a projection pins its table's dedup-mode setting and a column's
+// index pins the column.
+func (s convergeStrip) statements() []string {
+	out := append(append(append([]string{}, s.projections...), s.indexes...), s.columns...)
+	return append(out, s.settings...)
+}
+
+// Returns the clauses that undo body's `ADD ... IF NOT EXISTS` and `MODIFY SETTING` clauses. Empty for unconditional
+// statements (the fresh-schema pass ran those); fails on a mix.
+func convergeStripStatements(t *testing.T, name, body string) convergeStrip {
+	t.Helper()
+	var out convergeStrip
 	unconditional := 0
 	for _, clause := range convergeSplitClauses(body) {
 		add := convergeAddIfMissing.FindStringSubmatch(clause + " ")
+		set := convergeModifySetting.FindStringSubmatch(clause)
 		switch {
+		case add != nil && strings.EqualFold(add[1], "PROJECTION"):
+			// A table older than its projection also predates the dedup mode a ReplacingMergeTree projection needs, so
+			// the file must set it too.
+			out.projections = append(out.projections, "DROP PROJECTION IF EXISTS "+add[2])
+			out.settings = append(out.settings, "RESET SETTING deduplicate_merge_projection_mode")
 		case add != nil && strings.EqualFold(add[1], "INDEX"):
-			indexes = append(indexes, "DROP INDEX IF EXISTS "+add[2])
+			out.indexes = append(out.indexes, "DROP INDEX IF EXISTS "+add[2])
 		case add != nil:
-			columns = append(columns, "DROP COLUMN IF EXISTS "+add[2])
+			out.columns = append(out.columns, "DROP COLUMN IF EXISTS "+add[2])
+		case set != nil:
+			out.settings = append(out.settings, "RESET SETTING "+set[1])
 		case convergeUnconditional.MatchString(clause + " "):
 			unconditional++
 		default:
 			t.Fatalf("%s: ALTER clause %.80q is not one this convergence check models; extend it", name, clause)
 		}
 	}
-	if unconditional > 0 && len(indexes)+len(columns) > 0 {
+	if unconditional > 0 && !out.empty() {
 		t.Fatalf("%s: ALTER mixes IF NOT EXISTS and unconditional clauses; split it so each half is checked", name)
 	}
-	return append(indexes, columns...)
+	return out
 }
 
 // convergeSplitClauses splits an ALTER body on the commas between clauses,
@@ -790,7 +856,6 @@ func convergeSnapshot(t *testing.T, ctx context.Context, conn driver.Conn, table
 	if err != nil {
 		t.Fatalf("query system.data_skipping_indices: %v", err)
 	}
-	defer idx.Close()
 	for idx.Next() {
 		var tbl, name, typ, expr string
 		var gran uint64
@@ -798,6 +863,38 @@ func convergeSnapshot(t *testing.T, ctx context.Context, conn driver.Conn, table
 			t.Fatalf("scan system.data_skipping_indices: %v", err)
 		}
 		put(tbl, "index "+name, fmt.Sprintf("%s | %s | GRANULARITY %d", typ, expr, gran))
+	}
+	idx.Close()
+	projs, err := conn.Query(ctx, `SELECT table, name, type, arrayStringConcat(sorting_key, ', '), query
+		FROM system.projections`+filter, convergeDB, table, table)
+	if err != nil {
+		t.Fatalf("query system.projections: %v", err)
+	}
+	defer projs.Close()
+	for projs.Next() {
+		var tbl, name, typ, key, query string
+		if err := projs.Scan(&tbl, &name, &typ, &key, &query); err != nil {
+			t.Fatalf("scan system.projections: %v", err)
+		}
+		put(tbl, "projection "+name, strings.Join([]string{typ, key, query}, " | "))
+	}
+	tables, err := conn.Query(ctx, `SELECT name, engine_full FROM system.tables
+		WHERE database = ? AND (? = '' OR name = ?) AND engine LIKE '%MergeTree'`, convergeDB, table, table)
+	if err != nil {
+		t.Fatalf("query system.tables: %v", err)
+	}
+	defer tables.Close()
+	for tables.Next() {
+		var tbl, engine string
+		if err := tables.Scan(&tbl, &engine); err != nil {
+			t.Fatalf("scan system.tables: %v", err)
+		}
+		if _, settings, ok := strings.Cut(engine, " SETTINGS "); ok {
+			for _, kv := range strings.Split(settings, ", ") {
+				k, v, _ := strings.Cut(kv, " = ")
+				put(tbl, "setting "+k, v)
+			}
+		}
 	}
 	if len(out) == 0 {
 		t.Fatalf("snapshot of %s %q is empty; the schema did not apply", convergeDB, table)

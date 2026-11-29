@@ -39,7 +39,7 @@ import {
 } from '@/components/ContractCharts';
 import { apiGet, asExample } from '@/api/client';
 import { useAsset, useSACWrappers } from '@/api/hooks';
-import { isNativeXlmSac } from '@/lib/asset-label';
+import { sacContractLabel } from '@/lib/invocations';
 import { titleCase } from '@/lib/account-format';
 import {
   DIRECTORY_OPERATOR_OVERRIDE_SOURCE,
@@ -60,6 +60,7 @@ import {
 } from '../explorer-shared';
 import { SacAssetPanel } from './SacAssetPanel';
 import { CodeTimeline, TokenFlowSummary } from './ContractInsights';
+import { InvocationsPanel } from './ContractInvocations';
 
 type GetJSON<P extends keyof paths> = paths[P] extends {
   get: {
@@ -257,6 +258,7 @@ export function ContractView({ id: idProp }: { id?: string } = {}) {
         }}
         source={source}
       />
+      <InvocationsPanel id={cid} />
       <TransfersPanel id={cid} />
       <InteractionsPanel id={cid} />
       <WasmPanel id={cid} />
@@ -835,12 +837,7 @@ function InteractionsPanel({ id }: { id: string }) {
   const edges = data?.interactions ?? [];
 
   // A SAC counterparty reads better by the asset it wraps than by its C-address.
-  const sacLabel = (cid?: string): string | undefined => {
-    if (!cid) return undefined;
-    const wrapped = isNativeXlmSac(cid) ? 'native' : sacMap?.[cid];
-    if (!wrapped) return undefined;
-    return `${wrapped === 'native' ? 'XLM' : wrapped.split(/[:-]/)[0]} SAC`;
-  };
+  const sacLabel = (cid?: string) => sacContractLabel(cid, sacMap);
 
   if (isLoading) {
     return (

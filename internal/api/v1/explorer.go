@@ -57,6 +57,13 @@ type (
 	ContractWasmView         = explorerpkg.ContractWasmView
 )
 
+// registerContractCallRoutes mounts a contract's code history and the executed-call routes (contract and tx).
+func (s *Server) registerContractCallRoutes() {
+	s.mux.HandleFunc("GET /v1/contracts/{contract_id}/code-history", s.explorerHandler.ContractCodeHistory)
+	s.mux.HandleFunc("GET /v1/contracts/{contract_id}/invocations", s.explorerHandler.ContractInvocations)
+	s.mux.HandleFunc("GET /v1/tx/{hash}/invocations", s.explorerHandler.TxInvocations)
+}
+
 // explorerUnavailable writes the standard 503 when no explorer reader is wired. Kept in package v1 because lending TVL,
 // liquidity-pool reserves and pool-reserves also read through the ExplorerReader seam; explorer.Handler has its own equivalent.
 func (s *Server) explorerUnavailable(w http.ResponseWriter, r *http.Request) {
