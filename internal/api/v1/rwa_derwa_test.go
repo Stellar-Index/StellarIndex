@@ -97,9 +97,10 @@ func TestRWADeRWA_AdmittedByContractNeverByCode(t *testing.T) {
 				if a.CirculatingSupply == nil || *a.CirculatingSupply != rwaDeJTRSYSupply {
 					t.Errorf("circulating_supply = %v, want the raw SEP-41 total %s", a.CirculatingSupply, rwaDeJTRSYSupply)
 				}
-				// 8,763,619.974700234898508352 * 1.02, as a decimal string.
-				if a.ReferenceValuation.ValueUSD == nil || *a.ReferenceValuation.ValueUSD != "8938892.37" {
-					t.Errorf("reference_valuation.value_usd = %v, want 8938892.37", a.ReferenceValuation.ValueUSD)
+				// deJTRSY is bound to rwa:deJTRSY, and no oracle reader is wired: the row is refused as unanswered, as an
+				// oracle-bound classic row is, never handed the listing price instead.
+				if a.ReferenceValuation.ValueUSD != nil || a.ReferenceValuation.Status != v1.RWAPremiumReferenceUnavailable {
+					t.Errorf("reference_valuation = %+v, want %s with no value", a.ReferenceValuation, v1.RWAPremiumReferenceUnavailable)
 				}
 			}
 			for _, id := range tc.wantAbsent {

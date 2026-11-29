@@ -270,7 +270,7 @@ function Coverage({ data }: { data: RWAPremiumHistoryView }) {
 
 const EXCLUDED_LABEL: Record<string, string> = {
   not_bound: 'with no oracle feed bound to their exact (code, issuer)',
-  contract_not_bound: 'contract-issued, which the binding table cannot key',
+  contract_not_bound: 'contract-issued; this series compares classic tokens only',
   issuer_flagged: 'withheld for a scam-class issuer flag',
   no_reference_history: 'whose instrument has no published value history',
   reference_isin_mismatch: 'whose declared ISIN contradicts a curated binding',

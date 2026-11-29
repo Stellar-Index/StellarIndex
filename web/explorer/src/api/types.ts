@@ -11540,7 +11540,7 @@ export interface components {
         };
         /** @description One decomposition of the total RWA value series. */
         RWAHistoryGroup: {
-            /** @description The asset_id under `group_by=asset`, the issuer G-address under `group_by=issuer`. */
+            /** @description The asset_id under `group_by=asset`; under `group_by=issuer`, the issuer G-address, or a contract member's own C-address (a contract counts as its own issuer). */
             key: string;
             /** @description Human name where one is known. Display text, never identity. */
             label?: string;
@@ -11562,7 +11562,12 @@ export interface components {
          * @description One reason a set member is absent from a series. Shared by
          *     `/rwa/history` and `/rwa/premium`: the first five reasons are the
          *     same refusal by the same rule on both, and two spellings of one
-         *     reason is how a funnel starts lying. `no_same_day_observation`
+         *     reason is how a funnel starts lying, except `contract_not_bound`:
+         *     `/rwa/history` values a contract member bound to an oracle feed
+         *     on its address and excludes only the rest, while `/rwa/premium`
+         *     compares classic members only. `decimals_unavailable` is
+         *     `/rwa/history`'s: a contract member whose on-chain scale could
+         *     not be read. `no_same_day_observation`
          *     is reported by both, each with its own detail: the series' two
          *     legs were both read but never held on one day (on the value
          *     series, no priced day had any supply outstanding). Of the rest,
@@ -11571,7 +11576,7 @@ export interface components {
          */
         RWAHistoryExcluded: {
             /** @enum {string} */
-            reason: "not_bound" | "contract_not_bound" | "issuer_flagged" | "no_reference_history" | "reference_isin_mismatch" | "no_supply_history" | "supply_incomplete" | "no_market_history" | "market_below_floor" | "market_outside_band" | "no_same_day_observation" | "peg_outside_band" | "peg_unobserved" | "source_excluded";
+            reason: "not_bound" | "contract_not_bound" | "issuer_flagged" | "no_reference_history" | "reference_isin_mismatch" | "no_supply_history" | "supply_incomplete" | "decimals_unavailable" | "no_market_history" | "market_below_floor" | "market_outside_band" | "no_same_day_observation" | "peg_outside_band" | "peg_unobserved" | "source_excluded";
             /** @description How many set members this reason accounts for. */
             assets: number;
             /** @description What the reason means and, where it matters, who can move it. */
@@ -12103,6 +12108,13 @@ export interface components {
             instrument: string;
             /** @description The instrument's class, from the same closed `anchor_classes` vocabulary the SEP-1 arm normalises to. */
             class: string;
+            /**
+             * @description The oracle feed (canonical `rwa:` form) whose value is one token of this exact address, for the
+             *     `oracle_instrument_nav` reference. Absent when no oracle feed is bound to the address; the contract's
+             *     symbol never stands in for one.
+             * @example rwa:deJTRSY
+             */
+            feed?: string;
         };
         /**
          * @description Aggregate over the served set. `market_cap_usd` is the EXACT sum
@@ -12986,8 +12998,9 @@ export interface components {
              *     a reference and a supply, so the valuation exists; there is
              *     no oracle, so the comparison does not.
              *     `reference_contract_not_bound` — the member is
-             *     CONTRACT-issued, and nothing binds a contract address to an
-             *     oracle feed. Reported apart from `reference_not_bound`,
+             *     CONTRACT-issued, and no curated binding ties its exact
+             *     address to an oracle feed (`definition.bound_contract_instruments[].feed`
+             *     is absent for it). Reported apart from `reference_not_bound`,
              *     which names a `(code, issuer)` pair a contract row does not
              *     have. The obvious join is available and is REFUSED: a
              *     contract admitted on `contract_oracle_rwa_feed` got in
@@ -12997,11 +13010,12 @@ export interface components {
              *     refuse, with a weaker key. Recognition of the address
              *     establishes who deployed it; it does not establish that one
              *     of its tokens is one unit of the instrument an oracle prices
-             *     under that name. The curated contract set
-             *     (`definition.bound_contract_instruments`) records instrument
-             *     and class rather than a feed, so it cannot answer this
-             *     however many entries it holds — a fund's identity is not a
-             *     price for it.
+             *     under that name. Only a reviewed binding on the address
+             *     itself, carrying a `feed`, values a contract on an oracle; it
+             *     then follows the oracle arm's rules (stale at 72h, refused past
+             *     7 days, refused on an unanswered oracle read) and is refused as
+             *     `reference_outside_listing_bound` when the feed sits outside
+             *     the served guard's band of the address's own listing price.
              *     `reference_isin_mismatch` — the ISIN the issuer's SEP-1
              *     declares in `anchor_asset` contradicts a constant-NAV
              *     binding: this pair is bound to a different share class, or
@@ -28184,7 +28198,7 @@ export interface operations {
                      *           {
                      *             "reason": "contract_not_bound",
                      *             "assets": 1,
-                     *             "detail": "A contract-issued member; the curated binding table is keyed on (code, issuer)."
+                     *             "detail": "A contract-issued member with no oracle feed bound to its exact address."
                      *           }
                      *         ],
                      *         "sources": [
@@ -28289,7 +28303,7 @@ export interface operations {
                      *           {
                      *             "reason": "contract_not_bound",
                      *             "assets": 1,
-                     *             "detail": "A contract-issued member; the curated binding table is keyed on (code, issuer)."
+                     *             "detail": "A contract-issued member with no oracle feed bound to its exact address."
                      *           }
                      *         ],
                      *         "sources": [

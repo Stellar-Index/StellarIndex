@@ -333,6 +333,8 @@ type RWABoundContractInstrument struct {
 	ContractID string `json:"contract_id"`
 	Instrument string `json:"instrument"`
 	Class      string `json:"class"`
+	// Feed is the oracle feed (`rwa:` form) bound to this exact address; empty when none is.
+	Feed string `json:"feed,omitempty"`
 }
 
 // RWASummary aggregates the served set; MarketCapUSD is nil when no asset publishes one, never "0.00".

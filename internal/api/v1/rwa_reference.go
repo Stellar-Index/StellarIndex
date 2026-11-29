@@ -539,9 +539,13 @@ func rwaApplyReference(
 	if rwaRefuseWithheldIssuer(a) {
 		return
 	}
-	// A contract-issued member is answered before the oracle snapshot is consulted: it has no
-	// (code, issuer) to bind, so an oracle outage must not withhold its figure.
+	// A contract member is bound on its exact address, never its self-authored symbol. One bound to an oracle feed takes the
+	// oracle arm's rules, outage included; any other is answered without the oracle snapshot.
 	if a.ContractID != "" {
+		if feed, bound := rwa.ContractInstrumentFeed(a.ContractID); bound {
+			rwaApplyContractOracleReference(a, snap, feed, listings[a.ContractID], now)
+			return
+		}
 		if rwaApplyIssuerNAVReference(a, snap, listings[a.ContractID], now) {
 			return
 		}
@@ -560,34 +564,57 @@ func rwaApplyReference(
 		rwaApplyUnboundReference(a, snap, classicListings, now)
 		return
 	}
+	if ref, ok := rwaBoundOracleReference(a, snap, feed, now); ok {
+		rwaAttachOracleReference(a, snap, ref, now)
+	}
+}
 
+// rwaBoundOracleReference is the bound feed's servable observation, or false with the refusal already recorded on a.
+func rwaBoundOracleReference(a *RWAAsset, snap rwaReferences, feed string, now time.Time) (rwaReference, bool) {
 	// A read that did not answer knows nothing either way; only an oracle-bound row is refused on
-	// it, since the unbound arm above falls through to the listing arm.
+	// it, since the unbound arm falls through to the listing arm.
 	if !snap.available {
 		rwaRefuseReference(a, RWAPremiumReferenceUnavailable)
 		a.ReferenceValuation.unansweredBy = rwaUnansweredOracle
-		return
+		return rwaReference{}, false
 	}
 	if rwaRefuseWithheldReference(a, snap.withheldFeed[feed].w) {
-		return
+		return rwaReference{}, false
 	}
 	ref, ok := snap.byFeed[feed]
 	if !ok {
 		if snap.nonUSD[feed] != "" {
 			rwaRefuseReference(a, RWAPremiumReferenceNotUSD)
-			return
+			return rwaReference{}, false
 		}
 		rwaRefuseReference(a, RWAPremiumNoReference)
-		return
+		return rwaReference{}, false
 	}
-
 	// A snapshot carried forward across a sustained read failure can age past the 7-day window, so
 	// the bound is enforced on the OBSERVATION, not the snapshot.
 	if now.Sub(ref.asOf) > rwaReferenceMaxAge {
 		rwaRefuseReference(a, RWAPremiumReferenceExpired)
+		return rwaReference{}, false
+	}
+	return ref, true
+}
+
+// rwaApplyContractOracleReference values an oracle-bound contract member on its feed. A listing price for the same address,
+// when one is usable, bounds the feed: a value outside the served guard's band is a unit slip (a gram read as an ounce).
+func rwaApplyContractOracleReference(a *RWAAsset, snap rwaReferences, feed string, listing timescale.ListingEntry, now time.Time) {
+	ref, ok := rwaBoundOracleReference(a, snap, feed, now)
+	if !ok {
 		return
 	}
+	if price, refusal := rwaListingPrice(listing, "", now); refusal == "" && price != nil && !rwaPremiumWithinReference(ref.priceUSD, price) {
+		rwaRefuseReference(a, RWAPremiumReferenceOutsideListingBound)
+		return
+	}
+	rwaAttachOracleReference(a, snap, ref, now)
+}
 
+// rwaAttachOracleReference publishes a servable oracle observation on a, with its valuation and premium.
+func rwaAttachOracleReference(a *RWAAsset, snap rwaReferences, ref rwaReference, now time.Time) {
 	a.Reference = &RWAReference{
 		PriceUSD:   ref.wire,
 		Source:     ref.source,

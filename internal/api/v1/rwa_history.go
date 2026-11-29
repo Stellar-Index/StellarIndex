@@ -5,6 +5,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"net/http"
 	"slices"
@@ -29,7 +30,7 @@ import (
 // /v1/chart?price_type=market_cap.
 //
 // A member's daily value is issued supply (mints less burns, not exclusion-netted) x the day's closing oracle value. Supply is
-// cumulated from `stellar.supply_flows` (keyed on the SAC address), not `supply_1d`, which holds no
+// cumulated from `stellar.supply_flows` (keyed on the SAC address, or a contract member's own), not `supply_1d`, which holds no
 // RWA issuer. Price comes from `oracle_prices_1d` and is never carried: a silent oracle day drops
 // that member (see `assets_valued`). A day with no valued member has no point, since a zero cannot
 // say worthless from unseen.
@@ -161,10 +162,12 @@ const (
 	// binding, so nothing may value the member's instrument. The same
 	// refusal `premium.status` reports as `not_bound`.
 	RWAHistoryExcludedNotBound = "not_bound"
-	// RWAHistoryExcludedContract — a contract-issued member. The curated
-	// binding table is keyed on (code, issuer), an identity a bare
-	// contract does not have.
+	// RWAHistoryExcludedContract — a contract-issued member with no oracle feed bound to its exact address, so no daily
+	// reference series exists for it.
 	RWAHistoryExcludedContract = "contract_not_bound"
+	// RWAHistoryExcludedDecimalsUnknown — a contract member's on-chain scale could not be read; defaulting it would publish a
+	// series wrong by a power of ten. The same refusal `reference_valuation.status` reports.
+	RWAHistoryExcludedDecimalsUnknown = RWAReferenceValuationDecimalsUnknown
 	// RWAHistoryExcludedIssuerFlagged — the issuer is on the curated scam
 	// list or acquired a scam-class directory tag. The point-in-time surface withholds its valuation;
 	// a history that kept publishing one would route around that.
@@ -187,7 +190,8 @@ const (
 
 var rwaHistoryExcludedDetail = map[string]string{
 	RWAHistoryExcludedNotBound:           "No curated binding ties this exact (code, issuer) to an oracle feed, so nothing may value its instrument. A binding is a reviewed code change, not a runtime match on the asset code — see definition.bound_instruments on /v1/rwa/assets.",
-	RWAHistoryExcludedContract:           "A contract-issued member. The curated binding table is keyed on (code, issuer), and a bare contract address has no such identity.",
+	RWAHistoryExcludedContract:           "A contract-issued member with no oracle feed bound to its exact address (see definition.bound_contract_instruments on /v1/rwa/assets). Its point-in-time reference, an issuer NAV or a listing price, has no daily oracle series this history reads.",
+	RWAHistoryExcludedDecimalsUnknown:    "The contract's on-chain decimals could not be read, so its supply cannot be scaled; a defaulted scale would be wrong by a power of ten.",
 	RWAHistoryExcludedIssuerFlagged:      "Withheld — the issuer is on the curated scam list or carries a scam-class directory flag, so no valuation is published for it anywhere on this site, past or present.",
 	RWAHistoryExcludedISINMismatch:       "The ISIN this asset declares contradicts a curated binding: either this pair is bound to another instrument, or that ISIN is bound to another pair. No instrument's value is published for it until the binding is re-verified.",
 	RWAHistoryExcludedNoSupplyHistory:    "The lake holds no mint/burn record for this asset's Stellar Asset Contract, so no supply level can be reconstructed for any day. An operator can move this by seeding the contract's flows.",
@@ -237,6 +241,14 @@ type rwaHistoryMember struct {
 	feed        string
 	source      string
 	days        []rwaHistoryDay
+}
+
+// issuerKey groups a classic member under its issuer and a contract member under its own address.
+func (m rwaHistoryMember) issuerKey() string {
+	if m.issuer == "" {
+		return m.assetID
+	}
+	return m.issuer
 }
 
 // rwaValueHistory is one assembly: every constituent's series, plus the
@@ -503,22 +515,23 @@ func rwaHistoryIssuerGroups(hist rwaValueHistory, from time.Time) []RWAHistoryGr
 	byIssuer := map[string][]rwaHistoryMember{}
 	label := map[string]string{}
 	for _, m := range hist.members {
-		byIssuer[m.issuer] = append(byIssuer[m.issuer], m)
-		if label[m.issuer] == "" {
-			label[m.issuer] = m.issuerLabel
+		key := m.issuerKey()
+		byIssuer[key] = append(byIssuer[key], m)
+		if label[key] == "" {
+			label[key] = m.issuerLabel
 		}
 	}
 	out := make([]RWAHistoryGroup, 0, len(byIssuer))
-	for issuer, ms := range byIssuer {
+	for key, ms := range byIssuer {
 		// Counted against every set member the issuer has, so a group missing an excluded member reads as a lower bound.
-		pts, _ := rwaHistoryTotal(ms, max(hist.setByIssuer[issuer], len(ms)), from)
+		pts, _ := rwaHistoryTotal(ms, max(hist.setByIssuer[key], len(ms)), from)
 		if len(pts) == 0 {
 			continue
 		}
 		out = append(out, RWAHistoryGroup{
-			Key:     issuer,
-			Label:   label[issuer],
-			Issuer:  issuer,
+			Key:     key,
+			Label:   label[key],
+			Issuer:  ms[0].issuer,
 			Members: len(ms),
 			Points:  pts,
 		})
@@ -661,7 +674,10 @@ func rwaHistorySetOf(m rwaMembership, now time.Time) rwaValueHistory {
 	for _, mem := range m.members {
 		out.setByIssuer[mem.issuer]++
 	}
-	out.excluded[RWAHistoryExcludedContract] = len(m.contracts)
+	// A contract counts as its own issuer, as rwaIssuerCount counts it.
+	for _, c := range m.contracts {
+		out.setByIssuer[c.contractID]++
+	}
 	return out
 }
 
@@ -694,6 +710,10 @@ func (s *Server) buildRWAValueHistory(ctx context.Context) rwaValueHistory {
 		return out
 	}
 
+	cands, ok = s.rwaHistoryContractScales(ctx, cands, out.excluded)
+	if !ok {
+		return rwaValueHistory{}
+	}
 	supply, ok := s.rwaHistorySupplyLevels(ctx, cands, out.excluded)
 	if !ok {
 		return rwaValueHistory{}
@@ -835,11 +855,71 @@ func rwaHistoryCandidates(m rwaMembership, excluded map[string]int) []rwaHistory
 			issuerLabel: rwaHistoryLabel(mem.dirName, mem.homeDomain),
 			feed:        feed,
 			sac:         sac,
-			// decimals-7: this arm admits classic assets only, and every classic asset is 7 by protocol.
+			// decimals-7: a classic asset is 7 by protocol.
 			decimals: 7,
 		})
 	}
+	for _, c := range m.contracts {
+		feed, refusal := rwaContractMemberFeed(c)
+		if refusal != "" {
+			excluded[refusal]++
+			continue
+		}
+		out = append(out, rwaHistoryCandidate{
+			assetID:     c.contractID,
+			code:        c.symbol,
+			label:       rwaHistoryLabel(c.symbol, c.contractID),
+			issuerLabel: rwaHistoryLabel(c.dirName, c.dirDomain),
+			feed:        feed,
+			// The flow log keys a SEP-41 token on its own address.
+			sac:      c.contractID,
+			decimals: rwaHistoryDecimalsUnread,
+		})
+	}
 	return out
+}
+
+// rwaHistoryDecimalsUnread marks a contract candidate whose scale is read by [Server.rwaHistoryContractScales].
+const rwaHistoryDecimalsUnread = -1
+
+// rwaContractMemberFeed is [rwaClassicMemberFeed] for a contract member: a scam-tagged entry first, then the feed bound to
+// its exact address, never its self-authored symbol.
+func rwaContractMemberFeed(c rwaContractMember) (feed, refusal string) {
+	if pricingguard.IsDirectoryScamFlagged(c.dirTags) {
+		return "", RWAHistoryExcludedIssuerFlagged
+	}
+	feed, bound := rwa.ContractInstrumentFeed(c.contractID)
+	if !bound {
+		return "", RWAHistoryExcludedContract
+	}
+	return feed, ""
+}
+
+// rwaHistoryContractScales reads each contract candidate's on-chain decimals and drops, tallied, any whose scale is unknown.
+// ok=false when a read failed: an unread scale is not an unknown one.
+func (s *Server) rwaHistoryContractScales(
+	ctx context.Context, cands []rwaHistoryCandidate, excluded map[string]int,
+) ([]rwaHistoryCandidate, bool) {
+	out := cands[:0]
+	for _, c := range cands {
+		if c.decimals != rwaHistoryDecimalsUnread {
+			out = append(out, c)
+			continue
+		}
+		d, known, err := s.contractTokenScale(ctx, c.sac)
+		// An unwired reader reads nothing, as fillContractDecimals treats it: unknown, not failed.
+		if err != nil && !known && !errors.Is(err, errTokenDecimalsUnwired) {
+			s.logger.Warn("rwa history: contract decimals read failed", "contract_id", c.sac, "err", err)
+			return nil, false
+		}
+		if !known {
+			excluded[RWAHistoryExcludedDecimalsUnknown]++
+			continue
+		}
+		c.decimals = d
+		out = append(out, c)
+	}
+	return out, true
 }
 
 // rwaClassicMemberFeed is the oracle feed a classic member may be valued on, or the reason it may not, in

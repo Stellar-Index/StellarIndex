@@ -11773,7 +11773,7 @@ paths:
                     detail: No curated binding ties this exact (code, issuer) to an oracle feed.
                   - reason: contract_not_bound
                     assets: 1
-                    detail: A contract-issued member; the curated binding table is keyed on (code, issuer).
+                    detail: A contract-issued member with no oracle feed bound to its exact address.
                   sources: [redstone]
                   points:
                   - t: '2026-09-10T00:00:00Z'
@@ -11935,7 +11935,7 @@ paths:
                     detail: No dollar-quoted trade in this token is in the served price history.
                   - reason: contract_not_bound
                     assets: 1
-                    detail: A contract-issued member; the curated binding table is keyed on (code, issuer).
+                    detail: A contract-issued member with no oracle feed bound to its exact address.
                   sources: [redstone]
                   series:
                   - asset_id: CETES-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC
@@ -22521,7 +22521,7 @@ components:
       properties:
         key:
           type: string
-          description: The asset_id under `group_by=asset`, the issuer G-address under `group_by=issuer`.
+          description: The asset_id under `group_by=asset`; under `group_by=issuer`, the issuer G-address, or a contract member's own C-address (a contract counts as its own issuer).
         label:
           type: string
           description: Human name where one is known. Display text, never identity.
@@ -22549,7 +22549,12 @@ components:
         One reason a set member is absent from a series. Shared by
         `/rwa/history` and `/rwa/premium`: the first five reasons are the
         same refusal by the same rule on both, and two spellings of one
-        reason is how a funnel starts lying. `no_same_day_observation`
+        reason is how a funnel starts lying, except `contract_not_bound`:
+        `/rwa/history` values a contract member bound to an oracle feed
+        on its address and excludes only the rest, while `/rwa/premium`
+        compares classic members only. `decimals_unavailable` is
+        `/rwa/history`'s: a contract member whose on-chain scale could
+        not be read. `no_same_day_observation`
         is reported by both, each with its own detail: the series' two
         legs were both read but never held on one day (on the value
         series, no priced day had any supply outstanding). Of the rest,
@@ -22567,6 +22572,7 @@ components:
             - reference_isin_mismatch
             - no_supply_history
             - supply_incomplete
+            - decimals_unavailable
             - no_market_history
             - market_below_floor
             - market_outside_band
@@ -23204,6 +23210,13 @@ components:
         class:
           type: string
           description: The instrument's class, from the same closed `anchor_classes` vocabulary the SEP-1 arm normalises to.
+        feed:
+          type: string
+          description: |
+            The oracle feed (canonical `rwa:` form) whose value is one token of this exact address, for the
+            `oracle_instrument_nav` reference. Absent when no oracle feed is bound to the address; the contract's
+            symbol never stands in for one.
+          example: rwa:deJTRSY
 
     RWASummary:
       type: object
@@ -24161,8 +24174,9 @@ components:
             a reference and a supply, so the valuation exists; there is
             no oracle, so the comparison does not.
             `reference_contract_not_bound` — the member is
-            CONTRACT-issued, and nothing binds a contract address to an
-            oracle feed. Reported apart from `reference_not_bound`,
+            CONTRACT-issued, and no curated binding ties its exact
+            address to an oracle feed (`definition.bound_contract_instruments[].feed`
+            is absent for it). Reported apart from `reference_not_bound`,
             which names a `(code, issuer)` pair a contract row does not
             have. The obvious join is available and is REFUSED: a
             contract admitted on `contract_oracle_rwa_feed` got in
@@ -24172,11 +24186,12 @@ components:
             refuse, with a weaker key. Recognition of the address
             establishes who deployed it; it does not establish that one
             of its tokens is one unit of the instrument an oracle prices
-            under that name. The curated contract set
-            (`definition.bound_contract_instruments`) records instrument
-            and class rather than a feed, so it cannot answer this
-            however many entries it holds — a fund's identity is not a
-            price for it.
+            under that name. Only a reviewed binding on the address
+            itself, carrying a `feed`, values a contract on an oracle; it
+            then follows the oracle arm's rules (stale at 72h, refused past
+            7 days, refused on an unanswered oracle read) and is refused as
+            `reference_outside_listing_bound` when the feed sits outside
+            the served guard's band of the address's own listing price.
             `reference_isin_mismatch` — the ISIN the issuer's SEP-1
             declares in `anchor_asset` contradicts a constant-NAV
             binding: this pair is bound to a different share class, or

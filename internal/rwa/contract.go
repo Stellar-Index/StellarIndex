@@ -198,6 +198,9 @@ type contractInstrument struct {
 	Instrument string
 	// Class is the [anchorClasses] value.
 	Class string
+	// Feed, when set, is the ADR-0028 oracle feed whose value is one token of THIS contract; FeedEvidence names the
+	// feed for this token and FeedVerifiedOn is the UTC date it was read there. Empty: no oracle values the contract.
+	Feed, FeedEvidence, FeedVerifiedOn string
 }
 
 // Spiko's tokenized money-market funds, addresses from github.com/spiko-tech/stellar-contracts
@@ -243,9 +246,37 @@ var contractInstruments = []contractInstrument{
 	{ContractID: spikoSAFO, Instrument: "Spiko Amundi Overnight Swap Fund, USD share class (SAFO)", Class: "fund"},
 	{ContractID: spikoGbpSAFO, Instrument: "Spiko Amundi Overnight Swap Fund, GBP share class (gbpSAFO)", Class: "fund"},
 	{ContractID: spikoChfSAFO, Instrument: "Spiko Amundi Overnight Swap Fund, CHF share class (chfSAFO)", Class: "fund"},
-	{ContractID: matrixdockXAUM, Instrument: "Matrixdock Gold (XAUm)", Class: "commodity"},
-	{ContractID: centrifugeDeJTRSY, Instrument: "Janus Henderson Anemoy Treasury Fund, Centrifuge deRWA token (deJTRSY)", Class: "bond"},
-	{ContractID: centrifugeDeJAAA, Instrument: "Janus Henderson Anemoy AAA CLO Fund, Centrifuge deRWA token (deJAAA)", Class: "bond"},
+	// WEAKER: no Stellar market price corroborates the feed; the listing bound on the reference arm catches a gram/ounce slip.
+	{
+		ContractID: matrixdockXAUM, Instrument: "Matrixdock Gold (XAUm)", Class: "commodity",
+		Feed: "XAUm", FeedEvidence: redstoneStellarFeeds, FeedVerifiedOn: contractFeedReadOn,
+	},
+	// Each deRWA feed agrees with its token's own Stellar market price to within about 1%.
+	{
+		ContractID: centrifugeDeJTRSY, Instrument: "Janus Henderson Anemoy Treasury Fund, Centrifuge deRWA token (deJTRSY)", Class: "bond",
+		Feed: "deJTRSY", FeedEvidence: redstoneStellarFeeds, FeedVerifiedOn: contractFeedReadOn,
+	},
+	{
+		ContractID: centrifugeDeJAAA, Instrument: "Janus Henderson Anemoy AAA CLO Fund, Centrifuge deRWA token (deJAAA)", Class: "bond",
+		Feed: "deJAAA", FeedEvidence: redstoneStellarFeeds, FeedVerifiedOn: contractFeedReadOn,
+	},
+}
+
+// redstoneStellarFeeds lists RedStone's Stellar mainnet push feeds, XAUm, deJTRSY and deJAAA among them; each is the
+// issuer-reported value of one token (`<CODE>_FUNDAMENTAL/USD`), the instrument the bound contract issues.
+const (
+	redstoneStellarFeeds = "https://developers.stellar.org/docs/data/oracles/oracle-providers"
+	contractFeedReadOn   = "2026-11-29"
+)
+
+// ContractInstrumentFeed returns the oracle feed bound to this exact contract address; a contract naming itself after a
+// feed is not bound by its symbol.
+func ContractInstrumentFeed(contractID string) (string, bool) {
+	b, ok := contractInstrumentOf(contractID)
+	if !ok || b.Feed == "" {
+		return "", false
+	}
+	return b.Feed, true
 }
 
 // ContractInstrumentClass reports whether a curated binding may carry this class; it backs the guard on the hand-maintained contractInstruments literal.
@@ -271,6 +302,8 @@ type ContractInstrumentBinding struct {
 	ContractID string
 	Instrument string
 	Class      string
+
+	Feed, FeedEvidence, FeedVerifiedOn string
 }
 
 // ContractInstrumentBindings returns the curated set in a stable order for audit.

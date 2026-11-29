@@ -667,16 +667,25 @@ and the section below.
 ### Contract-issued members are refused by name
 
 A contract member has a supply from the certified lake and its own declared
-decimals, and is still **not** reference-valued. Nothing binds a contract
-**address** to an oracle feed.
+decimals, and is **not** reference-valued on an oracle unless a reviewed
+binding ties its exact **address** to a feed. Three do: XAUm (`rwa:XAUm`),
+deJTRSY (`rwa:deJTRSY`) and deJAAA (`rwa:deJAAA`), each RedStone's per-token
+value of that contract's own token, served as
+`definition.bound_contract_instruments[].feed`. Such a row follows the oracle
+arm's rules (labelled stale at 72 hours, refused past 7 days, refused when the
+oracle read did not answer) and is refused as `reference_outside_listing_bound`
+when the feed sits outside the served guard's band of the address's own listing
+price, which catches a unit slip such as an ounce value on a gram token. It is
+also the only kind of contract member `/v1/rwa/history` can value, on the
+feed's daily closes; the others are counted there as `contract_not_bound`.
 
-The available join is refused deliberately. A contract admitted on
+For every other contract the available join is refused deliberately. A contract admitted on
 `contract_oracle_rwa_feed` got in on its self-authored SEP-41 symbol, and
 pricing by it is the code-keyed join
 [this whole section refuses](#the-binding-is-on-the-pair-never-on-the-code),
 with a *weaker* key. The [curated contract set](#c4--real-world-instrument)
-records instrument and class rather than a feed, and the funds bound there have
-no oracle feed to bind to.
+records a feed only where one prices that exact address; the other funds bound
+there have no oracle feed to bind to.
 
 So a row nothing else priced carries `reference_contract_not_bound`, its own
 status and not the `reference_not_bound` that names a `(code, issuer)` pair a

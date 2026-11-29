@@ -148,7 +148,7 @@ const PREMIUM_REASON: Record<string, string> = {
 const REFERENCE_VALUE_REASON: Record<string, string> = {
   ...PREMIUM_REASON,
   reference_contract_not_bound:
-    'This token is issued by a contract, and nothing binds a contract address to an oracle feed. The only available join is the symbol the contract declares about itself, and pricing a token by a self-declared ticker is exactly what this page refuses to do with a code.',
+    'This token is issued by a contract, and no reviewed binding ties its address to an oracle feed. The only available join is the symbol the contract declares about itself, and pricing a token by a self-declared ticker is exactly what this page refuses to do with a code.',
   supply_unavailable:
     'An independent valuation of the instrument exists, but no circulating-supply reading does, so there is no float to value.',
   reference_not_positive:

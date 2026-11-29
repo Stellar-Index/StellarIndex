@@ -228,7 +228,7 @@ const (
 
 var rwaPremiumExcludedDetail = map[string]string{
 	RWAHistoryExcludedNotBound:           rwaHistoryExcludedDetail[RWAHistoryExcludedNotBound],
-	RWAHistoryExcludedContract:           rwaHistoryExcludedDetail[RWAHistoryExcludedContract],
+	RWAHistoryExcludedContract:           "A contract-issued member. This series compares classic members only; a contract member's premium, where an oracle feed is bound to its address, is published point-in-time on /v1/rwa/assets.",
 	RWAHistoryExcludedIssuerFlagged:      rwaHistoryExcludedDetail[RWAHistoryExcludedIssuerFlagged],
 	RWAHistoryExcludedNoReferenceHistory: rwaHistoryExcludedDetail[RWAHistoryExcludedNoReferenceHistory],
 	RWAHistoryExcludedISINMismatch:       rwaHistoryExcludedDetail[RWAHistoryExcludedISINMismatch],
