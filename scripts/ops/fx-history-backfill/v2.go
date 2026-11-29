@@ -14,6 +14,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/domain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -39,7 +40,10 @@ func runV2Main(ctx context.Context, logger *slog.Logger, cfg backfillConfig) int
 	}
 	defer func() { _ = store.Close() }()
 	if cfg.snapshotOut != "" {
-		err = snapshotV2(ctx, logger, frankfurter.NewV2(), store, cfg)
+		var rows []domain.FXSourcePolicy
+		if rows, err = store.FXSourcePolicies(ctx); err == nil {
+			err = snapshotV2(ctx, logger, frankfurter.NewV2(), forex.PoliciesFromRows(rows), cfg, os.Stdout)
+		}
 	} else {
 		err = applyV2(ctx, logger, store, cfg.apply, quotesLiveFrom(time.Now()),
 			applyOptions{dryRun: cfg.dryRun, decompress: cfg.decompress, out: os.Stdout})
@@ -51,35 +55,37 @@ func runV2Main(ctx context.Context, logger *slog.Logger, cfg backfillConfig) int
 	return 0
 }
 
-// snapshotV2 fetches ECB's EUR-base series chunk by chunk and writes every row the policy resolves.
-func snapshotV2(ctx context.Context, logger *slog.Logger, v2 *frankfurter.V2, store *timescale.Store, cfg backfillConfig) error {
-	rows, err := store.FXSourcePolicies(ctx)
+// snapshotV2 resolves history under the policy: ECB's EUR-base series for the ECB tickers and pegs, the blend request (with its
+// provider entries) for the rest. Each fetched range is cached beside the snapshot, so a re-run resumes. With dryRun it prints
+// each ticker's first covered date instead of writing the snapshot.
+func snapshotV2(ctx context.Context, logger *slog.Logger, v2 *frankfurter.V2, policies []forex.SourcePolicy, cfg backfillConfig, out io.Writer) error {
+	cache, err := newChunkCache(cfg.snapshotOut+".chunks", logger)
 	if err != nil {
 		return err
 	}
-	policies := forex.PoliciesFromRows(rows)
-	var recs []frankfurter.Rate
-	for from := cfg.from; from.Before(cfg.to); from = from.AddDate(cfg.chunkYears, 0, 1) {
-		to := from.AddDate(cfg.chunkYears, 0, 0)
-		if to.After(cfg.to) {
-			to = cfg.to
+	ecb, err := fetchECB(ctx, v2, cache, cfg.from, cfg.to, cfg.chunkYears)
+	if err != nil {
+		return err
+	}
+	blend, err := fetchBlend(ctx, v2, cache, blendTickers(policies), cfg.from, cfg.to)
+	if err != nil {
+		return err
+	}
+	var rows []forex.HistoryRow
+	for _, r := range append(forex.HistoryFromECB(ecb, policies), forex.HistoryFromBlend(blend, policies)...) {
+		if cfg.wantsTicker(r.Ticker) {
+			rows = append(rows, r)
 		}
-		chunk, err := v2.ProviderRates(ctx, "ECB", frankfurter.RangeQuery{From: from, To: to, Base: "EUR"})
-		if err != nil {
-			return fmt.Errorf("ECB %s..%s: %w", from.Format(time.DateOnly), to.Format(time.DateOnly), err)
-		}
-		recs = append(recs, chunk...)
-		logger.Info("chunk fetched", "from", from.Format(time.DateOnly), "to", to.Format(time.DateOnly), "records", len(chunk))
+	}
+	if cfg.dryRun {
+		printCoverage(out, rows, policies)
+		return nil
 	}
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	_ = w.Write(snapshotHeader)
-	n := 0
-	for _, r := range forex.HistoryFromECB(recs, policies) {
-		if cfg.wantsTicker(r.Ticker) {
-			_ = w.Write([]string{r.Date, r.Ticker, r.Rate, r.Source})
-			n++
-		}
+	for _, r := range rows {
+		_ = w.Write([]string{r.Date, r.Ticker, r.Rate, r.Source})
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
@@ -88,7 +94,7 @@ func snapshotV2(ctx context.Context, logger *slog.Logger, v2 *frankfurter.V2, st
 	if err := os.WriteFile(cfg.snapshotOut, buf.Bytes(), 0o600); err != nil {
 		return err
 	}
-	logger.Info("snapshot written", "file", cfg.snapshotOut, "rows", n, "run", snapshotRun(buf.Bytes()))
+	logger.Info("snapshot written", "file", cfg.snapshotOut, "rows", len(rows), "run", snapshotRun(buf.Bytes()))
 	return nil
 }
 

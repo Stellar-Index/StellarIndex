@@ -39,6 +39,37 @@ type HistoryRow struct {
 	Date, Ticker, Rate, Source string
 }
 
+// HistoryFromBlend resolves each value date of a /v2/rates range read with expand=providers, under the policy in force that day,
+// for the tickers whose policy reads the blend or a provider series other than ECB's; [HistoryFromECB] covers the rest. A provider
+// series answers with its newest observation on or before the date, as the live path does, and not when it is more than five
+// days old.
+func HistoryFromBlend(recs []frankfurter.Rate, policies []SourcePolicy) []HistoryRow {
+	blend, prov := splitRecords(recs)
+	f := &FrankfurterProvider{blend: blend, prov: prov}
+	var out []HistoryRow
+	for _, d := range sortedKeys(blend) {
+		day, err := time.Parse(time.DateOnly, d)
+		if err != nil {
+			continue
+		}
+		f.policies = PolicyAt(policies, day)
+		for _, t := range sortedKeys(f.policies) {
+			if !BlendHistoryTicker(f.policies[t]) {
+				continue
+			}
+			if r, err := f.resolve(t, d, true); err == nil {
+				out = append(out, HistoryRow{Date: d, Ticker: t, Rate: r.RateString(), Source: HistoricalSource})
+			}
+		}
+	}
+	return out
+}
+
+// BlendHistoryTicker reports whether p's history comes from the blend request rather than ECB's EUR-base series.
+func BlendHistoryTicker(p SourcePolicy) bool {
+	return p.Kind == PolicyBlend || (p.Kind == PolicyProvider && p.ProviderKey != ecbKey)
+}
+
 // HistoryFromECB resolves each ECB value date in recs (ECB's own EUR-base rates, so the USD cross is exact) under the policy
 // in force that day: ECB-provider tickers and the pegs anchored on USD or on one of them. Tickers whose policy needs another
 // series (the blend, a home bank) get no history row.

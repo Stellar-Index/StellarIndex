@@ -44,7 +44,12 @@
 //	--source=frankfurter-v2
 //	                       re-derive fx_quotes from ECB's EUR-base series
 //	                       under fx_source_policy, in two steps:
-//	--snapshot-out=FILE    fetch and resolve into a CSV (reads policy only)
+//	--snapshot-out=FILE    fetch and resolve into a CSV (reads policy only):
+//	                       ECB's EUR-base series for the ECB tickers and
+//	                       pegs, the blend request for the rest; fetched
+//	                       ranges are cached in FILE.chunks/, so a re-run
+//	                       resumes. With --dry-run, print each ticker's
+//	                       first covered date (NONE when uncovered).
 //	--apply=FILE           copy each row it changes to fx_quotes_archive
 //	                       (run = the file's sha256), then overwrite it;
 //	                       one commit per chunk or month, so re-running
