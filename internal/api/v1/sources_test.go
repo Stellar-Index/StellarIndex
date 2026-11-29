@@ -214,7 +214,6 @@ func TestSources_EveryRegistryNameClassified(t *testing.T) {
 	offChain := map[string]bool{
 		"binance": true, "kraken": true, "bitstamp": true, "coinbase": true, "poloniex_via_btc": true, // CEX
 		"massive": true, "exchangeratesapi": true, "ecb": true, // FX
-		"frankfurter": true, "frankfurter-historical": true, "fx-peg": true, // daily FX primary
 		"coingecko": true, "coinmarketcap": true, "cryptocompare": true, "coingecko_daily": true, // aggregators
 		"chainlink": true, // EVM oracle, read off-chain
 		"tiingo":    true, // fund NAV vendor
