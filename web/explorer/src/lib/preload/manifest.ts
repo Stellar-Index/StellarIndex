@@ -1,3 +1,4 @@
+import { CURRENT_NETWORK } from '@/lib/networks';
 import { serializeJsonLd } from '@/lib/seo';
 
 // Pages whose first-wave API calls are preloaded from an inline <head> script, so
@@ -155,12 +156,18 @@ function run(
 }
 
 /** The inline <head> script body that inserts this page's preload links. */
-export function preloadScript(apiBase: string): string {
+export function preloadScript(
+  apiBase: string,
+  pricing = CURRENT_NETWORK.pricing,
+): string {
+  // A network without an aggregator never fetches /v1/price*, and the API answers it 404.
+  const urls = (r: PreloadRoute) =>
+    pricing ? r.urls : r.urls.filter((u) => !u.startsWith('/v1/price'));
   const args = [
     // apiGet resolves every path against the base, so only its origin survives.
     new URL(apiBase).origin,
     PRELOAD_GLOBAL,
-    PRELOAD_ROUTES.map((r) => [r.path.source, r.id?.source ?? '', r.urls]),
+    PRELOAD_ROUTES.map((r) => [r.path.source, r.id?.source ?? '', urls(r)]),
     SKIP.source,
   ];
   return `(${run.toString()}).apply(null, ${serializeJsonLd(args)});`;
