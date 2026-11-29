@@ -757,8 +757,9 @@ export interface paths {
          *        fixings bound to the current minute (`/v1/price/tip`: the
          *        live forex snapshot). Computed as
          *        `rate_usd[Y] / rate_usd[X]`. Returned with
-         *        `flags.triangulated=true` since the value is derived
-         *        rather than a direct trade. Same fallback fires on
+         *        `price_type: reference_rate` and `flags.triangulated=true`
+         *        since the value is derived from reference rates rather than
+         *        trades. Same fallback fires on
          *        `/v1/price/tip`, `/v1/price/batch`,
          *        `/v1/oracle/lastprice`, and `/v1/oracle/x_last_price`.
          *     5. USD-anchored cross for a non-fiat asset in a non-USD fiat
@@ -941,6 +942,12 @@ export interface paths {
          *     a 404 with problem type `…/errors/price-withheld` — freshness
          *     is this surface's promise, but an aggregated claim over a
          *     market one participant authored is still not publishable.
+         *
+         *     A fiat/fiat pair is served from the live forex snapshot as
+         *     `price_type: reference_rate`. Since `flags.stale` cannot be set
+         *     here, a snapshot rate older than 76 h is a `price-withheld` 404
+         *     with `reason: fx_leg_unavailable`, as `/v1/price` answers when no
+         *     fixing binds within the same bound.
          */
         get: operations["getPriceTip"];
         put?: never;
@@ -15025,7 +15032,13 @@ export interface components {
             /** @description Decimal string. Never JSON number. */
             price: string;
             /**
-             * @description How the price was derived. A `stellar_issuance` answer keeps
+             * @description How the price was derived. `reference_rate` is a fiat/fiat
+             *     cross (`fiat:EUR` in `fiat:USD`): one FX vendor's published
+             *     reference rates divided, the word `price_authority` uses for a
+             *     fiat listing row. It is not an average of trades; the feed is
+             *     named in `sources`, and on the closed surfaces the bound
+             *     fixing's close is `fx_as_of`. A non-fiat asset converted into
+             *     a fiat keeps its USD leg's type. A `stellar_issuance` answer keeps
              *     its issuance's own `price_type`. `peg` is emitted on the
              *     stablecoin self-peg path (`/v1/price?asset=<USD-pegged
              *     classic>&quote=fiat:USD` returns `1.0` with
@@ -15040,7 +15053,7 @@ export interface components {
              *     rather than a bucket close (see that field).
              * @enum {string}
              */
-            price_type: "vwap" | "twap" | "last_trade" | "peg";
+            price_type: "vwap" | "twap" | "last_trade" | "peg" | "reference_rate";
             /**
              * Format: date-time
              * @description Close time of the underlying trade (for `last_trade`) or the

@@ -61,7 +61,7 @@ function stubEnvelope() {
         asset_id: 'fiat:EUR',
         quote: 'fiat:USD',
         price: '1.148765077541643',
-        price_type: 'vwap',
+        price_type: 'reference_rate',
         // 36h back — formatRelative renders anything past a day in days.
         observed_at: new Date(Date.now() - 36 * 3_600_000).toISOString(),
         change_24h_pct: '-0.42',
@@ -102,8 +102,16 @@ describe('HomeCurrencies price envelope', () => {
     stubEnvelope();
     renderStrip();
     expect(await screen.findByText('declared peg')).toBeInTheDocument();
-    // …and only on the peg row: EUR is an observed VWAP.
+    // …and only on the peg row: EUR is a reference rate.
     expect(screen.getAllByText('declared peg')).toHaveLength(1);
+  });
+
+  it('labels an FX reference rate instead of showing it as a market price', async () => {
+    stubEnvelope();
+    renderStrip();
+    expect(await screen.findByText('reference rate')).toBeInTheDocument();
+    // Only the EUR row carries it; the GBP row is the declared peg.
+    expect(screen.getAllByText('reference rate')).toHaveLength(1);
   });
 
   it('renders the 24h chip from the row change_24h_pct', async () => {
