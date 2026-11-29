@@ -143,7 +143,7 @@ BEGIN
     -- The emissions rollup replaces a day's rows, so a line that left the day is deleted.
     GRANT INSERT, UPDATE, DELETE ON lending_emissions_usd_daily TO stellarindex_api;
     GRANT INSERT, UPDATE ON lending_emissions_usd_coverage TO stellarindex_api;
-    -- FX observations are append-only; the triggers refuse the rest even to the owner.
+    -- FX observations are append-only; the triggers refuse the rest even to the migration role.
     GRANT INSERT ON fx_observation_fetches, fx_observations TO stellarindex_api;
 
     FOR seq IN

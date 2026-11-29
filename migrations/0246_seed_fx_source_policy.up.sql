@@ -6,10 +6,10 @@
 --                  GMD (CBG), BWP (BOB), SCR (CBSSC), FJD (RBF); CDF (BCCCD)
 --                  flagged disputed.
 --   peg          — only pegs whose level the cited providers' published
---                  series confirm (to the precision each publishes).
+--                  series match (to the precision each publishes).
 --                  BHD (CBKKW 0.37608 vs SAMA 0.37705) and NPR (NRB's
---                  1.60075 midpoint, not 1.6) are not confirmed and stay on
---                  the blend until a citation is found.
+--                  1.60075 midpoint, not 1.6) do not match and stay on
+--                  the blend.
 --   withhold     — JMD (BOJA's counter rate and the blend differ by about
 --                  2.8%) and the withdrawn codes absent from the provider's
 --                  current currency list.
@@ -50,7 +50,7 @@ INSERT INTO fx_source_policy (ticker, effective_from, kind, provider_key, rate_k
      'The blend runs about 0.6% from RBF.'),
     ('CDF', '1999-01-01 00:00:00+00', 'provider', 'BCCCD', 'reference', 'disputed', 24,
      'Banque Centrale du Congo indicative rate (Frankfurter provider BCCCD)',
-     'Undetermined: the blend is about 0.8% from BCCCD and no second official series confirms either.');
+     'Undetermined: the blend is about 0.8% from BCCCD and no second official series matches either.');
 
 INSERT INTO fx_source_policy (ticker, effective_from, kind, peg_anchor, peg_ticker_units, peg_anchor_units,
                               witness_providers, rate_kind, settle_hours, citation) VALUES
@@ -108,7 +108,7 @@ SELECT t, TIMESTAMPTZ '1999-01-01 00:00:00+00', 'blend', 'official_dual_rate', '
 
 INSERT INTO fx_source_policy (ticker, effective_from, kind, rate_kind, confidence, settle_hours, citation)
 SELECT t, TIMESTAMPTZ '1999-01-01 00:00:00+00', 'blend', 'reference', 'disputed', 24,
-       'Frankfurter v2 blended reference rate, https://api.frankfurter.dev/v2/rates; no official series confirms it'
+       'Frankfurter v2 blended reference rate, https://api.frankfurter.dev/v2/rates; no official series matches it'
   FROM unnest(ARRAY['DOP', 'DZD']) AS t;
 
 INSERT INTO fx_source_policy (ticker, effective_from, kind, rate_kind, settle_hours, citation)
