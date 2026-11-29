@@ -61,9 +61,14 @@ const tradesChunksInRangeSelect = `
 
 // TradesChunksInRange returns every trades chunk intersecting [from, to) in range order; catalog-only, it never touches a chunk.
 func (s *Store) TradesChunksInRange(ctx context.Context, from, to time.Time) ([]TradeChunk, error) {
-	rows, err := s.db.QueryContext(ctx, tradesChunksInRangeSelect, from.UTC(), to.UTC())
+	return s.chunksInRange(ctx, "trades", tradesChunksInRangeSelect, from, to)
+}
+
+// chunksInRange runs a chunk listing shaped like [tradesChunksInRangeSelect] for the named hypertable.
+func (s *Store) chunksInRange(ctx context.Context, table, query string, from, to time.Time) ([]TradeChunk, error) {
+	rows, err := s.db.QueryContext(ctx, query, from.UTC(), to.UTC())
 	if err != nil {
-		return nil, fmt.Errorf("timescale: list trades chunks [%s, %s): %w",
+		return nil, fmt.Errorf("timescale: list %s chunks [%s, %s): %w", table,
 			from.Format(time.RFC3339), to.Format(time.RFC3339), err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -72,13 +77,13 @@ func (s *Store) TradesChunksInRange(ctx context.Context, from, to time.Time) ([]
 		var c TradeChunk
 		if err := rows.Scan(&c.Schema, &c.Name, &c.RangeStart, &c.RangeEnd, &c.Compressed,
 			&c.UncompressedBytes, &c.CompressedBytes); err != nil {
-			return nil, fmt.Errorf("timescale: scan trades chunk: %w", err)
+			return nil, fmt.Errorf("timescale: scan %s chunk: %w", table, err)
 		}
 		c.RangeStart, c.RangeEnd = c.RangeStart.UTC(), c.RangeEnd.UTC()
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("timescale: list trades chunks: %w", err)
+		return nil, fmt.Errorf("timescale: list %s chunks: %w", table, err)
 	}
 	return out, nil
 }

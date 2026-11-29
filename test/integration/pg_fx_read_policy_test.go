@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -286,7 +287,7 @@ func TestHistoryFromECB_SeededPegsStartWhenTheyBegan(t *testing.T) {
 }
 
 // TestRederiveFXQuotes_ArchivesBeforeOverwriting: a re-derive keeps every value it replaces in fx_quotes_archive, writes the
-// exact text, leaves a higher-generation row alone, and refuses to apply the same run twice.
+// exact text, leaves a higher-generation row alone, and a second apply of the same run changes nothing.
 func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -309,9 +310,14 @@ func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
 		{Bucket: d2, Ticker: "EUR", RateUSD: "0.9", Source: forex.HistoricalSource},
 		{Bucket: d3, Ticker: "EUR", RateUSD: "0.92", Source: forex.HistoricalSource},
 	}
-	archived, written, err := store.RederiveFXQuotes(ctx, "sha256:test", rows)
-	if err != nil || archived != 1 || written != 2 {
-		t.Fatalf("archived=%d written=%d err=%v, want 1/2", archived, written, err)
+	run := timescale.FXRederiveOptions{Run: "sha256:test"}
+	plan, err := store.PlanFXRederive(ctx, run.Run, rows)
+	if err != nil || plan["EUR"] != (timescale.FXRederiveCounts{Archive: 1, Overwrite: 1, Insert: 1}) {
+		t.Fatalf("plan = %+v err=%v, want 1/1/1", plan, err)
+	}
+	got, err := store.RederiveFXQuotes(ctx, run, rows)
+	if err != nil || got["EUR"] != plan["EUR"] {
+		t.Fatalf("applied = %+v err=%v, want the plan %+v", got, err, plan)
 	}
 	var arch, d1Text, d2Text string
 	if err := db.QueryRowContext(ctx, `SELECT
@@ -323,9 +329,77 @@ func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
 	if arch != "0.9/massive" || d1Text != "0.911161731207289293849658314350797266" || d2Text != "0.85" {
 		t.Errorf("archive %q, d1 %q, d2 %q; want the massive value archived, the exact text written, the higher generation kept", arch, d1Text, d2Text)
 	}
-	if _, _, err := store.RederiveFXQuotes(ctx, "sha256:test", rows); !errors.Is(err, timescale.ErrFXRederiveApplied) {
-		t.Errorf("second apply: err=%v, want ErrFXRederiveApplied", err)
+	if again, err := store.RederiveFXQuotes(ctx, run, rows); err != nil || len(again) != 0 {
+		t.Errorf("second apply = %+v err=%v, want no change", again, err)
 	}
+}
+
+// TestRederiveFXQuotes_ResumesOverCompressedChunks: a run over compressed chunks refuses unless allowed to decompress; a run
+// stopped after its first commit, with a later original already archived, resumes to the right rows with every original
+// archived exactly once, the chunks recompressed and the compression policy scheduled again.
+func TestRederiveFXQuotes_ResumesOverCompressedChunks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+	var orig []timescale.FXQuote
+	var rows []timescale.FXQuoteText
+	for _, m := range []time.Month{1, 4, 8} {
+		for d := 1; d <= 3; d++ {
+			b := time.Date(2019, m, d, 0, 0, 0, 0, time.UTC)
+			orig = append(orig, timescale.FXQuote{Bucket: b, Ticker: "GBP", RateUSD: 1.25, Source: "massive"})
+			rows = append(rows, timescale.FXQuoteText{Bucket: b, Ticker: "GBP", RateUSD: fmt.Sprintf("1.2%d%d", m, d), Source: forex.HistoricalSource})
+		}
+	}
+	if err := store.InsertFXQuoteBatch(ctx, orig); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, ctx, db, `SELECT compress_chunk(c) FROM show_chunks('fx_quotes') c`)
+	run := timescale.FXRederiveOptions{Run: "sha256:resume"}
+	if _, err := store.RederiveFXQuotes(ctx, run, rows); !errors.Is(err, timescale.ErrFXRederiveCompressed) {
+		t.Fatalf("apply without decompress: err=%v, want ErrFXRederiveCompressed", err)
+	}
+	run.DecompressChunks = true
+	if _, err := store.RederiveFXQuotes(ctx, run, rows[:3]); err != nil {
+		t.Fatalf("first chunk: %v", err)
+	}
+	mustExec(t, ctx, db, `INSERT INTO fx_quotes_archive (bucket, ticker, rate_usd, inverse_usd, source, observed_at, derive_generation, archive_run)
+		SELECT bucket, ticker, rate_usd, inverse_usd, source, observed_at, derive_generation, 'sha256:resume'
+		  FROM fx_quotes WHERE ticker = 'GBP' AND bucket = $1`, rows[3].Bucket)
+	got, err := store.RederiveFXQuotes(ctx, run, rows)
+	if err != nil || got["GBP"] != (timescale.FXRederiveCounts{Archive: 5, Overwrite: 6}) {
+		t.Fatalf("resume = %+v err=%v, want 5 archived (one already was) and 6 overwritten", got, err)
+	}
+	var archived, dupes, wrong, uncompressed, unscheduled int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM fx_quotes_archive WHERE archive_run = 'sha256:resume' AND rate_usd = 1.25 AND source = 'massive'),
+		(SELECT count(*) FROM (SELECT 1 FROM fx_quotes_archive GROUP BY ticker, bucket HAVING count(*) > 1) d),
+		(SELECT count(*) FROM fx_quotes q JOIN unnest($1::timestamptz[], $2::numeric[]) u(b, r) ON q.bucket = u.b
+		  WHERE q.ticker = 'GBP' AND (q.rate_usd <> u.r OR q.source <> 'frankfurter-historical')),
+		(SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_name = 'fx_quotes' AND NOT is_compressed),
+		(SELECT count(*) FROM timescaledb_information.jobs WHERE hypertable_name = 'fx_quotes' AND proc_name = 'policy_compression' AND NOT scheduled)`,
+		fxBuckets(rows), fxRates(rows)).Scan(&archived, &dupes, &wrong, &uncompressed, &unscheduled); err != nil {
+		t.Fatal(err)
+	}
+	if archived != len(orig) || dupes != 0 || wrong != 0 || uncompressed != 0 || unscheduled != 0 {
+		t.Errorf("archived %d (want %d), duplicate archives %d, wrong rows %d, uncompressed chunks %d, unscheduled policy %d",
+			archived, len(orig), dupes, wrong, uncompressed, unscheduled)
+	}
+}
+
+func fxBuckets(rows []timescale.FXQuoteText) []time.Time {
+	out := make([]time.Time, len(rows))
+	for i, r := range rows {
+		out[i] = r.Bucket
+	}
+	return out
+}
+
+func fxRates(rows []timescale.FXQuoteText) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.RateUSD
+	}
+	return out
 }
 
 // TestRecordFXObservations_InsertsOnlyChanges: a re-fetch of the same cells appends a fetch row and nothing else; a revised

@@ -80,6 +80,7 @@ var nightlyOnlyIntegrationImports = map[string]string{
 	"internal/sources/external/ecb":              nightlyUnitTested,
 	"internal/sources/external/exchangeratesapi": nightlyUnitTested,
 	"internal/sources/external/forex":            nightlyUnitTested,
+	"internal/sources/external/frankfurter":      nightlyUnitTested,
 	"internal/sources/external/scale":            nightlyUnitTested,
 	"internal/sources/phoenix":                   nightlyUnitTested,
 	"internal/sources/redstone":                  nightlyUnitTested,

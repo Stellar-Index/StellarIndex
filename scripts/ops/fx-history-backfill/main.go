@@ -46,7 +46,11 @@
 //	                       under fx_source_policy, in two steps:
 //	--snapshot-out=FILE    fetch and resolve into a CSV (reads policy only)
 //	--apply=FILE           copy each row it changes to fx_quotes_archive
-//	                       (run = the file's sha256), then overwrite it
+//	                       (run = the file's sha256), then overwrite it;
+//	                       one commit per chunk or month, so re-running
+//	                       the same file resumes an interrupted run.
+//	                       With --dry-run, print per-ticker counts only.
+//	--decompress-chunks    let --apply change compressed fx_quotes chunks
 //
 // The script logs one line per chunk to stderr; final summary writes
 // total rows + elapsed. Exit status is non-zero if any chunk failed or the
@@ -172,6 +176,7 @@ type backfillConfig struct {
 	source       string
 	snapshotOut  string
 	apply        string
+	decompress   bool
 }
 
 const (
@@ -203,6 +208,7 @@ func parseFlags() (backfillConfig, *slog.Logger) {
 	source := flag.String("source", sourceV1, "quotes only: frankfurter (v1 blend, direct write) or frankfurter-v2 (policy re-derive)")
 	snapshotOut := flag.String("snapshot-out", "", "frankfurter-v2: write the re-derived rows to this CSV; no DB write")
 	apply := flag.String("apply", "", "frankfurter-v2: archive and overwrite fx_quotes from this snapshot CSV")
+	decompress := flag.Bool("decompress-chunks", false, "frankfurter-v2 --apply: allow changing rows in compressed fx_quotes chunks (pauses the compression policy; each chunk is decompressed, written, recompressed)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -268,6 +274,7 @@ func parseFlags() (backfillConfig, *slog.Logger) {
 		source:       *source,
 		snapshotOut:  *snapshotOut,
 		apply:        *apply,
+		decompress:   *decompress,
 	}, logger
 }
 

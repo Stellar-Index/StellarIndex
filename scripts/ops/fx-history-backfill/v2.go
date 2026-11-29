@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
@@ -27,8 +28,8 @@ var snapshotHeader = []string{"date", "ticker", "rate_usd", "source"}
 
 // runV2Main runs exactly one of the two re-derive steps.
 func runV2Main(ctx context.Context, logger *slog.Logger, cfg backfillConfig) int {
-	if (cfg.snapshotOut == "") == (cfg.apply == "") || cfg.dryRun {
-		logger.Error("--source=frankfurter-v2 takes exactly one of --snapshot-out or --apply, and no --dry-run")
+	if (cfg.snapshotOut == "") == (cfg.apply == "") {
+		logger.Error("--source=frankfurter-v2 takes exactly one of --snapshot-out or --apply")
 		return 1
 	}
 	store, err := openBackfillStore(ctx, cfg.dsn)
@@ -40,7 +41,8 @@ func runV2Main(ctx context.Context, logger *slog.Logger, cfg backfillConfig) int
 	if cfg.snapshotOut != "" {
 		err = snapshotV2(ctx, logger, frankfurter.NewV2(), store, cfg)
 	} else {
-		err = applyV2(ctx, logger, store, cfg.apply, quotesLiveFrom(time.Now()))
+		err = applyV2(ctx, logger, store, cfg.apply, quotesLiveFrom(time.Now()),
+			applyOptions{dryRun: cfg.dryRun, decompress: cfg.decompress, out: os.Stdout})
 	}
 	if err != nil {
 		logger.Error("fx-history-backfill frankfurter-v2", "err", err)
@@ -95,9 +97,9 @@ func snapshotRun(b []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// applyV2 writes a snapshot through [timescale.Store.RederiveFXQuotes]; a row on or after liveFrom belongs to the live worker
-// and refuses the whole file.
-func applyV2(ctx context.Context, logger *slog.Logger, store *timescale.Store, path string, liveFrom time.Time) error {
+// applyV2 writes (or with dryRun plans) a snapshot through [timescale.Store.RederiveFXQuotes]; a row on or after liveFrom
+// belongs to the live worker and refuses the whole file.
+func applyV2(ctx context.Context, logger *slog.Logger, store *timescale.Store, path string, liveFrom time.Time, o applyOptions) error {
 	b, err := os.ReadFile(path) //nolint:gosec // the operator names the snapshot file to apply
 	if err != nil {
 		return err
@@ -107,12 +109,40 @@ func applyV2(ctx context.Context, logger *slog.Logger, store *timescale.Store, p
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	run := snapshotRun(b)
-	archived, written, err := store.RederiveFXQuotes(ctx, run, rows)
+	var counts map[string]timescale.FXRederiveCounts
+	if o.dryRun {
+		counts, err = store.PlanFXRederive(ctx, run, rows)
+	} else {
+		counts, err = store.RederiveFXQuotes(ctx, timescale.FXRederiveOptions{Run: run, DecompressChunks: o.decompress}, rows)
+	}
+	if errors.Is(err, timescale.ErrFXRederiveCompressed) {
+		return fmt.Errorf("%w; re-run with --decompress-chunks under run-heavy-job.sh", err)
+	}
 	if err != nil {
 		return err
 	}
-	logger.Info("snapshot applied", "run", run, "rows", len(rows), "archived", archived, "written", written)
+	printFXCounts(o.out, counts)
+	logger.Info("snapshot "+map[bool]string{true: "planned", false: "applied"}[o.dryRun], "run", run, "rows", len(rows))
 	return nil
+}
+
+type applyOptions struct {
+	dryRun, decompress bool
+	out                io.Writer
+}
+
+// printFXCounts writes one line per ticker, sorted: archive, overwrite, insert.
+func printFXCounts(w io.Writer, counts map[string]timescale.FXRederiveCounts) {
+	tickers := make([]string, 0, len(counts))
+	for t := range counts {
+		tickers = append(tickers, t)
+	}
+	sort.Strings(tickers)
+	_, _ = fmt.Fprintln(w, "ticker\tarchive\toverwrite\tinsert")
+	for _, t := range tickers {
+		c := counts[t]
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\n", t, c.Archive, c.Overwrite, c.Insert)
+	}
 }
 
 func readSnapshot(b []byte, liveFrom time.Time) ([]timescale.FXQuoteText, error) {
