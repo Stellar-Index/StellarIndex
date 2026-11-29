@@ -157,6 +157,48 @@ func TestRWAAssets_SpikoNAVServedWithSourceAndOwner(t *testing.T) {
 	}
 }
 
+// rwaUSTRYServer serves Etherfuse's oracle-bound USTRY with RedStone's push beside the oracle stream's other rows.
+func rwaUSTRYServer(t *testing.T, rows ...canonical.OracleUpdate) *v1.Server {
+	t.Helper()
+	list := map[string][]timescale.AssetRow{rwaGoodIssuer: {rwaRow("USTRY", rwaGoodIssuer, sptr("1.07"), 346312)}}
+	rows = append(rows, rwaOracleRow(t, "redstone", "rwa:USTRY", "fiat:USD", "107403800", 8))
+	return v1.New(v1.Options{
+		Listings:     rwaNothingListed,
+		Sep1Cache:    &stubSep1BoundReader{bound: []timescale.Sep1BoundCurrency{rwaBound("USTRY", rwaGoodIssuer, "etherfuse.com", "bond")}},
+		Directory:    &stubDirectoryReader{entries: map[string]timescale.DirectoryEntry{rwaGoodIssuer: recognisedIssuer(rwaGoodIssuer, "Etherfuse")}},
+		Oracle:       rwaOracle(t, rows...),
+		AssetsReader: &rwaListStub{stubAssetsReaderExt: &stubAssetsReaderExt{}, byIssuer: list, supply: rwaSupplyFor(list)},
+	})
+}
+
+// TestRWAAssets_BarredIssuerNAVLeavesNoComparison: on the oracle-bound USTRY an Etherfuse NAV 2.5% from RedStone's push raises
+// nav_disagreement; with etherfuse withheld the oracle figure is still served, the flag is absent, and no Etherfuse value,
+// endpoint or source name reaches the body.
+func TestRWAAssets_BarredIssuerNAVLeavesNoComparison(t *testing.T) {
+	nav := issuerNAVRow(t, "etherfuse", "USTRY", "USD", 110100000, time.Now().Add(-time.Hour))
+	body := func() string {
+		resp := mustGet(t, httpTestServer(t, rwaUSTRYServer(t, nav)).URL+"/v1/rwa/assets")
+		b, err := readAll(resp)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d err %v", resp.StatusCode, err)
+		}
+		return b
+	}
+	if b := body(); !strings.Contains(b, `"nav_disagreement":true`) {
+		t.Fatalf("servable etherfuse: no nav_disagreement in %s", b)
+	}
+	v1.BarIssuerNAVSourceForTest(t, "etherfuse")
+	b := body()
+	if !strings.Contains(b, `"provenance":"oracle_instrument_nav"`) {
+		t.Errorf("barred etherfuse: the oracle reference is gone: %s", b)
+	}
+	for _, leak := range []string{"nav_disagreement", "1.101", "110100000", "api.etherfuse.com", `"source":"etherfuse"`, "issuer_nav\""} {
+		if strings.Contains(b, leak) {
+			t.Errorf("barred etherfuse: body carries %q", leak)
+		}
+	}
+}
+
 // TestRWAAssets_BarredIssuerNAVNeverServed: with the registry's withhold switch on for a source, its row in the stream and a
 // current FX rate, no byte of its NAV reaches /v1/rwa/assets: not as a reference, a valuation, a comparison, a source name
 // or its endpoint URL; the row answers as if no issuer NAV existed.

@@ -78,9 +78,9 @@ func TestRWAIssuerNAV_IdentityBound(t *testing.T) {
 	}
 }
 
-// TestRWAIssuerNAV_ArmOrder: the issuer NAV outranks the listing price on a contract row, the oracle outranks the issuer NAV
-// on a classic row (the issuer NAV then raises nav_disagreement past 0.5%), and with no issuer row the listing arm answers
-// under its own provenance.
+// TestRWAIssuerNAV_ArmOrder: the issuer NAV outranks the listing price on a contract row; a bound series with no row in
+// the stream refuses the row rather than handing it to the listing price; only an oracle read that did not answer leaves
+// it to the listing arm.
 func TestRWAIssuerNAV_ArmOrder(t *testing.T) {
 	snap := issuerNAVSnap(issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 101843200, issuerNAVFriday))
 	listed := map[string]timescale.ListingEntry{issuerNAVEurSAFO: {PriceUSD: "1.11", PricedAt: issuerNAVNow.Add(-time.Hour), Source: "coingecko", ListingID: "spiko-eursafo"}}
@@ -92,23 +92,88 @@ func TestRWAIssuerNAV_ArmOrder(t *testing.T) {
 	}
 	b := contractMember(issuerNAVEurSAFO, "eurSAFO")
 	rwaApplyReference(b, issuerNAVSnap(), listed, listingAnswered(nil), issuerNAVNow)
-	if b.Reference == nil || b.Reference.Provenance != RWAReferenceListingPrice {
-		t.Errorf("eurSAFO with no issuer row = %+v, want the listing price under its own provenance", b.Reference)
+	if b.Reference != nil || b.ReferenceValuation.Status != RWAPremiumNoReference {
+		t.Errorf("eurSAFO with no issuer row = %+v / %q, want %s", b.Reference, b.ReferenceValuation.Status, RWAPremiumNoReference)
 	}
+	down := issuerNAVSnap()
+	down.available = false
+	c := contractMember(issuerNAVEurSAFO, "eurSAFO")
+	rwaApplyReference(c, down, listed, listingAnswered(nil), issuerNAVNow)
+	if c.Reference == nil || c.Reference.Provenance != RWAReferenceListingPrice {
+		t.Errorf("eurSAFO with the oracle read down = %+v, want the listing price", c.Reference)
+	}
+}
 
+// TestRWAIssuerNAV_DisagreementNeedsAContemporaryFXRate: on the oracle-bound CETES the oracle figure is served; the issuer
+// NAV raises nav_disagreement past 0.5% only when its MXN rate is dated within a day of the oracle push. Through a rate
+// three days older a week's peso move would read as disagreement, so no comparison is made and the flag stays absent.
+func TestRWAIssuerNAV_DisagreementNeedsAContemporaryFXRate(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mxn    int64 // CETES NAV in MXN at 8 dp
+		fxAge  time.Duration
 		differ bool
-	}{{"agrees", 119422600, false}, {"differs", 125000000, true}} {
+	}{
+		{"agrees, fresh rate", 119422600, 2 * time.Hour, false},
+		{"differs, fresh rate", 125000000, 2 * time.Hour, true},
+		{"differs, rate three days old", 125000000, 72 * time.Hour, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := issuerNAVSnap(issuerNAVRow(t, "etherfuse", "CETES", "MXN", tc.mxn, issuerNAVNow.Add(-time.Hour)))
-			s.fxUSD["MXN"] = rwaFXRate{rate: big.NewRat(50885, 1000000), wire: "0.050885", asOf: issuerNAVNow.Add(-24 * time.Hour)}
+			s.fxUSD["MXN"] = rwaFXRate{rate: big.NewRat(50885, 1000000), wire: "0.050885", asOf: issuerNAVNow.Add(-tc.fxAge)}
 			s.byFeed["CETES"] = rwaReference{priceUSD: big.NewRat(60765, 1000000), wire: "0.060765", source: "redstone", feed: "rwa:CETES", asOf: issuerNAVNow.Add(-time.Hour)}
 			c := fundNAVAsset("CETES", issuerNAVEtherfuse)
 			rwaApplyReference(c, s, nil, listingAnswered(nil), issuerNAVNow)
 			if c.Reference == nil || c.Reference.Provenance != RWAReferenceOracleNAV || c.Reference.NAVDisagreement != tc.differ {
 				t.Errorf("CETES = %+v, want the oracle served with nav_disagreement=%v", c.Reference, tc.differ)
+			}
+		})
+	}
+}
+
+// TestRWAIssuerNAV_FutureRowNeverServed: a row dated after the snapshot's build cannot become the series' newest and mask
+// the real one, nor read as fresh.
+func TestRWAIssuerNAV_FutureRowNeverServed(t *testing.T) {
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	snap := rwaReferenceSnapshotFrom([]canonical.OracleUpdate{
+		issuerNAVRow(t, "etherfuse", "EUROB", "EUR", 103380600, past),
+		issuerNAVRow(t, "etherfuse", "EUROB", "EUR", 999900000, time.Now().Add(48*time.Hour)),
+	})
+	got, ok := snap.issuerNAV["etherfuse/EUROB"]
+	if !ok || got.wire != "1.033806" || !got.asOf.Equal(past) {
+		t.Errorf("EUROB = %+v, want the past row at %v", got, past)
+	}
+}
+
+// TestRWAIssuerNAV_ListingBound: an issuer NAV more than 3x away from a usable listing price (the served guard's band) is
+// refused, catching a slipped decimal on a series' first observation, when the poller has no previous NAV to bound it by;
+// one inside the band is served, and with no listing price the NAV is served unbounded.
+func TestRWAIssuerNAV_ListingBound(t *testing.T) {
+	listedAt := func(price string) map[string]timescale.ListingEntry {
+		return map[string]timescale.ListingEntry{issuerNAVEurSAFO: {PriceUSD: price, PricedAt: issuerNAVNow.Add(-time.Hour), Source: "coingecko", ListingID: "spiko-eursafo"}}
+	}
+	for _, tc := range []struct {
+		name    string
+		scaled  int64 // eurSAFO NAV in EUR at 8 dp
+		listing map[string]timescale.ListingEntry
+		status  string
+	}{
+		{"100x slip against a listing", 10184320000, listedAt("1.11"), RWAPremiumReferenceOutsideListingBound},
+		{"inside the band", 101843200, listedAt("1.11"), ""},
+		{"no listing price", 10184320000, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := issuerNAVSnap(issuerNAVRow(t, "spiko", "eurSAFO", "EUR", tc.scaled, issuerNAVFriday))
+			a := contractMember(issuerNAVEurSAFO, "eurSAFO")
+			rwaApplyReference(a, snap, tc.listing, listingAnswered(nil), issuerNAVNow)
+			if tc.status != "" {
+				if a.Reference != nil || a.ReferenceValuation.Status != tc.status {
+					t.Errorf("reference = %+v / %q, want %s", a.Reference, a.ReferenceValuation.Status, tc.status)
+				}
+				return
+			}
+			if a.Reference == nil || a.Reference.Provenance != RWAReferenceIssuerNAV {
+				t.Errorf("reference = %+v / %q, want the issuer NAV", a.Reference, a.ReferenceValuation.Status)
 			}
 		})
 	}
@@ -131,15 +196,23 @@ func TestRWAIssuerNAV_StalenessAndExpiry(t *testing.T) {
 		}
 	}
 
+	// One threshold: past five days the NAV is refused, and it stays refused at eight days, with a listing price on offer.
 	snap := issuerNAVSnap(issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 101843200, issuerNAVFriday))
-	expired := contractMember(issuerNAVEurSAFO, "eurSAFO")
-	rwaApplyReference(expired, snap, nil, listingAnswered(nil), issuerNAVFriday.Add(rwaIssuerNAVMaxAge+time.Hour))
-	if expired.Reference != nil || expired.ReferenceValuation.Status != RWAPremiumReferenceExpired {
-		t.Errorf("a NAV past five days = %+v / %q, want %s", expired.Reference, expired.ReferenceValuation.Status, RWAPremiumReferenceExpired)
+	listed := map[string]timescale.ListingEntry{issuerNAVEurSAFO: {PriceUSD: "1.11", Source: "coingecko", ListingID: "spiko-eursafo"}}
+	for _, age := range []time.Duration{rwaIssuerNAVMaxAge + time.Hour, 8 * 24 * time.Hour} {
+		at := issuerNAVFriday.Add(age)
+		e := listed[issuerNAVEurSAFO]
+		e.PricedAt = at.Add(-time.Hour)
+		expired := contractMember(issuerNAVEurSAFO, "eurSAFO")
+		rwaApplyReference(expired, snap, map[string]timescale.ListingEntry{issuerNAVEurSAFO: e}, listingAnswered(nil), at)
+		if expired.Reference != nil || expired.ReferenceValuation.Status != RWAPremiumReferenceExpired {
+			t.Errorf("a NAV %v old = %+v / %q, want %s", age, expired.Reference, expired.ReferenceValuation.Status, RWAPremiumReferenceExpired)
+		}
 	}
 
 	late := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
-	fresh := issuerNAVSnap(issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 101843200, late.Truncate(24*time.Hour)))
+	fresh := issuerNAVSnap()
+	rwaAddIssuerNAV(fresh.issuerNAV, issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 101843200, late.Truncate(24*time.Hour)), late)
 	fresh.fxUSD["EUR"] = rwaFXRate{rate: big.NewRat(11, 10), wire: "1.10", asOf: late.Add(-time.Hour)}
 	due := contractMember(issuerNAVEurSAFO, "eurSAFO")
 	rwaApplyReference(due, fresh, nil, listingAnswered(nil), late)

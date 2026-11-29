@@ -47,8 +47,10 @@ var (
 	ErrCurrencyChanged   = errors.New("spiko: NAV currency differs from the binding")
 )
 
-// Poller implements external.Poller. It holds no state between polls.
+// Poller implements external.Poller. Between polls it keeps only each series' last recorded NAV, for the step guard.
 type Poller struct {
+	guard external.NAVStepGuard
+
 	// Endpoint overrides [DefaultEndpoint]; tests point at httptest.
 	Endpoint string
 	// Interval is the poll cadence; zero means [DefaultPollInterval].
@@ -66,6 +68,11 @@ func NewPoller(classes map[string]string) (*Poller, error) {
 	if len(classes) == 0 {
 		return nil, ErrNoClasses
 	}
+	symbols := make([]string, 0, len(classes))
+	for s := range classes {
+		symbols = append(symbols, s)
+	}
+	external.InitNAVAge(SourceName, symbols)
 	return &Poller{Endpoint: DefaultEndpoint, Interval: DefaultPollInterval, Classes: classes}, nil
 }
 
@@ -104,6 +111,10 @@ func (p *Poller) PollOnce(ctx context.Context, _ []canonical.Pair) ([]canonical.
 		symbols = append(symbols, s)
 	}
 	sort.Strings(symbols)
+	logger := p.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	var (
 		updates []canonical.OracleUpdate
 		errs    []error
@@ -114,19 +125,20 @@ func (p *Poller) PollOnce(ctx context.Context, _ []canonical.Pair) ([]canonical.
 			errs = append(errs, err)
 			continue
 		}
-		updates = append(updates, rows...)
+		sort.Slice(rows, func(i, j int) bool { return rows[i].Timestamp.Before(rows[j].Timestamp) })
+		for _, u := range rows {
+			if p.guard.Admit(u, logger) {
+				updates = append(updates, u)
+			}
+		}
 	}
 	if len(errs) == len(symbols) {
 		return nil, nil, errors.Join(errs...)
 	}
-	logger := p.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
 	for _, err := range errs {
 		logger.Warn("spiko: share class poll failed", "source", SourceName, "err", err)
 	}
-	external.ObserveNAVAge(SourceName, updates)
+	external.ObserveNAVAge(SourceName, updates, today)
 	if len(updates) == 0 {
 		return nil, nil, nil
 	}

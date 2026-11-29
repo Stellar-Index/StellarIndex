@@ -141,6 +141,10 @@ const rwaIssuerNAVMaxAge = rwaFundNAVMaxAge
 // stale oracle or a mis-bound series.
 var rwaIssuerNAVDisagreement = big.NewRat(1, 200)
 
+// rwaIssuerNAVFXSkew is the widest gap between the FX rate's date and the oracle push the disagreement test compares across;
+// beyond a day, a weekly MXN or BRL move alone exceeds [rwaIssuerNAVDisagreement].
+const rwaIssuerNAVFXSkew = 24 * time.Hour
+
 // RWAReferenceValuation is circulating supply valued at the REFERENCE price, never folded into `valuation.market_cap_usd` and not to be called a market cap.
 type RWAReferenceValuation struct {
 	// Status is the single authority on why there is no figure. Where a rule refuses the reference
@@ -209,6 +213,9 @@ const (
 	// RWAPremiumReferenceExpired — the bound feed's latest observation is older than the 7-day
 	// active-stream window. Reached only when a snapshot is carried across a sustained read failure.
 	RWAPremiumReferenceExpired = "reference_expired"
+	// RWAPremiumReferenceOutsideListingBound — the issuer NAV, in dollars, sits outside the served guard's band
+	// ([robuststat.GuardRatioBound]) around the token's listing price: a slipped decimal or unit, not a valuation.
+	RWAPremiumReferenceOutsideListingBound = "reference_outside_listing_bound"
 	// RWAPremiumNotInstrumentScoped — the feed prices an off-chain quantity in its own unit (a troy
 	// ounce, one fund share) rather than one token; a ratio to a token price is a unit conversion.
 	RWAPremiumNotInstrumentScoped = "reference_not_instrument_scoped"
@@ -293,19 +300,20 @@ type rwaReferences struct {
 // addSideFeed files u under fundNAV, issuerNAV or globalUSD and reports whether
 // one claimed it, so the instrument-feed rules below never see it.
 func (r *rwaReferences) addSideFeed(u canonical.OracleUpdate) bool {
-	return rwaAddFundNAV(r.fundNAV, u) || rwaAddIssuerNAV(r.issuerNAV, u) || addGlobalMarketRow(r.globalUSD, u)
+	return rwaAddFundNAV(r.fundNAV, u) || rwaAddIssuerNAV(r.issuerNAV, u, time.Now()) || addGlobalMarketRow(r.globalUSD, u)
 }
 
 // rwaIssuerNAVKey keys an issuer NAV series: the symbol is the issuer's, so the source qualifies it.
 func rwaIssuerNAVKey(source, symbol string) string { return source + "/" + symbol }
 
-// rwaAddIssuerNAV keeps the newest NAV per issuer series, in its own currency, and reports whether u was an issuer-NAV row.
-func rwaAddIssuerNAV(into map[string]rwaReference, u canonical.OracleUpdate) bool {
+// rwaAddIssuerNAV keeps the newest NAV per issuer series, in its own currency, and reports whether u was an issuer-NAV row. A
+// row dated after now is dropped: a NAV cannot value a day that has not happened, and it would read as fresh for days.
+func rwaAddIssuerNAV(into map[string]rwaReference, u canonical.OracleUpdate, now time.Time) bool {
 	if !rwa.IsIssuerNAVSource(u.Source) || u.Asset.Type != canonical.AssetOracleRaw {
 		return false
 	}
 	key := rwaIssuerNAVKey(u.Source, u.Asset.Code)
-	if u.Quote.Type != canonical.AssetFiat {
+	if u.Quote.Type != canonical.AssetFiat || u.Timestamp.After(now) {
 		return true
 	}
 	if prev, ok := into[key]; ok && !u.Timestamp.After(prev.asOf) {
@@ -534,7 +542,7 @@ func rwaApplyReference(
 	// A contract-issued member is answered before the oracle snapshot is consulted: it has no
 	// (code, issuer) to bind, so an oracle outage must not withhold its figure.
 	if a.ContractID != "" {
-		if rwaApplyIssuerNAVReference(a, snap, now) {
+		if rwaApplyIssuerNAVReference(a, snap, listings[a.ContractID], now) {
 			return
 		}
 		rwaApplyContractReference(a, listings[a.ContractID], now)
@@ -590,7 +598,7 @@ func rwaApplyReference(
 		Stale:      now.Sub(ref.asOf) > rwaReferenceStaleAfter,
 		Provenance: RWAReferenceOracleNAV,
 	}
-	a.Reference.NAVDisagreement = rwaFundNAVDisagrees(a, snap, ref.priceUSD, now) || rwaIssuerNAVDisagrees(a, snap, ref.priceUSD, now)
+	a.Reference.NAVDisagreement = rwaFundNAVDisagrees(a, snap, ref.priceUSD, now) || rwaIssuerNAVDisagrees(a, snap, ref.priceUSD, ref.asOf, now)
 	// Only with the reference attached: a supply-valued figure whose feed and vintage were not
 	// published would be a dollar total with no traceable source.
 	a.ReferenceValuation = rwaReferenceValuationOf(a, ref)
@@ -643,7 +651,11 @@ func rwaApplyUnboundReference(a *RWAAsset, snap rwaReferences, classicListings a
 	// A token coded XAU is not unbound by oversight: the oracle of that name prices a troy
 	// ounce, so report the specific refusal. A fund share's own NAV outranks the listing and
 	// prospectus arms; the issuer's own published NAV outranks a vendor's relay of it.
-	if rwaApplyIssuerNAVReference(a, snap, now) || rwaApplyFundNAVReference(a, snap, now) {
+	// The listing row for this exact asset, by the rule /v1/assets uses ([listingEntryIn]): the
+	// `CODE-GISSUER` id, then the derived SAC address, since the directory lists each asset under
+	// one form only. Never the code alone.
+	listing, _, _ := listingEntryIn(classicListings.byAddress, a.AssetID)
+	if rwaApplyIssuerNAVReference(a, snap, listing, now) || rwaApplyFundNAVReference(a, snap, now) {
 		return
 	}
 	notFound := RWAPremiumNotBound
@@ -662,10 +674,6 @@ func rwaApplyUnboundReference(a *RWAAsset, snap rwaReferences, classicListings a
 			}
 		}
 	}
-	// The listing row for this exact asset, by the rule /v1/assets uses ([listingEntryIn]): the
-	// `CODE-GISSUER` id, then the derived SAC address, since the directory lists each asset under
-	// one form only. Never the code alone.
-	listing, _, _ := listingEntryIn(classicListings.byAddress, a.AssetID)
 	// A CNAV class is valued at its prospectus NAV unless the listing price is a valuation the
 	// listing arm would serve; a zero, garbage or expired row must not erase the prospectus figure.
 	if _, refusal := rwaListingPrice(listing, notFound, now); refusal != "" {
@@ -835,12 +843,14 @@ func rwaApplyFundNAVReference(a *RWAAsset, snap rwaReferences, now time.Time) bo
 }
 
 // rwaApplyIssuerNAVReference prices a row at its issuer's published NAV in dollars, reporting whether it decided the row. A
-// series never read, or gone from the 7-day active-stream window, leaves the row to the lower arms, each under its own
-// provenance; one older than [rwaIssuerNAVMaxAge] is refused, and one with no current FX rate is refused, never converted
-// at an old rate.
-func rwaApplyIssuerNAVReference(a *RWAAsset, snap rwaReferences, now time.Time) bool {
+// bound series decides the row whatever its state, so one threshold governs it: no row in the stream is refused
+// [RWAPremiumNoReference], one older than [rwaIssuerNAVMaxAge] [RWAPremiumReferenceExpired], one with no current FX rate
+// [RWAPremiumReferenceNotUSD] (never converted at an old rate), one outside the served guard's band around a usable listing
+// price [RWAPremiumReferenceOutsideListingBound]. Only a withheld source, or an oracle read that did not answer, leaves the
+// row to the lower arms.
+func rwaApplyIssuerNAVReference(a *RWAAsset, snap rwaReferences, listing timescale.ListingEntry, now time.Time) bool {
 	b, ok := rwa.IssuerNAVFor(a.ContractID, a.Code, a.Issuer)
-	if !ok || rwaIssuerNAVBarred(b.Source) {
+	if !ok || rwaIssuerNAVBarred(b.Source) || !snap.available {
 		return false
 	}
 	key := rwaIssuerNAVKey(b.Source, b.Symbol)
@@ -849,7 +859,8 @@ func rwaApplyIssuerNAVReference(a *RWAAsset, snap rwaReferences, now time.Time) 
 	}
 	nav, ok := snap.issuerNAV[key]
 	if !ok {
-		return false
+		rwaRefuseReference(a, RWAPremiumNoReference)
+		return true
 	}
 	if now.Sub(nav.asOf) > rwaIssuerNAVMaxAge {
 		rwaRefuseReference(a, RWAPremiumReferenceExpired)
@@ -858,6 +869,11 @@ func rwaApplyIssuerNAVReference(a *RWAAsset, snap rwaReferences, now time.Time) 
 	usd, fx, ok := snap.issuerNAVUSD(nav, b.Currency, now)
 	if !ok {
 		rwaRefuseReference(a, RWAPremiumReferenceNotUSD)
+		return true
+	}
+	// The poller bounds each NAV against the series' previous one; this catches the first observation, which has none.
+	if price, refusal := rwaListingPrice(listing, "", now); refusal == "" && price != nil && !rwaPremiumWithinReference(usd, price) {
+		rwaRefuseReference(a, RWAPremiumReferenceOutsideListingBound)
 		return true
 	}
 	src := &RWAIssuerNAV{Value: nav.wire, Currency: nav.currency, SourceURL: b.NAVURL}
@@ -913,8 +929,9 @@ func rwaIssuerNAVStale(asOf, now time.Time) bool {
 }
 
 // rwaIssuerNAVDisagrees reports whether the bound issuer NAV, if servable, differs from the oracle value by more than
-// [rwaIssuerNAVDisagreement] of it.
-func rwaIssuerNAVDisagrees(a *RWAAsset, snap rwaReferences, oracle *big.Rat, now time.Time) bool {
+// [rwaIssuerNAVDisagreement] of it. A non-dollar NAV is compared only through an FX rate dated within [rwaIssuerNAVFXSkew]
+// of the oracle push; otherwise no comparison is made and the flag stays absent.
+func rwaIssuerNAVDisagrees(a *RWAAsset, snap rwaReferences, oracle *big.Rat, oracleAsOf, now time.Time) bool {
 	b, ok := rwa.IssuerNAVFor(a.ContractID, a.Code, a.Issuer)
 	if !ok || oracle == nil || oracle.Sign() <= 0 || rwaIssuerNAVBarred(b.Source) {
 		return false
@@ -923,8 +940,8 @@ func rwaIssuerNAVDisagrees(a *RWAAsset, snap rwaReferences, oracle *big.Rat, now
 	if !ok || now.Sub(nav.asOf) > rwaIssuerNAVMaxAge {
 		return false
 	}
-	usd, _, ok := snap.issuerNAVUSD(nav, b.Currency, now)
-	if !ok {
+	usd, fx, ok := snap.issuerNAVUSD(nav, b.Currency, now)
+	if !ok || (fx != nil && (fx.asOf.Sub(oracleAsOf) > rwaIssuerNAVFXSkew || oracleAsOf.Sub(fx.asOf) > rwaIssuerNAVFXSkew)) {
 		return false
 	}
 	diff := new(big.Rat).Sub(usd, oracle)

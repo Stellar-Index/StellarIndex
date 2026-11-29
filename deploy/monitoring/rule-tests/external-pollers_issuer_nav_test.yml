@@ -57,6 +57,35 @@ tests:
         alertname: stellarindex_external_poller_never_succeeded
         exp_alerts: []
 
+  # One refused NAV in 3 h is not a pattern; a refusal on every hourly poll is.
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_external_poller_refused_entries_total{source="spiko",reason="nav_step"}'
+        values: '0+0x59 1+0x59 2+0x120'
+      - series: 'stellarindex_external_poller_refused_entries_total{source="etherfuse",reason="nav_malformed"}'
+        values: '0+0x59 1+0x240'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: stellarindex_issuer_nav_refused
+        exp_alerts: []
+      - eval_time: 160m
+        alertname: stellarindex_issuer_nav_refused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              source: spiko
+              reason: nav_step
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_refused
+              summary: "issuer NAV poller spiko keeps refusing NAVs (nav_step)"
+              description: |
+                The spiko poller refused an issuer NAV in two or
+                more polls in 3 h with reason `nav_step`. The series
+                keeps its last accepted NAV, which ages toward the five-day
+                refusal on /v1/rwa/assets.
+
   # A Friday NAV (as_of 0) read through Monday (3 days 23 h): not fired.
   - interval: 1m
     input_series:

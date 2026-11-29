@@ -1111,7 +1111,7 @@ var ExternalBadTimestampDroppedTotal = prometheus.NewCounterVec(
 var ExternalPollerRefusedEntriesTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_external_poller_refused_entries_total",
-		Help: "External poller response entries refused as ambiguous or inconsistent, by source and reason (ambiguous_symbol | id_mismatch).",
+		Help: "External poller response entries refused as ambiguous or inconsistent, by source and reason (ambiguous_symbol | id_mismatch | nav_step | nav_malformed).",
 	},
 	[]string{"source", "reason"},
 )
@@ -1214,7 +1214,7 @@ var ExternalPollerStartedUnix = prometheus.NewGaugeVec(
 var IssuerNAVAsOfUnix = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
 		Name: "stellarindex_issuer_nav_as_of_unix",
-		Help: "UNIX seconds of the valuation date (Spiko: the NAV day; Etherfuse: calculatedAt) of the newest NAV read per issuer series. Unset until the first read.",
+		Help: "UNIX seconds of the valuation date (Spiko: the NAV day; Etherfuse: calculatedAt of the last price change) of the newest NAV recorded per issuer series. 0 for a bound series with none since start.",
 	},
 	[]string{"source", "symbol"},
 )

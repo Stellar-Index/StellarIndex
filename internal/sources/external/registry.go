@@ -109,9 +109,9 @@ var Registry = map[string]Metadata{
 	"tiingo": {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: true, Credit: "Tiingo", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 6, OracleResolution: 24 * time.Hour},
 
 	// Issuer NAV APIs (keyless): each issuer's own NAV per share as `raw:<symbol>` in the class
-	// currency, read only by the RWA reference surface; weight 0, never VWAP. Served with the issuer
-	// credited as source and owner; RedistributionBarred: true on a row withholds that source from
-	// every served response.
+	// currency; weight 0, never VWAP or a pair leg. Served, with the issuer credited, on
+	// /v1/oracle/latest, /v1/oracle/streams, the explorer's oracle board and the /v1/rwa reference
+	// surface. RedistributionBarred: true on a row withholds that source from all of them.
 	"spiko":     {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Spiko", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour},
 	"etherfuse": {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Etherfuse", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour},
 }

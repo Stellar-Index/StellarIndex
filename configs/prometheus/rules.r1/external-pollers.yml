@@ -138,6 +138,26 @@ groups:
             /v1/rwa/assets serves it labelled stale and withholds it at
             five days. Check the issuer's API for the series.
 
+      # An issuer NAV refused at the poller: more than 20% from the series'
+      # previous NAV (nav_step) or unusable (nav_malformed). Each hourly poll
+      # re-reads it, so a persisting refusal counts once a cycle.
+      - alert: stellarindex_issuer_nav_refused
+        expr: |
+          sum by (source, reason) (increase(stellarindex_external_poller_refused_entries_total{source=~"spiko|etherfuse",reason=~"nav_step|nav_malformed"}[3h])) >= 2
+        for: 30m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_refused
+          summary: "issuer NAV poller {{ $labels.source }} keeps refusing NAVs ({{ $labels.reason }})"
+          description: |
+            The {{ $labels.source }} poller refused an issuer NAV in two or
+            more polls in 3 h with reason `{{ $labels.reason }}`. The series
+            keeps its last accepted NAV, which ages toward the five-day
+            refusal on /v1/rwa/assets.
+
       # The staleness rules above subtract from last_success_unix, which
       # has no series until the first success: a poller that has answered
       # only errors, zero rows or "no applicable pairs" since the process

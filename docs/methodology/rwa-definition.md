@@ -737,13 +737,22 @@ published figure, its currency, the endpoint and the FX rate and date used, so
 the oracle arm because the on-chain oracle relays the same issuer figure with a
 ledger timestamp and is the only class a premium may be measured against; where
 both exist the oracle figure is served and the issuer NAV, if it differs by more
-than 0.5% in dollars, sets `nav_disagreement`. It is served `stale: true` when
-more than one weekday lies between its day and today (a Friday NAV is current
-through Monday, with one holiday more), refused as `reference_expired` past five
-days, and refused as `reference_not_usd_denominated` when its currency has no FX
-rate younger than six days: never converted at an old rate. A series that has
-left the 7-day oracle-stream window leaves the row to the lower arms, each under
-its own `provenance`. A bond past its `endOfLifeAt` has matured: the poller
+than 0.5% in dollars, sets `nav_disagreement`; a non-dollar NAV is compared only
+through an FX rate dated within a day of the oracle push, since a week's move in
+the peso or the real alone exceeds 0.5%. It is served `stale: true` when more
+than one weekday lies between its day and today (a Friday NAV is current through
+Monday, with one holiday more), refused as `reference_expired` past five days,
+and refused as `reference_not_usd_denominated` when its currency has no FX rate
+younger than six days: never converted at an old rate. One threshold governs a
+bound row: once its series leaves the 7-day oracle-stream window it is refused as
+`no_reference_feed`, never handed to the listing price; only an oracle read that
+did not answer leaves it to the lower arms. A NAV is bounded twice: the poller
+refuses one more than 20% from the series' previous recorded NAV (the funds are
+money-market and short sovereign-bond funds moving well under 1% a day; 20% still
+refuses a slipped decimal), and the API refuses one outside 1/3x to 3x of the
+token's listing price (`reference_outside_listing_bound`), which covers the first
+NAV after a restart, when the poller has no previous one. A row dated in the
+future is never recorded. A bond past its `endOfLifeAt` has matured: the poller
 records no NAV for it although the API still lists a redemption price. No premium
 is published against an issuer NAV (`reference_is_an_issuer_nav`): the FX
 conversion's timing would read as a market finding. The issuer's own Stellar

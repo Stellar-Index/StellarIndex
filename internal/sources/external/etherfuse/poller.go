@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
@@ -36,11 +37,15 @@ const DefaultPollInterval = time.Hour
 // Decimals is the stored scale; prices are published at 6 dp, so 8 holds each exactly.
 const Decimals uint8 = 8
 
+// MaxClockSkew is how far past now a calculatedAt may sit before the response is refused as future-dated.
+const MaxClockSkew = 5 * time.Minute
+
 // Errors surfaced by the poller.
 var (
 	ErrNoBonds           = errors.New("etherfuse: no bonds to poll")
 	ErrAPIRejected       = errors.New("etherfuse: API rejected request")
 	ErrMalformedResponse = errors.New("etherfuse: malformed response")
+	ErrEveryBondFailed   = errors.New("etherfuse: every bound bond failed")
 )
 
 // Bond is what a binding states about one Stablebond: its Stellar identity and price currency.
@@ -50,13 +55,26 @@ type Bond struct {
 	Currency string
 }
 
-// Poller implements external.Poller. It holds no state between polls.
+// priceSeen is a bond's last recorded price text and when it last changed.
+type priceSeen struct {
+	value   string
+	changed time.Time
+}
+
+// Poller implements external.Poller. Between polls it keeps each bond's last recorded price, for the step guard and for
+// the NAV-age gauge: calculatedAt stamps the whole response, so a bond whose price froze ages from its last change.
 type Poller struct {
 	Endpoint string
 	Interval time.Duration
 	// Bonds maps each bound symbol to its binding.
 	Bonds  map[string]Bond
 	Logger *slog.Logger
+	// Now overrides the clock; nil is time.Now.
+	Now func() time.Time
+
+	guard external.NAVStepGuard
+	mu    sync.Mutex
+	seen  map[string]priceSeen
 }
 
 // NewPoller fails at startup on an empty bond map, a wiring bug.
@@ -64,6 +82,11 @@ func NewPoller(bonds map[string]Bond) (*Poller, error) {
 	if len(bonds) == 0 {
 		return nil, ErrNoBonds
 	}
+	symbols := make([]string, 0, len(bonds))
+	for s := range bonds {
+		symbols = append(symbols, s)
+	}
+	external.InitNAVAge(SourceName, symbols)
 	return &Poller{Endpoint: DefaultEndpoint, Interval: DefaultPollInterval, Bonds: bonds}, nil
 }
 
@@ -123,55 +146,113 @@ func (p *Poller) PollOnce(ctx context.Context, _ []canonical.Pair) ([]canonical.
 	if err != nil {
 		return nil, nil, err
 	}
-	external.ObserveNAVAge(SourceName, updates)
 	if len(updates) == 0 {
 		return nil, nil, nil
 	}
 	return nil, updates, nil
 }
 
-// toUpdates converts the bound bonds. One whose identity or currency no longer matches its binding is skipped and logged,
-// never emitted under the binding: the series would describe another token.
+func (p *Poller) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+func (p *Poller) logger() *slog.Logger {
+	if p.Logger != nil {
+		return p.Logger
+	}
+	return slog.Default()
+}
+
+// toUpdates converts the bound bonds. A bond whose identity or currency no longer matches its binding is skipped and logged,
+// never emitted under the binding: the series would describe another token. A bond with an unusable price is counted,
+// logged and skipped; the poll fails only when every bound live bond did.
 func (p *Poller) toUpdates(resp response) ([]canonical.OracleUpdate, error) {
 	at, err := time.Parse(time.RFC3339Nano, resp.CalculatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: calculatedAt %q", ErrMalformedResponse, resp.CalculatedAt)
 	}
 	at = at.UTC().Truncate(time.Second)
-	logger := p.Logger
-	if logger == nil {
-		logger = slog.Default()
+	if at.After(p.now().Add(MaxClockSkew)) {
+		return nil, fmt.Errorf("%w: calculatedAt %s is in the future", ErrMalformedResponse, at.Format(time.RFC3339))
 	}
-	var out []canonical.OracleUpdate
+	logger := p.logger()
+	var (
+		out            []canonical.OracleUpdate
+		tried, failed  int
+		lastMalformErr error
+	)
 	for _, b := range resp.Stablebonds {
 		want, bound := p.Bonds[b.Symbol]
 		if !bound {
 			continue
 		}
 		if matured(b, at) {
+			obs.IssuerNAVAsOfUnix.DeleteLabelValues(SourceName, b.Symbol)
 			logger.Info("etherfuse: bond past end of life; no NAV recorded", "symbol", b.Symbol, "end_of_life_at", *b.EndOfLifeAt)
 			continue
 		}
-		supply, onStellar := stellarSupply(b, want.Identity)
-		if !onStellar || b.Currency != want.Currency {
-			logger.Warn("etherfuse: bond no longer matches its binding; skipped",
-				"symbol", b.Symbol, "currency", b.Currency, "bound_currency", want.Currency, "stellar_identity_found", onStellar)
+		tried++
+		u, ok, err := p.bondUpdate(b, want, at, logger)
+		if err != nil {
+			failed++
+			lastMalformErr = err
+			external.RefuseMalformedNAV(SourceName, b.Symbol, err, logger)
 			continue
 		}
-		u, err := external.NAVUpdate(external.NAVRow{
-			Source: SourceName, Symbol: b.Symbol, Currency: b.Currency, Value: string(b.TokenPrice),
-			AsOf: at, Seed: "EF-" + b.Symbol + "-" + at.Format("20060102150405"),
-		}, Decimals)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrMalformedResponse, err)
-		}
-		out = append(out, u)
-		if f, ok := new(big.Rat).SetString(string(supply)); ok {
-			v, _ := f.Float64() // i128:ok a token count exported to a gauge as a cross-check; never served or summed
-			obs.IssuerNAVReportedSupply.WithLabelValues(SourceName, b.Symbol).Set(v)
+		if ok {
+			out = append(out, u)
 		}
 	}
+	if tried > 0 && failed == tried {
+		return nil, fmt.Errorf("%w: %w", ErrEveryBondFailed, lastMalformErr)
+	}
 	return out, nil
+}
+
+// bondUpdate converts one bound live bond. ok is false for a bond skipped by a rule (a changed binding, the step guard);
+// err is an unusable price.
+func (p *Poller) bondUpdate(b bond, want Bond, at time.Time, logger *slog.Logger) (canonical.OracleUpdate, bool, error) {
+	supply, onStellar := stellarSupply(b, want.Identity)
+	if !onStellar || b.Currency != want.Currency {
+		logger.Warn("etherfuse: bond no longer matches its binding; skipped",
+			"symbol", b.Symbol, "currency", b.Currency, "bound_currency", want.Currency, "stellar_identity_found", onStellar)
+		return canonical.OracleUpdate{}, false, nil
+	}
+	u, err := external.NAVUpdate(external.NAVRow{
+		Source: SourceName, Symbol: b.Symbol, Currency: b.Currency, Value: string(b.TokenPrice),
+		AsOf: at, Seed: "EF-" + b.Symbol + "-" + at.Format("20060102150405"),
+	}, Decimals)
+	if err != nil {
+		return canonical.OracleUpdate{}, false, err
+	}
+	if !p.guard.Admit(u, logger) {
+		return canonical.OracleUpdate{}, false, nil
+	}
+	p.observeAge(b.Symbol, string(b.TokenPrice), at)
+	if f, ok := new(big.Rat).SetString(string(supply)); ok {
+		v, _ := f.Float64() // i128:ok a token count exported to a gauge as a cross-check; never served or summed
+		obs.IssuerNAVReportedSupply.WithLabelValues(SourceName, b.Symbol).Set(v)
+	}
+	return u, true, nil
+}
+
+// observeAge stamps the NAV-age gauge with the last time the bond's price changed, so a frozen price ages although every
+// response carries a fresh calculatedAt.
+func (p *Poller) observeAge(symbol, value string, at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seen == nil {
+		p.seen = map[string]priceSeen{}
+	}
+	s, ok := p.seen[symbol]
+	if !ok || s.value != value {
+		s = priceSeen{value: value, changed: at}
+		p.seen[symbol] = s
+	}
+	obs.IssuerNAVAsOfUnix.WithLabelValues(SourceName, symbol).Set(float64(s.changed.Unix()))
 }
 
 // matured reports a bond whose end of life is at or before the valuation instant; an unparseable date counts as matured.

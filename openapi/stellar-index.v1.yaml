@@ -23759,6 +23759,7 @@ components:
             - reference_not_usd_denominated
             - no_reference_feed
             - reference_expired
+            - reference_outside_listing_bound
             - reference_not_positive
             - reference_isin_mismatch
             - source_excluded
@@ -24051,8 +24052,11 @@ components:
             five days old) and differs from the oracle figure by more
             than half a cent, or when the issuer's own API NAV (see
             `issuer_nav_api`), converted to dollars, differs from it by
-            more than 0.5%. The oracle figure is still the one served;
-            the values are never swapped. Absent when false.
+            more than 0.5%. A non-dollar issuer NAV is compared only
+            through an FX rate dated within 24 hours of the oracle
+            figure; otherwise no comparison is made. The oracle figure is
+            still the one served; the values are never swapped. Absent
+            when false or not compared.
         issuer_nav:
           type: object
           description: |
@@ -24113,6 +24117,7 @@ components:
             - no_reference_feed
             - reference_unavailable
             - reference_expired
+            - reference_outside_listing_bound
             - reference_not_instrument_scoped
             - reference_not_usd_denominated
             - no_market_price
@@ -24191,7 +24196,14 @@ components:
             is older than the seven-day window an active stream is defined
             by. Reached only when a snapshot is carried across a sustained
             read failure. On a fund-NAV-bound row, the fund's latest NAV
-            is older than five calendar days.
+            is older than five calendar days; on an issuer-NAV-bound row,
+            the issuer's latest NAV is. A bound issuer series with no row
+            in the stream at all is `no_reference_feed`: the row is not
+            handed to the listing price while the binding exists.
+            `reference_outside_listing_bound` — the issuer NAV in dollars
+            sits outside 1/3x to 3x of the token's listing price (the
+            served guard's band): a slipped decimal or unit, not a
+            valuation, so it is refused.
             `reference_not_instrument_scoped` — an oracle feed of this
             code exists but prices an off-chain quantity in its own unit
             (a troy ounce of spot metal, one fund share) rather than one
@@ -24926,8 +24938,8 @@ components:
             `reference_valuation.status` and is documented there and
             under `RWAPremium.status`. `reference_contract_not_bound`,
             `no_reference_feed`, `reference_unavailable`,
-            `reference_expired`, `reference_isin_mismatch`,
-            `source_excluded` and
+            `reference_expired`, `reference_outside_listing_bound`,
+            `reference_isin_mismatch`, `source_excluded` and
             `supply_unavailable` and `withheld_issuer_unchecked` are
             attributed to the `operator` — a
             source that could be enabled, an outage here, a supply
@@ -25020,6 +25032,7 @@ components:
             - reference_not_usd_denominated
             - no_reference_feed
             - reference_expired
+            - reference_outside_listing_bound
             - reference_not_positive
             - reference_isin_mismatch
             - source_excluded
