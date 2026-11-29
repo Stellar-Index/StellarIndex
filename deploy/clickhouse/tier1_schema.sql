@@ -38,10 +38,12 @@ CREATE TABLE IF NOT EXISTS stellar.ledgers
     base_reserve               UInt32,
     ingested_at                DateTime DEFAULT now(),
     -- contract_invocations census: fn_call events in the meta, and successful txs whose trace was
-    -- truncated or missing. NULL = not derived. Existing host: deploy/clickhouse/contract_invocations.sql.
+    -- truncated or missing, or whose root return failed the result-hash check. NULL = not derived.
+    -- Existing host: deploy/clickhouse/contract_invocations.sql.
     invocation_count           Nullable(UInt32),
     invocation_truncated_txs   Nullable(UInt32),
-    invocation_missing_txs     Nullable(UInt32)
+    invocation_missing_txs     Nullable(UInt32),
+    invocation_root_mismatch_txs Nullable(UInt32)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)

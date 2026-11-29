@@ -14,8 +14,8 @@
 -- lake sink (internal/storage/clickhouse/extract_invocations.go) from the
 -- fn_call / fn_return / error diagnostic events in each tx's meta. Node-local
 -- execution trace, not consensus-hashed (ADR-0033 Claim 1 does not cover it);
--- root_return_verified = 1 marks a top-level return value checked against the
--- consensus result hash. trace_truncated = 1 marks every row of a successful
+-- root_return_verified marks a top-level return value checked against the
+-- consensus result hash: 1 verified, 2 mismatch, 0 not checked. trace_truncated = 1 marks every row of a successful
 -- tx whose top-level call never returned (the host dropped the trace's tail):
 -- success = 0 there means unknown, not trapped.
 --
@@ -28,6 +28,7 @@
 --   invocation_count          fn_call events in the meta
 --   invocation_truncated_txs  successful txs with trace_truncated rows
 --   invocation_missing_txs    successful InvokeContract txs with no fn_call
+--   invocation_root_mismatch_txs  successful txs with root_return_verified = 2
 --
 -- Additive only: CREATE IF NOT EXISTS, and Nullable columns with no default
 -- expression, which are metadata-only for existing parts.
@@ -65,9 +66,10 @@ ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index);
 ALTER TABLE stellar.ledgers
     ADD COLUMN IF NOT EXISTS invocation_count Nullable(UInt32),
     ADD COLUMN IF NOT EXISTS invocation_truncated_txs Nullable(UInt32),
-    ADD COLUMN IF NOT EXISTS invocation_missing_txs Nullable(UInt32);
+    ADD COLUMN IF NOT EXISTS invocation_missing_txs Nullable(UInt32),
+    ADD COLUMN IF NOT EXISTS invocation_root_mismatch_txs Nullable(UInt32);
 
--- Verify: expect 1 row, then 3 rows.
+-- Verify: expect 1 row, then 4 rows.
 -- SELECT name FROM system.tables WHERE database='stellar' AND name='contract_invocations';
 -- SELECT name, type FROM system.columns
 --  WHERE database='stellar' AND table='ledgers' AND name LIKE 'invocation_%';

@@ -93,6 +93,9 @@ func extractInvocations(ext *LedgerExtract, tx ingest.LedgerTransaction, seq uin
 	}
 	if ok && len(rows) > 0 && rows[0].Depth == 0 && rows[0].Success == 1 {
 		rows[0].RootReturnVerified = rootReturnVerified(tx, rows[0].ReturnXDR)
+		if rows[0].RootReturnVerified == rootReturnMismatch {
+			ext.Ledger.InvocationRootMismatchTxs++
+		}
 	}
 	ext.Invocations = append(ext.Invocations, rows...)
 	ext.InvocationEventsMalformed += b.malformed

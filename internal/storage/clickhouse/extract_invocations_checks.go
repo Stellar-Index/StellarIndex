@@ -19,26 +19,34 @@ func invokesContract(env xdr.TransactionEnvelope) bool {
 	return false
 }
 
-// rootReturnVerified is 1 when the meta's return value and contract events hash to the consensus
-// InvokeHostFunctionResult success (sha256 of InvokeHostFunctionSuccessPreImage) and the root call's fn_return value is
-// that same return value; 0 when it does not match or cannot be checked.
+// root_return_verified values.
+const (
+	rootReturnUnchecked uint8 = 0
+	rootReturnVerified1 uint8 = 1
+	rootReturnMismatch  uint8 = 2
+)
+
+// rootReturnVerified checks the meta's return value and contract events against the consensus InvokeHostFunctionResult
+// success hash (sha256 of InvokeHostFunctionSuccessPreImage), then the root call's fn_return value against that return
+// value: verified when both match, mismatch when either differs, unchecked when the tx lacks the inputs.
 func rootReturnVerified(tx ingest.LedgerTransaction, rootReturnB64 string) uint8 {
 	want, ok := successHash(tx)
 	if !ok {
-		return 0
+		return rootReturnUnchecked
 	}
 	rv, events, ok := sorobanReturnAndEvents(tx.UnsafeMeta)
 	if !ok {
-		return 0
+		return rootReturnUnchecked
 	}
 	raw, err := (xdr.InvokeHostFunctionSuccessPreImage{ReturnValue: rv, Events: events}).MarshalBinary()
-	if err != nil || sha256.Sum256(raw) != [32]byte(want) {
-		return 0
+	enc, encOK := scvalB64(rv)
+	if err != nil || !encOK {
+		return rootReturnUnchecked
 	}
-	if enc, ok := scvalB64(rv); !ok || enc != rootReturnB64 {
-		return 0
+	if sha256.Sum256(raw) != [32]byte(want) || enc != rootReturnB64 {
+		return rootReturnMismatch
 	}
-	return 1
+	return rootReturnVerified1
 }
 
 func successHash(tx ingest.LedgerTransaction) (xdr.Hash, bool) {

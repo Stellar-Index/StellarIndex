@@ -206,7 +206,7 @@ The alert clears 30 min after the last increment. If only one path advanced, loo
 
 Loads `stellar.contract_invocations` (the executed call tree from diagnostic events) for history. The live sink fills it from the deploy on.
 
-1. Schema: nothing to apply by hand. The indexer's live sink and `ch-backfill` run the table's `CREATE TABLE IF NOT EXISTS` and the three `ledgers` `ADD COLUMN IF NOT EXISTS` at sink open (`clickhouse.EnsureContractInvocationsSchema`). `deploy/clickhouse/contract_invocations.sql` holds the same statements and verify SELECTs for applying or checking by hand.
+1. Schema: nothing to apply by hand. The indexer's live sink and `ch-backfill` run the table's `CREATE TABLE IF NOT EXISTS` and the four `ledgers` `ADD COLUMN IF NOT EXISTS` at sink open (`clickhouse.EnsureContractInvocationsSchema`). `deploy/clickhouse/contract_invocations.sql` holds the same statements and verify SELECTs for applying or checking by hand. If the ClickHouse user lacks CREATE or ALTER on `stellar`, the live sink fails to open: the lake's live edge stops (ch-live-catchup heals it once the grant or a hand apply lands) while core ingest to Postgres continues.
 2. Per host, futurenet, then testnet, then mainnet, dry-run one window first, then write bounded windows upward from the first Soroban ledger (mainnet 50457424; on a test net, its first ledger in the lake), each starting at the previous window's end + 1. 100,000 ledgers is about 50M rows at the tip; the early era is sparse enough for 1,000,000:
 
 ```sh
@@ -216,9 +216,33 @@ run-heavy-job.sh invocations-backfill stellarindex-ops ch-backfill -config /etc/
 
 `-invocations-only` refuses a window holding a ledger with no `stellar.ledgers` row (run a full `ch-backfill` there first). It writes only the `ledgers` row (with the census) and the call rows, and fails on any read undercount (`tx_read_errors`, `invocation_events_malformed`), so a non-zero exit is a window to re-run. A replay of the same objects collapses on the sort key.
 
-After a complete `-from/-to` write it tries to advance `entry_history_watermark` name `contract_invocations` to `-to`, and prints a final stdout line a driver reads: `WATERMARK=advanced thru=<to> truncated_txs=<n>` or `WATERMARK=not_advanced reason="…"` (exit 0 either way; a failed proof query, e.g. a memory limit, exits non-zero and is no verdict). It advances only when the first window starts at or below the lake's first protocol >= 20 ledger, later ones start at or below the watermark + 1, the lake holds every ledger, and per ledger (checked in 10,000-ledger sub-ranges): the census is non-NULL, `invocation_missing_txs` is 0, and the rows' FINAL count equals both their distinct identities and `invocation_count`. The watermark means every ledger is loaded with diagnostics; it does not mean every call is present. A successful tx whose trace the host truncated keeps `trace_truncated = 1` on its rows and is counted in `invocation_truncated_txs`; it does not block the watermark, because truncation is permanent in the source.
+After a complete `-from/-to` write it tries to advance `entry_history_watermark` name `contract_invocations` to `-to`, and prints a final stdout line a driver reads: `WATERMARK=advanced thru=<to> truncated_txs=<n>` or `WATERMARK=not_advanced reason="…"` (exit 0 either way; a failed proof query, e.g. a memory limit, exits non-zero and is no verdict). It advances only when the first window starts at or below the lake's first protocol >= 20 ledger, later ones start at or below the watermark + 1, the lake holds every ledger, and per ledger (checked in 10,000-ledger sub-ranges): the census is non-NULL, `invocation_missing_txs` is 0, and the rows' FINAL count equals both their distinct identities and `invocation_count`. The watermark means every ledger is loaded with diagnostics; it does not mean every call is present. A successful tx whose trace the host truncated keeps `trace_truncated = 1` on its rows and is counted in `invocation_truncated_txs`; it does not block the watermark, because truncation is permanent in the source. Truncation inside a FAILED tx cannot be detected: its top-level call never returns either way, so its rows read as trapped.
 
-A re-derive from a different export can change a call's callee, and ReplacingMergeTree then keeps both rows (the sort key leads with the callee). Note the time `T` before re-deriving the window, then delete the older rows per partition, as `entry-walk-renumbering.md` does:
+Before running whole windows, time one 10,000-ledger proof span at the tip (the size the watermark step checks at a time; substitute a tip range already in the lake) and keep windows small enough that this times ×10 per 100,000 ledgers is acceptable. `--time` prints the elapsed seconds on stderr; a memory-limit error here means the span must shrink before any window runs:
+
+```sh
+clickhouse-client --time --query "
+SELECT countIf(ifNull(c.n, 0) != r.ids OR r.final_rows != r.ids) AS mismatched
+FROM (SELECT ledger_seq, argMax(tuple(invocation_count), ingested_at).1 AS n FROM stellar.ledgers
+      WHERE ledger_seq BETWEEN <tip-9999> AND <tip> GROUP BY ledger_seq) AS c
+LEFT JOIN (SELECT ledger_seq, count() AS final_rows, uniqExact((tx_index, op_index, call_index)) AS ids
+      FROM stellar.contract_invocations FINAL WHERE ledger_seq BETWEEN <tip-9999> AND <tip> GROUP BY ledger_seq) AS r
+  ON r.ledger_seq = c.ledger_seq"
+```
+
+After the first written window, check the hash check itself. `root_return_verified` is 1 verified, 2 mismatch, 0 not checked; per ledger, `invocation_root_mismatch_txs` counts the mismatches. Among successful roots, the verified share should be near 1. Near zero means the preimage the sink builds is wrong, and the column must not be relied on until that is fixed:
+
+```sql
+SELECT countIf(root_return_verified = 1) / count() AS verified_share, countIf(root_return_verified = 2) AS mismatches
+FROM stellar.contract_invocations FINAL
+WHERE ledger_seq BETWEEN <lo> AND <hi> AND depth = 0 AND success = 1 AND in_successful_tx = 1 AND trace_truncated = 0;
+```
+
+A re-derive from a different export can change a call's callee, and ReplacingMergeTree then keeps both rows (the sort key leads with the callee). To clear them:
+
+1. Take `T` from the ClickHouse server, not the operator's clock: `clickhouse-client --query "SELECT now()"`.
+2. Re-derive exactly `[lo, hi]` with `ch-backfill -invocations-only -from <lo> -to <hi> -write`, and wait for it to exit 0.
+3. Only then delete the older rows per partition, bounded by the same range, as `entry-walk-renumbering.md` does. A re-derive that failed, stopped part-way or covered a narrower range must NOT be followed by this DELETE: it would remove rows nothing replaced.
 
 ```sql
 SET lightweight_deletes_sync = 2;

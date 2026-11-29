@@ -172,10 +172,10 @@ func TestEnsureContractInvocationsSchema_Idempotent(t *testing.T) {
 	var n uint64
 	conn := dialClickHouse(t, ctx, "stellar")
 	if err := conn.QueryRow(ctx, `SELECT count() FROM system.columns WHERE database = 'stellar' AND table = 'ledgers'
-		AND name IN ('invocation_count', 'invocation_truncated_txs', 'invocation_missing_txs')`).Scan(&n); err != nil {
+		AND name IN ('invocation_count', 'invocation_truncated_txs', 'invocation_missing_txs', 'invocation_root_mismatch_txs')`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Fatalf("census columns = %d, want 3", n)
+	if n != 4 {
+		t.Fatalf("census columns = %d, want 4", n)
 	}
 }

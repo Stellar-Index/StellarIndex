@@ -41,7 +41,8 @@ const ledgersInvocationCensusDDL = `
 ALTER TABLE stellar.ledgers
     ADD COLUMN IF NOT EXISTS invocation_count Nullable(UInt32),
     ADD COLUMN IF NOT EXISTS invocation_truncated_txs Nullable(UInt32),
-    ADD COLUMN IF NOT EXISTS invocation_missing_txs Nullable(UInt32)`
+    ADD COLUMN IF NOT EXISTS invocation_missing_txs Nullable(UInt32),
+    ADD COLUMN IF NOT EXISTS invocation_root_mismatch_txs Nullable(UInt32)`
 
 // EnsureContractInvocationsSchema creates the table and census columns the sink writes (idempotent), so no deploy order
 // can leave the sink's schema check failing; deploy/clickhouse/contract_invocations.sql is the operator copy.
