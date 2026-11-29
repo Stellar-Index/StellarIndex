@@ -31,7 +31,7 @@ const (
 	lendingEmissionsRollupReleaseTimeout = 5 * time.Second
 	lendingEmissionsPoolsRefresh         = lendingEmissionsRollupCycle * lendingEmissionsRollupSweepCycles
 	// lendingEmissionsValuationRev is the stored rows' valuation; a row of another one is re-valued.
-	lendingEmissionsValuationRev int16 = 1
+	lendingEmissionsValuationRev int16 = 2
 )
 
 var lendingEmissionsRollupBudget = rollupBudget{
@@ -340,7 +340,8 @@ func (r *LendingEmissionsRollup) valueDay(ctx context.Context, c *rollupCycle, h
 	return rows, write && (len(old) > 0 || len(rows) > 0), final, nil
 }
 
-// emisDayOutcome is refused when a read-time verdict or the token identity gate left a row unpriced.
+// emisDayOutcome is refused when a read-time verdict, the token identity gate or the day's backstop funding verdict left
+// a row unpriced.
 func emisDayOutcome(rows []timescale.LendingEmissionsUSDDay) usdDayOutcome {
 	for _, d := range rows {
 		if emisRowRefused(d) {
@@ -355,7 +356,7 @@ func emisRowRefused(d timescale.LendingEmissionsUSDDay) bool {
 		return false
 	}
 	switch *d.USDReason {
-	case exclusionPriceWithheld, emissionUSDTokenUnverified, emissionUSDTokenUnread:
+	case exclusionPriceWithheld, emissionUSDTokenUnverified, emissionUSDTokenUnread, emissionUnfundedCredit, emissionBackfillUnread:
 		return true
 	}
 	return false

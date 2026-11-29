@@ -10,12 +10,13 @@ this package into that one.
 
 ## Scope
 
-Two backstop contracts (gate on **both** — a backfill range replays
-either):
+Three backstop contracts (gate on **all** — a backfill range replays
+any; `MainnetBackstops()` is the one list every enumeration reads):
 
 | Contract | Address |
 |---|---|
-| Backstop V2 (current) | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` |
+| Backstop v2.1 | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` (V2 WASM; backstops the v2.1 factory's pools) |
+| Backstop V2 | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` (backstops the V2 factory's pools, permanently) |
 | Backstop V1 | `blend.MainnetBackstopV1` (re-exported) |
 
 Twelve event types (`topic[0]` = Symbol). V1 and V2 diverge on three of
@@ -75,6 +76,10 @@ Per AGENTS.md "EVERY-event" + "decode by field, degrade gracefully":
   ADR-0003 and are emitted as decimal strings — never `int64`.
 
 ## Provenance — LIVE-CAPTURE ONLY
+
+**2026-11-28:** the V1 WASM `62f61b32…` is byte-identical to Blend's published `backstop_v1.0.0.wasm`, and every V1
+shape below was checked against that release's source and against real V1 events with same-transaction transfer
+anchors (`v1_backstop_audit_test.go`; `docs/operations/wasm-audits/blend.md`). V1's `claim` amount is BLND, not LP.
 
 The per-event field layouts in `decode.go` / `events.go` were
 originally **reverse-engineered from real mainnet lake samples on

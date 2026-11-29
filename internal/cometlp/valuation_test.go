@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Stellar-Index/StellarIndex/internal/cometlp"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/comet"
 )
 
@@ -56,6 +57,22 @@ func TestFloorImplied_GoldenValues(t *testing.T) {
 	if i := mustValue(cometlp.Implied(usdc, usdcSAC, b)); i.Method != cometlp.MethodImplied || !i.Approximate {
 		t.Errorf("implied flags = %+v, want approximate", i)
 	}
+}
+
+// The Blend v2.1 backstop's LP, from the real entries: b_q = 73862410311 (7,386.2410311 USDC), S = 90136276529, and the
+// backstop holds B = 89552686249 (8,955.2686249 LP, ⌊B·1e4/S⌋ = 9935 → 99.35% of supply).
+// F_B = ⌊73862410311·89552686249 / 90136276529⌋ = 73384185711 (remainder 73699036320) = 7,338.4185711 USDC.
+// I_B = ⌊73862410311·89552686249·1e7 / (90136276529·2e6)⌋ = 366920928559 = 36,692.0928559 USDC.
+// Per LP: ⌊73862410311·1e7 / 90136276529⌋ = 8194526 = 0.8194526 USDC.
+func TestFloorImplied_BlendV21Backstop(t *testing.T) {
+	st := fixtureState(t, comet.MainnetBlendV21Pool)
+	b := fixtureHolding(t, comet.MainnetBlendV21Pool, blend.MainnetBackstopV21)
+	if b.String() != "89552686249" {
+		t.Fatalf("v2.1 backstop LP = %s, want 89552686249", b)
+	}
+	amountIs(t, "v2.1 backstop floor", mustValue(cometlp.Floor(st, usdcSAC, b)), 73_384_185_711, "")
+	amountIs(t, "v2.1 backstop implied", mustValue(cometlp.Implied(st, usdcSAC, b)), 366_920_928_559, "")
+	amountIs(t, "v2.1 floor per LP", mustValue(cometlp.Floor(st, usdcSAC, oneLP)), 8_194_526, "")
 }
 
 // The drained Blend pool: 0.4351707 USDC against 1.862e27 LP base units. Its backstop's floor is

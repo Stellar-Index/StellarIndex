@@ -25,10 +25,16 @@ const (
 	emissionUSDTokenUnread     = "emission_token_unread"
 	emissionUSDTokenUnverified = "emission_token_unverified" // not the SAC of the protocol token in the verified catalogue
 	emissionUSDScaleMismatch   = "price_scale_mismatch"
-	emissionAPRReserveUnread   = "reserve_unread"
-	emissionAPRSideUnpriced    = "side_unpriced"
-	emissionAPRSideEmpty       = "side_empty"
-	emissionAPRSideDust        = "side_dust"
+	// emissionUnfundedCredit: the pool's backstop is in backfill (its Backfill flag is set), so every stream is credit with
+	// no emitter BLND behind it; it is never valued, nor counted in an APR or a net yield.
+	emissionUnfundedCredit = "unfunded_credit"
+	// emissionBackfillUnread: the Blend backstop's Backfill flag could not be read, so whether the streams are funded is
+	// unknown; they are never valued on a guess.
+	emissionBackfillUnread   = "backfill_unread"
+	emissionAPRReserveUnread = "reserve_unread"
+	emissionAPRSideUnpriced  = "side_unpriced"
+	emissionAPRSideEmpty     = "side_empty"
+	emissionAPRSideDust      = "side_dust"
 )
 
 // emissionAPRMinSideUSD is the smallest side an APR is served over: below a dollar the ratio measures rounding, not yield
@@ -107,6 +113,9 @@ func (s *Server) valueEmissions(ctx context.Context, view *LendingEmissionsView,
 	if p.reason == "" {
 		view.EmissionTokenPriceUSD = strRef(p.price)
 		flags.Stale = flags.Stale || p.stale
+	}
+	if view.fundingReason != "" { // the token keeps its price; streams not known to be funded are not worth it
+		p = kpiTokenPrice{reason: view.fundingReason}
 	}
 	var reserves map[string]ReserveView
 	if len(view.Reserves) > 0 {

@@ -89,7 +89,7 @@ func emisUSDServer(t *testing.T, lr *usdEmisLending, token string, prices map[ti
 	opts.Cursors = emisCursors{"blend": emisAtTip, "blend_backstop": emisAtTip, "blnt": emisAtTip}
 	opts.LendingWriters = allEmisWriters
 	if opts.CompletenessReader == nil {
-		opts.CompletenessReader = verifiedHistory("blend", "blend_backstop", "blnt")
+		opts.CompletenessReader = verifiedHistory("blend", "blend_backstop", "blnt", "blend_emitter")
 	}
 	srv := v1.New(opts)
 	srv.NetworkPassphrase = network.PublicNetworkPassphrase

@@ -31,9 +31,13 @@ const (
 	MainnetBLNTXLMPool  = "CA5HX3D47PQZWC2E7VWXCKH4534P2NOJEOIXAWU47MI4QV2FQUYY3FLC"
 )
 
+// MainnetBlendV21Pool is the Comet v1.1 BLND/USDC pool whose LP shares the Blend v2.1 backstop holds (its BToken). The
+// V2 backstop's pool, MainnetBackstopPool, was drained in the Comet pool exploit of 25 August 2026.
+const MainnetBlendV21Pool = "CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE"
+
 // MainnetGatedSet is the curated Comet pool allowlist, the ADR-0040 trust root (no factory event to anchor on); a new pool must be operator-admitted, until then it fails closed as a visible ADR-0033 recognition gap.
 func MainnetGatedSet() []string {
-	return []string{MainnetBackstopPool, MainnetBLNTUSDCPool, MainnetBLNTXLMPool}
+	return []string{MainnetBackstopPool, MainnetBLNTUSDCPool, MainnetBLNTXLMPool, MainnetBlendV21Pool}
 }
 
 // cometTopicArity is the minimum topic count on every Comet event: [Symbol("POOL"),

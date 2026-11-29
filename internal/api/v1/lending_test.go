@@ -27,6 +27,12 @@ type stubLendingReader struct {
 	configs map[string]blend.ReserveConfig
 	version *blend.PoolVersion // nil → PoolV2, the generation the reserve fixtures are scaled for
 	err     error
+	dropped map[string]bool // backstops the emitter's drop has paid
+	dropErr error
+}
+
+func (r *stubLendingReader) BlendEmitterDroppedTo(_ context.Context, backstop string) (bool, error) {
+	return r.dropped[backstop], r.dropErr
 }
 
 func (r *stubLendingReader) BlendPoolVersion(_ context.Context, _ string) (blend.PoolVersion, error) {

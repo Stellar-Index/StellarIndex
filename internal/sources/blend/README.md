@@ -76,6 +76,12 @@ Verified on-chain 2026-04-22:
 | --- | --- |
 | Pool Factory V2 | `CDSYOAVXFY7SM5S64IZPPPYB4GVGGLMQVFREPSQQEZVIWXX5R23G4QSU` |
 | Backstop V2 | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` |
+| Pool Factory v2.1 | `CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL` |
+| Backstop v2.1 | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` |
+
+v2.1 is the audited V2 factory, backstop and pool WASMs redeployed with their own backstop. A pool's backstop is
+the one its factory fixed at creation (`PoolMeta`), so V2-factory pools keep Backstop V2 and v2.1 pools decode as V2
+pools behind Backstop v2.1 (`docs/protocols/blend.md` "Blend v2.1").
 
 Pool contracts are deployed by the Pool Factory at runtime (via
 `deploy()` events). Per-pool enumeration happens via the Pool

@@ -138,10 +138,10 @@ var protocolRegistry = withVerificationPages([]ProtocolMeta{
 			// q_swap/swap vocabulary, but logically part of Blend.
 			"blend_emitter.distribute", "blend_emitter.drop", "blend_emitter.swap_config",
 		},
-		// The two mainnet Backstop deployments and the Emitter are separate event surfaces that
+		// The mainnet Backstop deployments and the Emitter are separate event surfaces that
 		// are part of Blend; folding them in shows them on /v1/protocols/blend (roster, analytics,
 		// event count).
-		ExtraContracts:    []string{blend_backstop.MainnetBackstopV1, blend_backstop.MainnetBackstopV2, blend_emitter.MainnetEmitter},
+		ExtraContracts:    append(blend_backstop.MainnetBackstops(), blend_emitter.MainnetEmitter),
 		ExtraEventSources: []string{blend_backstop.SourceName, blend_emitter.SourceName},
 	},
 	{

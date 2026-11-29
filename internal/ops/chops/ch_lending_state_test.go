@@ -15,20 +15,26 @@ import (
 func TestCheckLendingRegistry_RefusesAMissingKnownPool(t *testing.T) {
 	fixed := clickhouse.LendingContract{ID: blnt.MainnetFixedPool, Protocol: clickhouse.LendingBLNT}
 	yield := clickhouse.LendingContract{ID: blnt.MainnetYieldBlentPool, Protocol: clickhouse.LendingBLNT}
-	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, yield}, 70_000_000); err != nil {
+	v21 := clickhouse.LendingContract{ID: blend.MainnetPoolV21Fixed, Protocol: clickhouse.LendingBlendV2}
+	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, yield, v21}, 70_000_000); err != nil {
 		t.Fatalf("complete registry refused: %v", err)
 	}
-	err := checkLendingRegistry([]clickhouse.LendingContract{fixed}, 70_000_000)
+	err := checkLendingRegistry([]clickhouse.LendingContract{fixed, v21}, 70_000_000)
 	if err == nil || !strings.Contains(err.Error(), blnt.MainnetYieldBlentPool) {
 		t.Fatalf("registry without the yield pool: err = %v, want it named", err)
 	}
+	// The v2.1 factory's pool is required once deployed, and only as a V2 pool.
+	err = checkLendingRegistry([]clickhouse.LendingContract{fixed, yield}, 70_000_000)
+	if err == nil || !strings.Contains(err.Error(), blend.MainnetPoolV21Fixed) {
+		t.Fatalf("registry without the v2.1 pool: err = %v, want it named", err)
+	}
 	// A pool deployed after the registry's ledger is not required yet.
-	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed}, 65_200_000); err != nil {
+	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, v21}, 65_200_000); err != nil {
 		t.Fatalf("registry before the yield pool's deploy refused: %v", err)
 	}
 	// Listed under the wrong protocol, or only as a backstop, is still missing.
 	wrong := clickhouse.LendingContract{ID: blnt.MainnetYieldBlentPool, Protocol: clickhouse.LendingBlendV2}
-	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, wrong}, 70_000_000); err == nil {
+	if err := checkLendingRegistry([]clickhouse.LendingContract{fixed, wrong, v21}, 70_000_000); err == nil {
 		t.Fatal("yield pool under blend_v2 accepted")
 	}
 }
@@ -42,10 +48,16 @@ func TestLendingCometPools_AreCapturedNotAccrued(t *testing.T) {
 	if len(cps) != len(comet.MainnetGatedSet()) {
 		t.Fatalf("comet pools = %v, want the curated set", cps)
 	}
+	v21 := false
 	for _, c := range cps {
 		if c.Protocol != clickhouse.LendingComet || c.Backstop || c.Deployed < blend.FactoryGenesisLedger {
 			t.Errorf("comet pool %+v", c)
 		}
+		// The v2.1 backstop's LP walks from its creation, so its walked marker can be earned.
+		v21 = v21 || c.ID == comet.MainnetBlendV21Pool && c.Deployed == 64_698_888
+	}
+	if !v21 {
+		t.Errorf("comet pools = %v, want %s from 64,698,888", cps, comet.MainnetBlendV21Pool)
 	}
 	fixed := clickhouse.LendingContract{ID: blnt.MainnetFixedPool, Protocol: clickhouse.LendingBLNT}
 	got := lendingPools(slices.Concat([]clickhouse.LendingContract{fixed}, lendingBackstops, cps))

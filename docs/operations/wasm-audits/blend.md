@@ -58,6 +58,15 @@ Verified 2026-04-22 via stellar.expert + the `blend-contracts-v2` deploy manifes
 | --- | --- | --- |
 | Pool Factory V2 | `CDSYOAVXFY7SM5S64IZPPPYB4GVGGLMQVFREPSQQEZVIWXX5R23G4QSU` | `31328050548831f63d2b72e37bcfd0bb7371b7907135755dbe09ed434d755ca9` |
 | Backstop V2 | `CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7` | `c1f4502a757e25c611f5a159bc1ab0eef64085adac6c68123dca66e87faffbc2` |
+| Pool Factory v2.1 | `CACUXRNBUFV7BFPKUDLVJFQI6H7EHHNSJPOFJSCWJCYUUYMORM6C63AL` | `31328050548831f63d2b72e37bcfd0bb7371b7907135755dbe09ed434d755ca9` |
+| Backstop v2.1 | `CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ` | `c1f4502a757e25c611f5a159bc1ab0eef64085adac6c68123dca66e87faffbc2` |
+| Pool "Fixed v2.1" | `CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO` | `a41fc53d6753b6c04eb15b021c55052366a4c8e0e21bc72700f461264ec1350e` |
+
+The v2.1 rows are new instances of the hashes already audited here, so they need no new audit. Instance → hash
+evidence, from each contract's `LEDGER_KEY_CONTRACT_INSTANCE` entry in `stellar.ledger_entries_current` (read
+2026-11-28): factory `executable = wasm:31328050…` at ledger 64,698,890 with `PoolMeta{backstop: CCS4AZ5O…,
+pool_hash: a41fc53d…}` and no `Owner` key (so not the upgradeable fork on `zenith-protocols/blend-contracts-v2`);
+backstop `wasm:c1f4502a…` at 64,698,891; pool `wasm:a41fc53d…` from 64,698,892. None has an upgrade entry point.
 
 Pools are deployed at runtime by the factory's `deploy()`, whose only event is:
 
@@ -427,23 +436,49 @@ BadDebt and Interest `fill_auction` events name `CAO3AGAM…`
 Dispatch is by topic arity for `new_auction` and `bad_debt` (2 topics means V1),
 and by the type of `fill_auction` topic[1] (Address means V1, u32 means V2).
 
-## Backstop V1 WASM — unaudited, replays refused (2026-10-05)
+## Backstop V1 WASM `62f61b32` — audited (2026-11-28)
 
 The decision above covers Backstop V2 only (Phase-2 walk saw one backstop WASM,
 `c1f4502a…`). The `blend_backstop` decoder also admits the V1 backstop `CAO3AGAMZVRMHITL36EJ2VZQWKYRPWMQAPDQD5YEOF3GIF7T44U4JAL3`,
 whose only WASM is
 `62f61b32fff99f7eec052a8e573c367759f161c481a5caf0e76a10ae4617c3b4`
 (`stellar.contract_instance_changes` FINAL, ledgers 51,499,492–51,499,549,
-read 2026-10-05). No audit attests that hash: V1 has no published source,
-and the decoder's V1 shapes are pinned against lake bytes only
-(`internal/sources/blend_backstop/README.md` §Provenance).
+read 2026-10-05; never upgraded). Until this audit it was unattested and the
+per-WASM replay gate refused every `blend_backstop` replay reaching 51,499,492.
 
-So `62f61b32…` is not in `internal/wasmaudit/audited_wasm.json`, and the
-per-WASM replay gate refuses every `blend_backstop` replay that reaches
-ledger 51,499,492: the V1 contract is in the decoder's contract set and its
-WASM is active from there on, whether or not V1 emits. Adding the hash needs a
-Phase-3 review of the V1 WASM bytes against every V1 event shape `decode.go`
-reads, recorded here in the same PR.
+- **Bytes, byte-identical to a published release.** The `contract_code` entry
+  (`stellar.ledger_entries_current`, restored at ledger 63,459,669) holds 27,518
+  WASM bytes hashing to `62f61b32…`. They are identical (`cmp`) to
+  `backstop_v1.0.0.wasm`, the asset of Blend's release
+  `v1.0.0_backstop_v1.0.0.wasm` in `blend-capital/blend-contracts` (published
+  2024-05-01, commit `1c1dabab2a6a71f6354d6d59f4307b99760ef3eb`). The earlier note
+  that V1 has no published source was wrong.
+- **Events at that commit** (`backstop/src/contract.rs`, `emissions/claim.rs`), all
+  matching `decode.go`: `deposit [sym, pool, from]` → `(i128 tokens, i128 shares)`;
+  `queue_withdrawal [sym, pool, from]` → `(i128 shares, u64 exp)`;
+  `dequeue_withdrawal [sym, pool, from]` → `i128`; `withdraw [sym, pool, from]` →
+  `(i128 shares, i128 tokens)`; `gulp_emissions [sym]` → bare `i128` (V1 only);
+  `rw_zone [sym]` → `(Address, Address)` (V1 only, no Option); `claim [sym, from]` →
+  `i128`; `draw [sym, pool]` → `(Address to, i128)`; `donate [sym, pool, from]` →
+  `i128`. A claim also publishes a `deposit` per pool for the LP it deposits.
+  `gulp_pool_emissions` publishes nothing. `distribute`, `rw_zone_add` and
+  `rw_zone_remove` are V2 only. Every amount is i128, read through
+  `scval.AsAmountFromI128`.
+- **Claim unit.** V1's `claim` amount is BLND claimed (V2's is backstop LP). No
+  consumer sums claim amounts (the backstop volume KPI sums deposit and withdraw
+  only), so nothing served mixes the units.
+- **Real events.** `test/fixtures/blend_backstop/62f61b32…/v1_events.jsonl` holds the
+  first real V1 event of each kind with no other real V1 frame, and the SEP-41
+  transfers in the same transactions. `TestV1WASM_DecodesRealEventsAgainstTransfers`
+  decodes each and checks every amount against its transfer (deposit, withdraw,
+  draw and donate against the LP transfer, claim against the BLND transfer);
+  queue and dequeue move no token and pin their raw values. The deposit and withdraw samples ran at one share
+  per token, so they prove amount, scale and sign but not the order of the two legs; that order rests on the
+  release source and the V2 goldens. `gulp_emissions` and
+  `rw_zone` are pinned by `TestGolden_GulpEmissions_V1` and `TestGolden_RwZone_V1`.
+- **Decision:** matches the current decoder; added to `audited_wasm.json`.
+  `TestGate_BlendBackstopV1Admitted` pins that a `blend_backstop` replay from
+  64,698,891, and one from the backstop genesis 51,499,546, are admitted.
 
 ## V1 pool-factory WASM `0287f4ad` (2026-10-07)
 

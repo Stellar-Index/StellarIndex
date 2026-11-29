@@ -80,6 +80,8 @@ const EMISSIONS_REASON_TEXT: Record<string, string> = {
   history_unverified: 'this stream’s history is not verified complete yet',
   history_verdict_stale: 'the history check for this stream is out of date',
   history_verdict_unread: 'the history check could not be read',
+  unfunded_credit: 'credited while the backstop held no BLND for it',
+  backfill_unread: 'whether the backstop funded it is unread',
 };
 
 /** Plain words for an emissions reason; an unknown code is shown as the API sent it. */
@@ -203,6 +205,21 @@ function Row({
               (lb ? 'part of this window is left out' : undefined)
             }
           />
+        )}
+        {a.credited_unfunded != null && a.credited_unfunded !== '0' && (
+          <span
+            className="text-ink-muted block text-xs"
+            data-testid="emissions-credited"
+          >
+            credited, not funded (not in the total):{' '}
+            <TokenFigure
+              value={a.credited_unfunded}
+              decimals={decimals}
+              token={token}
+              lowerBound={false}
+              reason={undefined}
+            />
+          </span>
         )}
         {a.approximate && (
           <span
