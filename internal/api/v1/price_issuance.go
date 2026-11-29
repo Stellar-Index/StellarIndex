@@ -2,13 +2,11 @@ package v1
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/currency"
-	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
 )
 
 // PriceTierStellarIssuance labels a crypto-ticker price read from the market of the ticker's one vetted Stellar issuance
@@ -68,25 +66,15 @@ func (s *Server) vettedIssuance(asset canonical.Asset) (canonical.Asset, issuanc
 }
 
 // issuanceWithheld is the stand-in's own gate, run before any of its answers is accepted, so it is never looser than the issuance's
-// route: a fiat or crypto quote misses prices_1m and is answered from the Redis VWAP or a cross, neither of which the reader's
-// substance check reaches. It judges the issuance's USD price as the asset listing does ([pricingguard.AssetSubstanceVerdict]:
-// its native, fiat:USD and USD-peg books), since every off-chain quote, FX crosses included, derives through that USD leg.
-// include_thin never unlocks it. A book that could not be measured is a read failure ([errIssuanceSubstanceUnread]), not a withhold.
+// route: it is [Server.assetUSDWithheld], the listing's verdict over the issuance's USD books, which every off-chain quote, FX
+// crosses included, derives through. ctx's include_thin record names the ticker, which never covers the issuance's books, so the
+// opt-in never unlocks it. A book that could not be measured is a read failure, not a withhold.
 func (s *Server) issuanceWithheld(ctx context.Context, iss, quote canonical.Asset) (PriceWithheldReason, error) {
 	if scamWithheld(ctx, s.Scam, iss, quote, "price_read") {
 		return PriceWithheldScamIssuer, nil
 	}
-	allowed, measured := pricingguard.AssetSubstanceVerdict(ctx, s.Substance, iss, s.USDPeggedClassics, "price_read")
-	switch {
-	case allowed:
-		return "", nil
-	case measured:
-		return PriceWithheldSubstance, nil
-	}
-	return "", errIssuanceSubstanceUnread
+	return s.assetUSDWithheld(ctx, iss)
 }
-
-var errIssuanceSubstanceUnread = errors.New("stellar_issuance: the issuance's market substance could not be measured")
 
 // plainMiss: nothing priced it, nothing withheld it and every layer was read.
 func plainMiss(fb *fallbackResult) bool { return fb != nil && fb.err == nil && fb.withheld == "" }

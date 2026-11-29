@@ -1153,12 +1153,14 @@ func normalizeRawRatioStringWithLookup(value string, base, quote canonical.Asset
 // ok=false when all miss; served is layer 1's base alias, else zero. The chain is entered on ErrPriceNotFound, whose exits are
 // UNGATED, so the scam decision is asked HERE.
 func (s *Server) priceFallback(ctx context.Context, asset, quote canonical.Asset, primaryErr error) fallbackResult {
-	// Scam gate before layer 1: the cached VWAP is written without directory consultation. Later
-	// layers read through the GATED LatestPrice, so one ask here covers all. SCAM ONLY, not the
-	// substance gate: that floor is measured on the alias union, and a triangulated pair has zero
-	// literal rows BY CONSTRUCTION, so it would withhold the whole triangulated long tail.
+	// Scam gate before layer 1: the cached VWAP is written without directory consultation. The
+	// literal pair's substance floor is not asked (a triangulated pair has zero literal rows BY
+	// CONSTRUCTION); the asset's own verdict is, so no layer serves what the listing withholds.
 	if scamWithheld(ctx, s.Scam, asset, quote, "price_read") {
 		return fallbackResult{withheld: PriceWithheldScamIssuer}
+	}
+	if fb, done := s.gatedFallback(ctx, asset, quote); done {
+		return fb
 	}
 	cacheSnap, cacheSrcs, served, triangulated, ok, cacheErr := s.tryRedisVWAPFallback(ctx, asset, quote)
 	if ok {
