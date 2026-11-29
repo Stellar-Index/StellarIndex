@@ -40,6 +40,8 @@ type FXStore interface {
 type Cache interface {
 	Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
 	Get(ctx context.Context, key string) *redis.StringCmd
+	// MGet reads a value with the qualifiers written in its MULTI/EXEC as one snapshot.
+	MGet(ctx context.Context, keys ...string) *redis.SliceCmd
 	// TxPipelined writes a served value with its provenance and observed-at stamp (and composite meta) in one MULTI/EXEC so no reader sees one without the other; the freeze path extends TTLs through it too.
 	TxPipelined(ctx context.Context, fn func(redis.Pipeliner) error) ([]redis.Cmder, error)
 }
@@ -240,6 +242,10 @@ type ContributionRecord struct {
 	// Splitting a pre-filter total by post-filter weights would over-attribute dollars when outliers drop, so the
 	// sink persists this and volume_usd matches what VWAP saw.
 	SourceUSDVolume map[string]*big.Rat
+
+	// Coverage is the window coverage of the trades behind the record: when truncated, its volumes and counts are those of the
+	// covered slice only, a lower bound for the window, and the sink must store the mark with them.
+	Coverage cachekeys.WindowCoverage
 }
 
 // DivergenceRefresher keeps `div:<base>/<quote>` populated (production: [internal/divergence.Service]); ourPrice is the pair's shortest-window VWAP. RefreshPinnedPair serves a frozen pair, whose cached VWAP is the pinned last-known-good: references refresh but no verdict is reached against it.
@@ -830,12 +836,12 @@ func (o *Orchestrator) decideBucket(
 		return nil, fmt.Errorf("vwap %s %v: %w", pair.String(), window, err)
 	}
 
-	o.flushContributions(ctx, pair, window, trades, tradeUSD, weights)
+	o.flushContributions(ctx, pair, window, trades, tradeUSD, weights, coverage)
 
 	// Phase 1 anomaly evaluation BEFORE the cache write (class deviation + source count). On freeze the previous value stays in cache and a marker is emitted so flags.frozen=true.
 	// evaluateAndMaybeFreeze stands down while THIS window holds an active freeze, leaving the Phase 2 lifecycle the sole release authority.
 	stateKey := pair.String() + ":" + window.String()
-	mb := o.scoreMinutes(trades, pair, stateKey, vwap)
+	mb := o.scoreCoveredMinutes(trades, pair, stateKey, vwap, coverage)
 	if action, ok := o.evaluateAndMaybeFreeze(ctx, pair, window, mb, trades, stateKey, now); !ok {
 		_ = action
 		// Frozen: the LKG key's TTL is already refreshed; skip the write so the prior value serves.
@@ -856,19 +862,19 @@ func (o *Orchestrator) decideBucket(
 	// Evaluated BEFORE the confidence step so confidence and the freeze verdict see the SAME sample; never for multi-venue buckets.
 	var compositeRef compositeReference
 	if o.compositeReferenceEligible(pair, trades) {
-		compositeRef = o.evaluateCompositeReference(ctx, pair, window, now, vwap)
+		compositeRef = o.evaluateCompositeReference(ctx, pair, window, now, vwap, coverage)
 	} else {
 		// Retire the previous tick's verdict rather than leave it standing (clearCompositeReference).
 		o.clearCompositeReference(pair, window)
 	}
-	conf, confOK := o.computeConfidence(ctx, pair, window, vwap, mb.returns(prevForConfidence), trades, now)
+	conf, confOK := o.computeConfidence(ctx, pair, window, fullWindowVWAP(vwap, coverage), mb.returns(prevForConfidence), trades, now)
 	// source_count counts VENUES only; router routes are never a second venue (ADR-0019 amendment
 	// §2). The composite reference changes only the VERDICT, never the count.
 	if o.stepPhase2Freeze(ctx, pair, window, stateKey, now,
 		conf, confOK, distinctSourceCount(trades), vwap, compositeRef) {
 		// Refused: advance the shadow comparator so the NEXT frozen bucket scores a per-tick return
-		// (and a post-restart frozen pair is scorable from its second bucket).
-		o.frozenPrevVWAPs[stateKey] = vwap
+		// (and a post-restart frozen pair is scorable from its second bucket). A slice never becomes one.
+		o.advanceFrozenShadow(stateKey, fullWindowVWAP(vwap, coverage))
 		return nil, nil
 	}
 	// Published (or released this tick): the shadow's job is done.
@@ -881,17 +887,37 @@ func (o *Orchestrator) decideBucket(
 		score:    conf.Score,
 		confOK:   confOK,
 		// Only a published bucket becomes an edge or leg, which keeps a dust pair out of the graph.
-		edge: newEdgeQuote(pair, vwap, conf, confOK, trades),
+		edge: newEdgeQuote(pair, vwap, conf, confOK, trades, coverage),
 		leg:  o.newLegRef(pair, window, vwap, trades, proxied),
 	}
+	pub.leg.coverage = coverage
 	if err := o.publishDirect(ctx, pair, window, pub, bucketEnd, now); err != nil {
 		return nil, err
 	}
 
 	// Update the prev-VWAP comparator ONLY on successful publish. Frozen buckets advance frozenPrevVWAPs instead; keeping the pinned value as the sole comparator was the auto-unfreeze ratchet (see frozenPrevVWAPs).
-	o.setComparator(stateKey, vwap, now, bucketEnd)
-	o.prevVWAPCoverage[stateKey] = coverage
+	// A truncated bucket keeps the previous full-window comparator: a slice seeded here would score the next full window against it.
+	if v := fullWindowVWAP(vwap, coverage); v != nil {
+		o.setComparator(stateKey, v, now, bucketEnd)
+		o.prevVWAPCoverage[stateKey] = coverage
+	}
 	return pub, nil
+}
+
+// advanceFrozenShadow records a refused bucket's full-window VWAP as the frozen shadow comparator; nil (a slice) keeps the last.
+func (o *Orchestrator) advanceFrozenShadow(stateKey string, vwap *big.Rat) {
+	if vwap != nil {
+		o.frozenPrevVWAPs[stateKey] = vwap
+	}
+}
+
+// fullWindowVWAP is vwap when it read its whole window, nil for a truncated slice, which must never be compared with or stand in
+// for a full-window value (comparator, frozen shadow, triangulation divergence).
+func fullWindowVWAP(vwap *big.Rat, coverage cachekeys.WindowCoverage) *big.Rat {
+	if coverage.Truncated {
+		return nil
+	}
+	return vwap
 }
 
 // setComparator records a published bucket as the window's prev-VWAP
@@ -1656,6 +1682,7 @@ func (o *Orchestrator) flushContributions(
 	trades []canonical.Trade,
 	tradeUSD map[string]*big.Rat,
 	weights map[string]int64,
+	coverage cachekeys.WindowCoverage,
 ) {
 	if o.cfg.ContributionSink == nil {
 		return
@@ -1696,6 +1723,7 @@ func (o *Orchestrator) flushContributions(
 		ComputedAt:      o.clock().UTC(),
 		Contributions:   contributions,
 		SourceUSDVolume: sourceUSD,
+		Coverage:        coverage,
 	}); err != nil {
 		// Non-fatal to the tick (the VWAP is already published), but a
 		// lost bucket must be visible, not a Debug line.

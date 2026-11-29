@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/baseline"
+	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
@@ -79,6 +80,24 @@ func (o *Orchestrator) scoreMinutes(trades []canonical.Trade, pair canonical.Pai
 	return mb
 }
 
+// scoreCoveredMinutes is [Orchestrator.scoreMinutes] over the minutes a window's read wholly covers. A truncated window's minute at
+// or before covered_from may be partial and its rolling VWAP is a slice, so neither is an observation; with no whole minute left the
+// bucket is unscored (no step), never a slice scored against a full-window comparator. A complete window is scored exactly as before.
+func (o *Orchestrator) scoreCoveredMinutes(
+	trades []canonical.Trade, pair canonical.Pair, stateKey string, rolling *big.Rat, coverage cachekeys.WindowCoverage,
+) marginalBuckets {
+	if !coverage.Truncated {
+		return o.scoreMinutes(trades, pair, stateKey, rolling)
+	}
+	whole := make([]canonical.Trade, 0, len(trades))
+	for i := range trades {
+		if trades[i].Timestamp.Truncate(closedBucket).After(coverage.CoveredFrom) {
+			whole = append(whole, trades[i])
+		}
+	}
+	return o.scoreMinutes(whole, pair, stateKey, nil)
+}
+
 func (o *Orchestrator) bucketVWAP(trades []canonical.Trade, pair canonical.Pair) *big.Rat {
 	v, err := o.computeNormalizedVWAP(trades, pair)
 	if err != nil {
@@ -92,6 +111,10 @@ func (o *Orchestrator) bucketVWAP(trades []canonical.Trade, pair canonical.Pair)
 // a fallback comparison has elapsed 0, and with no priceable minute the rolling move against fallback stands in.
 func (mb marginalBuckets) steps(fallback *big.Rat) []priceStep {
 	if len(mb.minutes) == 0 {
+		if mb.rolling == nil {
+			// Unscorable: both sides nil read as "no prior bucket", never a freeze on a missing observation.
+			return []priceStep{{}}
+		}
 		return []priceStep{{prev: fallback, curr: mb.rolling}}
 	}
 	prev := minuteVWAP{vwap: fallback}

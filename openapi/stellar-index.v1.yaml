@@ -26083,8 +26083,10 @@ components:
             `truncated`: true when the window's trade read hit the
             server's row cap, so the oldest trades are missing and the
             value is NOT the full-window VWAP; see `covered_from`. False
-            means the whole window was read. Absent means unknown (a
-            triangulated composite does not track its legs' coverage) or
+            means the whole window was read. A triangulated composite is
+            true when any leg of the route it was priced through was
+            truncated and false only when every leg was read whole. Absent
+            means unknown (a composite with a leg of unknown coverage) or
             not a rolling-window value.
         covered_from:
           type: string
@@ -26092,8 +26094,9 @@ components:
           description: >-
             Present only with `truncated: true`. Every trade after this
             instant is in the value; trades at or before it may be
-            missing. With stablecoin-proxy legs it is the newest of the
-            capped legs' cut-off points.
+            missing. With stablecoin-proxy legs, or the legs of a
+            triangulated composite, it is the newest of the capped legs'
+            cut-off points.
         fx_rate:
           type: string
           description: >-

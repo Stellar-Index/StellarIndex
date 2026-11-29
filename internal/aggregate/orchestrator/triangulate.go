@@ -152,12 +152,12 @@ func (o *Orchestrator) resolveChainLegs(
 ) chainLegStatus {
 	var st chainLegStatus
 	for _, leg := range chain.Legs {
-		price, provenance, outcome := o.legPrice(ctx, chain, leg, window, bucketEnd)
+		price, provenance, coverage, outcome := o.legPrice(ctx, chain, leg, window, bucketEnd)
 		switch outcome {
 		case "":
 			if _, seen := quoteByPair[leg.String()]; !seen {
 				quoteByPair[leg.String()] = aggregate.Quote{
-					Pair: leg, Price: price, Confidence: legConfidence(leg), Provenance: provenance,
+					Pair: leg, Price: price, Confidence: legConfidence(leg), Provenance: provenance, Coverage: coverage,
 				}
 			}
 		case outcomeFrozenLeg:
@@ -258,15 +258,22 @@ func (o *Orchestrator) routeTarget(
 	}) {
 		return outcomeProxyPivot
 	}
-	return o.publishComposite(ctx, chain, window, composite, servedRouteCount, pathCount, corroboration, combinedConf, diverged, rerouted)
+	coverage := aggregate.ServedCoverage(routeEdges, chain.Target.Base, chain.Target.Quote, o.cfg.MaxHops, o.cfg.MinRouteConfidence, composite)
+	return o.publishComposite(ctx, chain, window, composite, coverage, servedRouteCount, pathCount, corroboration, combinedConf, diverged, rerouted)
 }
 
-// publishComposite writes a confident composite to the target's VWAP key with provenance, streams it, and records it as next tick's corroboration. rerouted marks a leg-substitution publish that cleared the floor, flagged for observability.
+// publishComposite writes a confident composite to the target's VWAP key with provenance and its legs' merged coverage (nil:
+// unknown, key deleted), streams it, and records it as next tick's corroboration. rerouted marks a leg-substitution publish that
+// cleared the floor, flagged for observability.
+//
+// Invariant: a composite built on a truncated leg is served, streamed and stored as truncated, never as a full-window value, and
+// never stands as corroboration for a full-window direct VWAP.
 func (o *Orchestrator) publishComposite(
 	ctx context.Context,
 	chain TriangulationChain,
 	window time.Duration,
 	composite *big.Rat,
+	coverage *cachekeys.WindowCoverage,
 	servedRouteCount, pathCount, corroboration int,
 	combinedConf float64,
 	diverged, rerouted bool,
@@ -311,9 +318,12 @@ func (o *Orchestrator) publishComposite(
 		p.Set(ctx, metaKey.String(), metaBody, ttl)
 		p.Set(ctx, provKey.String(), cachekeys.VWAPProvenanceTriangulated, ttl)
 		p.Set(ctx, atKey.String(), cachekeys.FormatVWAPObservedAt(bucketEnd), ttl)
-		// A composite does not track its legs' coverage: unknown, never a
-		// direct print's coverage left beneath it.
-		p.Del(ctx, covKey.String())
+		// Unknown coverage deletes the key, so a direct print's coverage is never left beneath the composite.
+		if coverage != nil {
+			p.Set(ctx, covKey.String(), cachekeys.FormatVWAPCoverage(*coverage), ttl)
+		} else {
+			p.Del(ctx, covKey.String())
+		}
 		p.Set(ctx, key.String(), value, ttl)
 		return nil
 	}); err != nil {
@@ -327,10 +337,14 @@ func (o *Orchestrator) publishComposite(
 
 	// The stream carries the value /v1/price serves at this window, on the
 	// same once-per-closed-bucket contract as the direct path.
-	o.streamBucketOnce(ctx, chain.Target, window, value, bucketEnd, nil)
+	o.streamBucketOnce(ctx, chain.Target, window, value, bucketEnd, coverage)
 
 	// The VWAP key was just written, so stamp the pair write clock the staleness gauge reads. This is the key's second writer: a target served only via its chain never reaches refreshPairWindow's stamp and would read as dead. Only here, after the value landed, with the Tick's clock.
 	o.recordPairWrite(chain.Target, o.tickNow)
+
+	if coverage != nil && coverage.Truncated {
+		return "ok"
+	}
 
 	// Corroboration input for the NEXT tick (freeze source_count via the independent corroboration count, and the divergence factor). Recorded only on a confident publish so failed or unpublished targets leave no evidence behind.
 	o.recordComposite(chain.Target, window, composite, corroboration, combinedConf, diverged)
@@ -357,6 +371,7 @@ func newEdgeQuote(
 	conf confidenceComputation,
 	confOK bool,
 	trades []canonical.Trade,
+	coverage cachekeys.WindowCoverage,
 ) aggregate.Quote {
 	return aggregate.Quote{
 		Pair: pair,
@@ -364,6 +379,7 @@ func newEdgeQuote(
 		// alias into the edge graph or the next tick.
 		Price:      new(big.Rat).Set(vwap),
 		Confidence: edgeConfidence(conf, confOK, trades),
+		Coverage:   &coverage,
 	}
 }
 
@@ -539,8 +555,9 @@ func legConfidence(leg canonical.Pair) float64 {
 	return cachedLegConfidence
 }
 
-// legPrice returns a leg's price and provenance ([aggregate.RouteLeg.Provenance]), or (nil, nil, outcomeLabel) on a recoverable miss. FX
-// legs try the forex-snap path via [Config.FXStore];
+// legPrice returns a leg's price, provenance ([aggregate.RouteLeg.Provenance]) and window coverage (nil: unknown), or an outcomeLabel
+// on a recoverable miss. An FX snap is a point quote with no window read to cap, so it is complete. FX legs try the forex-snap path via
+// [Config.FXStore];
 // misses and snaps refused by [fxSnapRejection] fall back to cached VWAP. Only a genuine snap hit carries FX provenance (USD/GBP and
 // EUR/GBP share a GBP row, which must not count as independent corroboration).
 func (o *Orchestrator) legPrice(
@@ -549,7 +566,7 @@ func (o *Orchestrator) legPrice(
 	leg canonical.Pair,
 	window time.Duration,
 	bucketEnd time.Time,
-) (*big.Rat, []string, string) {
+) (*big.Rat, []string, *cachekeys.WindowCoverage, string) {
 	if isFXLeg(leg) && o.cfg.FXStore != nil {
 		price, observedAt, source, err := o.cfg.FXStore.FXQuoteAtOrBefore(ctx, leg, bucketEnd, external.FXSources())
 		switch {
@@ -560,7 +577,7 @@ func (o *Orchestrator) legPrice(
 			reason := fxSnapRejection(o.tickClock(), observedAt, source,
 				o.cfg.CompositeReference.withDefaults().FXMaxAge)
 			if reason == "" {
-				return price, fxLegProvenance(leg), ""
+				return price, fxLegProvenance(leg), &cachekeys.WindowCoverage{}, ""
 			}
 			o.logger.Warn("triangulation: FX snap refused",
 				"chain", chain.Target.String(), "leg", leg.String(), "reason", reason)
@@ -570,15 +587,15 @@ func (o *Orchestrator) legPrice(
 				"chain", chain.Target.String(),
 				"leg", leg.String(),
 				"err", err)
-			return nil, nil, "redis_error"
+			return nil, nil, nil, "redis_error"
 		}
 		// Snap missing or refused: soft fallback to the cached VWAP —
 		// degraded, but the chain can still publish. Counter drives the
 		// dashboard / alert (>50% sustained = FX ingestion is sick).
 		obs.AggregatorFXSnapFallbackTotal.WithLabelValues(leg.String()).Inc()
 	}
-	price, outcome := o.legPriceFromCache(ctx, chain, leg, window)
-	return price, nil, outcome
+	price, coverage, outcome := o.legPriceFromCache(ctx, chain, leg, window)
+	return price, nil, coverage, outcome
 }
 
 // fxLegProvenance names the fx_quotes tickers an FX-snap price came from, excluding the USD anchor (mirrors fxSnapTickers in timescale/fx_quotes.go); USD/GBP and EUR/GBP share "fx:GBP" so the router refuses to count them as independent.
@@ -613,27 +630,37 @@ func (o *Orchestrator) legPriceFromCache(
 	chain TriangulationChain,
 	leg canonical.Pair,
 	window time.Duration,
-) (*big.Rat, string) {
+) (*big.Rat, *cachekeys.WindowCoverage, string) {
 	if o.frozenLeg(leg, window) {
-		return nil, outcomeFrozenLeg
+		return nil, nil, outcomeFrozenLeg
 	}
 	if containsPair(o.cfg.Pairs, leg) {
-		if price, ok := o.tickEdgePrice(leg, window); ok {
-			return price, ""
+		for _, q := range o.tickEdgeQuotes[window] {
+			if q.Pair.Base.Equal(leg.Base) && q.Pair.Quote.Equal(leg.Quote) {
+				return new(big.Rat).Set(q.Price), q.Coverage, ""
+			}
 		}
-		return nil, outcomeStaleLeg
+		return nil, nil, outcomeStaleLeg
 	}
+	// One MGET: the value and its coverage are written in one MULTI/EXEC, so a reader never pairs one write's value with another's stamp.
 	key := cachekeys.VWAP(leg.Base, leg.Quote, window)
-	raw, err := o.cache.Get(ctx, key.String()).Result()
-	switch {
-	case errors.Is(err, redis.Nil):
-		return nil, "missing_leg"
-	case err != nil:
+	got, err := o.cache.MGet(ctx, key.String(), cachekeys.VWAPCoverage(leg.Base, leg.Quote, window).String()).Result()
+	if err != nil {
 		o.logger.Warn("triangulation: cache get failed",
 			"chain", chain.Target.String(),
 			"leg", leg.String(),
 			"err", err)
-		return nil, "redis_error"
+		return nil, nil, "redis_error"
+	}
+	raw, present := got[0].(string)
+	if !present {
+		return nil, nil, "missing_leg"
+	}
+	var coverage *cachekeys.WindowCoverage
+	if rawCov, ok := got[1].(string); ok {
+		if c, cerr := cachekeys.ParseVWAPCoverage(rawCov); cerr == nil {
+			coverage = &c
+		}
 	}
 	price, ok := new(big.Rat).SetString(raw)
 	if !ok {
@@ -641,7 +668,7 @@ func (o *Orchestrator) legPriceFromCache(
 			"chain", chain.Target.String(),
 			"leg", leg.String(),
 			"raw", raw)
-		return nil, "parse_error"
+		return nil, nil, "parse_error"
 	}
 	// A leg VWAP parsing non-positive (e.g. a legacy zero string) must not enter the edge graph: BuildEdges rejects Sign()<=0 by nilling the whole window. Treat it as an absent leg so only this target is missing_leg.
 	if price.Sign() <= 0 {
@@ -649,9 +676,9 @@ func (o *Orchestrator) legPriceFromCache(
 			"chain", chain.Target.String(),
 			"leg", leg.String(),
 			"raw", raw)
-		return nil, "missing_leg"
+		return nil, nil, "missing_leg"
 	}
-	return price, ""
+	return price, coverage, ""
 }
 
 // inheritLegFreeze applies direct-pair freeze semantics to a target whose chain could not publish because a leg was frozen (keep the prior

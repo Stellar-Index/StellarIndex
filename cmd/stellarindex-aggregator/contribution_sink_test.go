@@ -7,6 +7,7 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate"
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/orchestrator"
+	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
@@ -55,6 +56,25 @@ func TestContributionRows_CarryTheRecordsWindow(t *testing.T) {
 // Weight and volume_usd land in NUMERIC columns and must reach them at
 // decimal precision, not float64's ~16 significant digits.
 // A USD volume above 2^53 cents and a 1/3 share both lose digits as float.
+// A truncated window's breakdown carries the mark and covered_from on every row; a complete one carries neither.
+func TestContributionRows_CarryTheWindowsTruncation(t *testing.T) {
+	from := time.Date(2026, 11, 29, 11, 58, 30, 0, time.UTC)
+	contribs := []aggregate.SourceContribution{{Source: "a", Weight: big.NewRat(1, 2), TradeCount: 1}, {Source: "b", Weight: big.NewRat(1, 2), TradeCount: 1}}
+	for _, r := range contributionRows(orchestrator.ContributionRecord{
+		Window: time.Hour, Contributions: contribs,
+		Coverage: cachekeys.WindowCoverage{Truncated: true, CoveredFrom: from},
+	}) {
+		if !r.Truncated || r.CoveredFrom == nil || !r.CoveredFrom.Equal(from) {
+			t.Errorf("truncated record row %s: truncated=%v covered_from=%v, want true %s", r.Source, r.Truncated, r.CoveredFrom, from)
+		}
+	}
+	for _, r := range contributionRows(orchestrator.ContributionRecord{Window: time.Hour, Contributions: contribs}) {
+		if r.Truncated || r.CoveredFrom != nil {
+			t.Errorf("complete record row %s carries a truncation mark", r.Source)
+		}
+	}
+}
+
 func TestContributionRows_RenderExactDecimals(t *testing.T) {
 	vol, ok := new(big.Rat).SetString("90071992547409.93") // 2^53+1 cents
 	if !ok {
