@@ -6,7 +6,7 @@
 #
 # Coverage note: this file covers every ingestion.yml alert NOT already
 # tested elsewhere —
-#   * stellarindex_ingestion_oracle_unknown_symbols is pinned by
+#   * stellarindex_ingestion_oracle_unrepresentable_symbols is pinned by
 #     ingestion_test.yml,
 #   * stellarindex_ops_job_heartbeat_stale / _no_progress are pinned by
 #     ops-job_test.yml.

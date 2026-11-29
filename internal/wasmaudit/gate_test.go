@@ -374,30 +374,34 @@ func TestGate_SorocreditChildEmittingBeforeItsAnnouncementIsChecked(t *testing.T
 	}
 }
 
-// TestGate_BlendBackstopV1Refused pins that the V1 backstop's WASM, which no
-// audit attests, refuses every blend_backstop replay reaching its range.
-func TestGate_BlendBackstopV1Refused(t *testing.T) {
+// TestGate_BlendBackstopV1Admitted pins that Backstop V1's only WASM is attested (audited against Blend's published
+// backstop_v1.0.0.wasm, byte-identical, and real V1 events): a blend_backstop replay across V1's range, and the v2.1
+// catch-up from 64,698,891 over all three backstops, are admitted, while an unattested WASM on V1 is still refused.
+func TestGate_BlendBackstopV1Admitted(t *testing.T) {
 	const (
 		v1Hash   = "62f61b32fff99f7eec052a8e573c367759f161c481a5caf0e76a10ae4617c3b4"
 		v1Ledger = 51_499_492
+		tip      = 66_000_000
 	)
 	m := mustLoad(t)
-	if _, ok := m[v1Hash]; ok {
-		t.Fatalf("manifest attests Backstop V1 WASM %s; this test pins its absence (docs/operations/wasm-audits/blend.md)", v1Hash)
+	if e, ok := m[v1Hash]; !ok || e.Role != "backstop" {
+		t.Fatalf("manifest entry for Backstop V1 WASM %s = %+v, %v; want the audited backstop (docs/operations/wasm-audits/blend.md)", v1Hash, e, ok)
 	}
 	if blend_backstop.MainnetBackstopV1 != "CAO3AGAMZVRMHITL36EJ2VZQWKYRPWMQAPDQD5YEOF3GIF7T44U4JAL3" {
 		t.Fatalf("MainnetBackstopV1 = %s", blend_backstop.MainnetBackstopV1)
 	}
 	h := &fakeHistory{byContract: map[string][]clickhouse.ContractCodeVersion{
-		blend_backstop.MainnetBackstopV2: {v(blend_backstop.BackstopGenesisLedger, hashFor(t, m, "blend"))}, // blend_backstop's audit subject
-		blend_backstop.MainnetBackstopV1: {v(v1Ledger, v1Hash)},
+		blend_backstop.MainnetBackstopV2:  {v(blend_backstop.BackstopGenesisLedger, hashFor(t, m, "blend"))}, // blend_backstop's audit subject
+		blend_backstop.MainnetBackstopV21: {v(64_698_891, hashFor(t, m, "blend"))},
+		blend_backstop.MainnetBackstopV1:  {v(v1Ledger, v1Hash)},
 	}}
-	err := Gate(context.Background(), Deps{}, h, m, []string{"blend_backstop"}, v1Ledger, v1Ledger+1_000)
-	if err == nil || !strings.Contains(err.Error(), "62f61b32") || !strings.Contains(err.Error(), blend_backstop.MainnetBackstopV1) {
-		t.Fatalf("err = %v, want refusal naming V1 %s and WASM 62f61b32", err, blend_backstop.MainnetBackstopV1)
+	for _, r := range [][2]uint32{{64_698_891, tip}, {blend_backstop.BackstopGenesisLedger, tip}, {v1Ledger, v1Ledger + 1_000}} {
+		if err := Gate(context.Background(), Deps{}, h, m, []string{"blend_backstop"}, r[0], r[1]); err != nil {
+			t.Errorf("replay [%d, %d]: %v", r[0], r[1], err)
+		}
 	}
-	// Before V1 existed the replay is V2-only and admitted.
-	if err := Gate(context.Background(), Deps{}, h, m, []string{"blend_backstop"}, v1Ledger-1_000, v1Ledger-1); err != nil {
-		t.Fatalf("pre-V1 range: %v", err)
+	h.byContract[blend_backstop.MainnetBackstopV1] = append(h.byContract[blend_backstop.MainnetBackstopV1], v(60_000_000, strings.Repeat("ab", 32)))
+	if err := Gate(context.Background(), Deps{}, h, m, []string{"blend_backstop"}, 64_698_891, tip); err == nil || !strings.Contains(err.Error(), blend_backstop.MainnetBackstopV1) {
+		t.Fatalf("err = %v, want an unattested V1 upgrade refused", err)
 	}
 }

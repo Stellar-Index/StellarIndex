@@ -43,6 +43,11 @@ func (l emisRollupLake) LendingEmissions(context.Context, string, bool) (chstore
 	return l.state, nil
 }
 
+// BackstopBackfillHistory: the backstop's Backfill flag has been cleared (funded) since before any window.
+func (l emisRollupLake) BackstopBackfillHistory(context.Context, string, time.Time, time.Time) (chstore.BackstopBackfillHistory, error) {
+	return chstore.BackstopBackfillHistory{Coverage: chstore.LendingHistoryCoverage{ThroughTime: time.Now()}, Seed: l.state.BackstopBackfill}, nil
+}
+
 // emisRollupPrice prices BLND at a constant hourly VWAP; nothing else is priced.
 type emisRollupPrice struct{ apiHistoryAdapter }
 
@@ -215,10 +220,12 @@ func emisRollupOverZone(t *testing.T, loc *time.Location, d0 time.Time, writer u
 	}); err != nil {
 		t.Fatal(err)
 	}
+	funded := false // the Blend backstop's Backfill flag, out of backfill
 	srv := v1.New(v1.Options{
 		ProtocolStats: store,
 		Explorer: emisRollupLake{ExplorerReader: er, state: chstore.LendingEmissionsState{
 			Instance: &chstore.PoolInstance{Backstop: blnt.MainnetBackstop}, EmissionToken: token, ReserveList: []string{resA, resB},
+			BackstopBackfill: &funded,
 		}},
 		Lending: store, History: emisRollupPrice{apiHistoryAdapter{s: store}}, VerifiedCurrencies: cat,
 		TokenDecimals: emisRollupDecimals{}, LakeWatermark: emisRollupWatermark{}, Cursors: emisRollupCursors(writer),

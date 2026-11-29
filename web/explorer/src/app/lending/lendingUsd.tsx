@@ -3,6 +3,8 @@ import { useSACWrappers } from '@/api/hooks';
 import { formatDecimalAmount, formatReadable } from '@/lib/format';
 import { isNativeXlmSac, shortAssetText } from '@/lib/asset-label';
 
+import { poolDisplayName } from './poolMeta';
+
 /** Reserve ids are SAC contracts; label them with the wrapped asset's code, not the C-address. */
 export function useAssetText(): (asset: string | null | undefined) => string {
   const { data: sac } = useSACWrappers();
@@ -92,16 +94,16 @@ export function exclusionGroups(
   };
 }
 
-/** "USDC (no reliable price)", or "pool CABC…1234 (pool could not be read)". */
+/** "USDC (no reliable price)", or "YieldBlox (pool could not be read)". */
 export function exclusionText(
   e: Exclusion,
-  poolName?: (p: string) => string,
+  poolName: (p: string) => string = (p) => poolDisplayName(p).text,
   assetText: (a: string) => string = shortAssetText,
 ) {
   const what = e.asset
     ? assetText(e.asset)
     : e.pool
-      ? (poolName?.(e.pool) ?? `pool ${e.pool.slice(0, 6)}…${e.pool.slice(-4)}`)
+      ? poolName(e.pool)
       : e.kind.replace(/_/g, ' ');
   return `${what} (${reasonText(e.reason)})`;
 }

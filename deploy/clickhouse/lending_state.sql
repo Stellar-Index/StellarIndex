@@ -7,7 +7,7 @@
 --
 -- lending_state_hourly holds, verbatim, the last storage entry of each Blend
 -- and BLNT pool/backstop key (ResData, ResConfig, the pool instance,
--- PoolBalance, TierPoolBalance) and of each Comet pool whose LP shares a
+-- PoolBalance, TierPoolBalance, a Blend backstop's Backfill flag) and of each Comet pool whose LP shares a
 -- backstop holds (AllRecordData, TotalShares, the instance; protocol
 -- 'comet') in every hour the key changed; entry_xdr '' is a removal.
 -- Nothing is decoded on write. Written by

@@ -10,10 +10,13 @@ pool has a configurable weight, and the spot price between any two
 tokens is a function of their reserves AND their weights. Pools
 are N-token (up to 8 in Balancer-v1; Stellar limit unconfirmed).
 
-The curated pubnet set contains Blend's BLND/USDC backstop and the
-BLNT/USDC and BLNT/XLM Comet V1.1 pools. Blend uses its
-pool as the backstop LP; BLNT V3 uses the two V1.1 LPs as
-liquidity and backstop assets.
+The curated pubnet set contains Blend's two BLND/USDC backstop pools
+(`CAS3FL6T…`, Backstop V2's, drained in the Comet pool exploit of
+25 August 2026; `CASYAKK3…`, Comet V1.1, Backstop v2.1's) and the
+BLNT/USDC and BLNT/XLM Comet V1.1 pools. Each Blend backstop names
+its LP pool in its `BToken`; BLNT V3 uses the two BLNT V1.1 LPs as
+liquidity and backstop assets. Both BLND/USDC pools' swaps price the
+same (BLND, USDC) pair.
 
 ## Topic shape — shared, not per-protocol
 

@@ -38,8 +38,8 @@ func (c *CachedLendingReader) LendingEmissionsHistory(ctx context.Context, pool 
 // The emissions history route's reasons; an exclusion's reason sets lower_bound on the stream it names.
 const (
 	emisHistV1Schedule        = "v1_emission_schedule_unverified" // V1 eps is not stored the V2 way and its scale is unverified
-	emisHistV1Backstop        = "v1_backstop_unaudited"
-	emisHistNoPool            = "backstop_claim_names_no_pool" // Blend's backstop claim (LP tokens) names no pool
+	emisHistV1Backstop        = "v1_alloc_names_no_pool"          // V1's gulp_emissions names no pool, so no per-pool split exists
+	emisHistNoPool            = "backstop_claim_names_no_pool"    // Blend's backstop claim (LP tokens) names no pool
 	emisHistTierSplit         = "tier_split_not_on_chain"
 	emisHistEPSDrift          = "stored_eps_rewritten_without_event" // BLNT pool actions rewrite eps by dust with no event
 	emisHistSeveral           = "claim_names_several_reserves"
@@ -297,6 +297,14 @@ func (s *Server) emissionsHistory(ctx context.Context, hr lendingEmissionsHistor
 		token = *view.EmissionToken
 	}
 	_, usdReason := s.emissionTokenIdentity(protocol, token)
+	var funding fundingAt // the schedule and the allocation are paid from the backstop's emissions; a claim is BLND moved
+	var dropFailed bool
+	if usdReason == "" {
+		if funding, dropFailed, err = s.backfillFunding(ctx, st.state, isBLNT, win.from, win.end); err != nil {
+			return view, flags, true, err
+		}
+		flags.Degraded = flags.Degraded || dropFailed
+	}
 	if st.decimalsUnread && usdReason == "" {
 		usdReason = exclusionPriceReadFailed // the scale is unread, not unknown: decimals_unknown would read as settled
 	}
@@ -317,11 +325,11 @@ func (s *Server) emissionsHistory(ctx context.Context, hr lendingEmissionsHistor
 	b.apply(&view)
 	s.applyEmissionsVerdicts(ctx, &view, isBLNT, &flags)
 	finishEmissionsHistory(&view)
-	walkFailed, err := s.emissionsHistoryUSD(ctx, &view, h, b, usdReason, hoursFailed, &flags)
+	walkFailed, err := s.emissionsHistoryUSD(ctx, &view, h, b, emisUSDGates{reason: usdReason, funding: funding, hoursFailed: hoursFailed}, &flags)
 	if st.decimalsUnread {
 		flags.Degraded = true
 	}
-	cut = hoursFailed || walkFailed || st.decimalsUnread || b.poolReason == emisHistWriterUnread || b.backstopReason == emisHistWriterUnread
+	cut = hoursFailed || walkFailed || dropFailed || st.decimalsUnread || b.poolReason == emisHistWriterUnread || b.backstopReason == emisHistWriterUnread
 	for _, e := range view.Excluded {
 		cut = cut || e.Reason == emisHistTipUnknown || e.Reason == earningsReasonHistoryVerdictUnread
 	}

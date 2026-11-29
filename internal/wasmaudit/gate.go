@@ -20,6 +20,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/cctp"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/chainlink_stellar"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/rozo"
@@ -219,6 +220,8 @@ func ContractSet(ctx context.Context, d Deps, source string, tip uint32) ([]stri
 		add(cctp.MainnetContracts()...)
 	case rozo.SourceName:
 		add(rozo.MainnetPaymentContracts...)
+	case pyth_onchain.SourceName:
+		add(pyth_onchain.MainnetContracts...)
 	case sorocredit.SourceName:
 		add(sorocredit.MainnetContract)
 		children, err := sorocreditEmittingChildren(ctx, d.Events, tip)
@@ -227,7 +230,7 @@ func ContractSet(ctx context.Context, d Deps, source string, tip uint32) ([]stri
 		}
 		add(children...)
 	case blend_backstop.SourceName:
-		add(blend_backstop.MainnetBackstopV2, blend_backstop.MainnetBackstopV1)
+		add(blend_backstop.MainnetBackstops()...)
 	case soroswap_router.SourceName:
 		add(soroswap_router.MainnetRouter)
 	case reflector.SourceDEX:

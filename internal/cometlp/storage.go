@@ -51,6 +51,7 @@ var curatedPools = map[string]curatedPool{
 	comet.MainnetBackstopPool: {WASMV100, 51_499_546, USDCSAC},
 	comet.MainnetBLNTUSDCPool: {WASMV110, 65_134_030, USDCSAC},
 	comet.MainnetBLNTXLMPool:  {WASMV110, 65_134_032, XLMSAC},
+	comet.MainnetBlendV21Pool: {WASMV110, 64_698_888, USDCSAC},
 }
 
 // QuoteToken returns the SAC of pool's quote leg and whether it is a dollar stablecoin, whose price is bounded by

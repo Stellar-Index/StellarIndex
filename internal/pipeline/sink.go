@@ -27,6 +27,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/liquidity_pools"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/phoenix"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/rozo"
@@ -574,6 +575,8 @@ func handleEvent(ctx context.Context, logger *slog.Logger, store *timescale.Stor
 	case redstone.UpdateEvent:
 		return persistOracle(ctx, logger, store, e.Update)
 	case chainlink_stellar.UpdateEvent:
+		return persistOracle(ctx, logger, store, e.Update)
+	case pyth_onchain.UpdateEvent:
 		return persistOracle(ctx, logger, store, e.Update)
 	case band.UpdateEvent:
 		return persistOracle(ctx, logger, store, e.Update)

@@ -47,6 +47,9 @@ func Reconstruct(row Row) (events.Event, error) {
 		Topic:          topics,
 		Value:          base64.StdEncoding.EncodeToString(row.BodyXDR),
 		OpArgs:         opArgs,
+		// soroban_events has no success column because it needs none: Capture runs only on events the
+		// dispatcher walks, and it skips failed transactions (the lake sink sets 1 for the same reason).
+		InSuccessfulContractCall: true,
 	}, nil
 }
 

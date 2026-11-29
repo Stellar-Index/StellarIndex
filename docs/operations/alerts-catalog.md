@@ -21,7 +21,7 @@ its first link must be the rule's `runbook_url` page
   | Severity | Rules | AlertManager route | Delivery |
   | --- | --- | --- | --- |
   | `page` | 74 | `receiver: chat-page` | Discord **#stellarindex-pages**, `repeat_interval` 12 h. There is **no** PagerDuty leg: nothing wakes anyone up. |
-  | `ticket` | 346 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
+  | `ticket` | 348 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
   | `informational` | 13 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
 
   **`informational` is not a low-priority ticket.** Nothing files a
@@ -61,8 +61,10 @@ its first link must be the rule's `runbook_url` page
 | `stellarindex_ingestion_decode_error_ratio_high` | `increase(source_decode_errors_total[1h]) / increase(source_matched_events_total[1h])` per source | > 0.5% with ≥ 10 failures in the hour, for 15 min | ticket | [decode-errors](runbooks/ingestion.md#stellarindex_ingestion_decode_error_ratio_high) |
 | `stellarindex_decoder_panicked` | `decoder_panics_total` (raw value) | > 0; that event shape drops until a fixed binary ships | page | [decoder-panicked](runbooks/ingestion.md#stellarindex_decoder_panicked) |
 | `stellarindex_source_amount_degraded` | `source_amount_degraded_total` (raw value, excluding `field="settled_amount_extra_legs"`) | > 0; the NULL amount under-reports sums until re-derived | ticket | [source-amount-degraded](runbooks/ingestion.md#stellarindex_source_amount_degraded) |
-| `stellarindex_ingestion_oracle_unknown_symbols` | `increase(source_unknown_symbols_total[25h])` | > 0 for 30 min (kept as `raw:`) | informational | [oracle-unknown-symbols](runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unknown_symbols) |
-| `stellarindex_ingestion_oracle_unrepresentable_symbols` | `increase(source_unrepresentable_symbols_total[25h])` | > 0 for 30 min (slot dropped, no row) | ticket | [oracle-unknown-symbols](runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unrepresentable_symbols) |
+| `stellarindex_ingestion_oracle_unrepresentable_symbols` | `increase(source_unrepresentable_symbols_total[25h])` | > 0 for 30 min (slot dropped, no row) | ticket | [oracle-unrepresentable-symbols](runbooks/ingestion-events.md#stellarindex_ingestion_oracle_unrepresentable_symbols) |
+| `stellarindex_oracle_stream_unmapped` | `max by (source) (oracle_unmapped_streams{job="stellarindex_aggregator"})` (unacknowledged unmapped registry rows) | > 0 for 1 min, `keep_firing_for: 15m` (bridges a restart); one per source; clears on acknowledge | ticket | [oracle-stream-unmapped](runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped) |
+| `stellarindex_oracle_stream_new_mapped` | `increase(oracle_stream_first_seen_total{mapped="true"}[25h])` by source, plus a first-series arm | > 0 for 1 min; lapses after 25 h | informational | [oracle-stream-new-mapped](runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped) |
+| `stellarindex_oracle_stream_registry_stale` | `time() - oracle_stream_registry_last_success_unix{job="stellarindex_aggregator"}` | > 1200 s for 10 min (no success in 30 min) | ticket | [oracle-stream-registry-stale](runbooks/ingestion-events.md#stellarindex_oracle_stream_registry_stale) |
 | `stellarindex_ingestion_discovery_drops` | `increase(stellarindex_discovery_dropped_hits_total[10m])` | > 0 sustained 10 min | informational | [discovery-drops](runbooks/ingestion.md#stellarindex_ingestion_discovery_drops) |
 | `stellarindex_served_value_drift` | `served_value_ok == 0` | 26 h (two daily runs) | ticket | [served-value-drift](runbooks/data-freshness.md#stellarindex_served_value_drift) |
 | `stellarindex_served_value_check_stale` | `time() - served_value_last_run_unix` | > 48 h for 1 h, or never existed | ticket | [served-value-drift](runbooks/data-freshness.md#stellarindex_served_value_check_stale) |
@@ -666,7 +668,7 @@ does this belong in the quiet channel and nowhere louder?
 - `needs-delivery`: should reach a human with no delivered alert covering
   it. Promote to `ticket` and remove from this register.
 
-Counts as of 2026-11-28: 13 rules — 13 `silent-correct`, 0 `needs-delivery`.
+Counts as of 2026-11-29: 13 rules — 13 `silent-correct`, 0 `needs-delivery`.
 
 <!-- informational-register:begin -->
 
@@ -679,9 +681,9 @@ Counts as of 2026-11-28: 13 rules — 13 `silent-correct`, 0 `needs-delivery`.
 | `stellarindex_host_cpu_high` | infra | One host above 90% CPU for 10 min: runaway process or undersized box. | `silent-correct` — expected during backfills; the consequences that matter are delivered (`stellarindex_host_down`, `stellarindex_systemd_unit_failed`, `stellarindex_worker_panicked`). |
 | `stellarindex_host_memory_high` | infra | One host above 90% memory for 10 min; OOMKill risk (Postgres `shared_buffers` usual culprit). | `silent-correct` — an OOMKill surfaces as `stellarindex_systemd_unit_failed` or `stellarindex_worker_panicked`, both delivered. |
 | `stellarindex_ingestion_discovery_drops` | ingestion | The SEP-41 discovery sink dropped hits for 10 min (recorder pressure or full buffer). | `silent-correct` — self-healing: a dropped contract re-appears on its next event; the hard-failure twin is `stellarindex_ingestion_discovery_record_failures`. |
-| `stellarindex_ingestion_oracle_unknown_symbols` | ingestion | An indexed oracle published a symbol or feed_id with no canonical mapping; kept under `raw:<symbol>`, needs a mapping and a replay. | `silent-correct` — a source listing a new token is routine and loses no data. Contrast `oracle_unrepresentable_symbols` (ticket): that slot is dropped with no row written. |
 | `stellarindex_lending_collateral_price_jump` | aggregator | A lending collateral asset's on-chain price moved more than 10% against its trailing 24h VWAP in one closed 5-minute window, or its latest Reflector DEX round sits more than 10% from that VWAP. | `silent-correct` — a shadow detector while its false-positive rate is measured; nothing served or written depends on it, and a served flag is a later decision. |
 | `stellarindex_lending_collateral_price_jump_read_errors` | aggregator | The shadow price-jump detector's own reads kept failing for 15 min; some collateral assets have no observation. | `silent-correct` — only the shadow detector loses coverage; the Postgres faults behind it have their own delivered storage alerts. |
+| `stellarindex_oracle_stream_new_mapped` | pricing-coverage | An oracle started publishing a stream (source, contract, asset, quote) whose asset and quote we already map. | `silent-correct` — nothing is broken and the data is captured; an unmapped new stream is the delivered `stellarindex_oracle_stream_unmapped` (ticket). |
 | `stellarindex_price_divergence_warning` | divergence | Aggregated price over 5% from the reference for 10 min. | `silent-correct` — two-tier by design: `stellarindex_price_divergence_critical` (ticket, 10%) is delivered. |
 | `stellarindex_stellar_archive_publish_fail` | stellar | stellar-core failed to publish a checkpoint to our history archive. | `silent-correct` — cannot fire: nothing emits `stellarindex_stellar_archive_publish_errors_total` and r1 publishes no history archive. Re-triage when the Phase-3 emitter lands (ADR-0004). |
 | `stellarindex_timescale_compression_lag` | storage | Chunks uncompressed 24 h past `compress_after` plus a `schedule_interval`: policy or scheduler misfiring. | `silent-correct` — the consequence is delivered (`stellarindex_zfs_pool_low_space` ticket, `stellarindex_zfs_pool_critical_space` page) and the root cause is `stellarindex_timescale_job_failures_climbing`. If that one goes silent, this one must not. |

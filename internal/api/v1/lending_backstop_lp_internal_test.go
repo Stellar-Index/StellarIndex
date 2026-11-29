@@ -10,6 +10,7 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/Stellar-Index/StellarIndex/internal/cometlp"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/comet"
 )
 
@@ -101,6 +102,26 @@ func TestLPValueView_BLNTUSDCGolden(t *testing.T) {
 		if v.PoolDepleted || str(v.PoolQuoteBalance) != "3891.9029596" {
 			t.Errorf("P=%s pool facts %+v", tc.price, v)
 		}
+	}
+}
+
+// The Blend v2.1 backstop's LP tier (8,955.2686249 of CASYAKK3's LP) takes the same floor headline: its USDC exit payout,
+// 7,338.4185711, at min(1, P), a lower bound; the headline is that floor truncated to cents.
+func TestLPValueView_BlendV21BackstopGolden(t *testing.T) {
+	rd, b := lpFixtureRead(t, comet.MainnetBlendV21Pool, blend.MainnetBackstopV21)
+	if b.String() != "89552686249" {
+		t.Fatalf("v2.1 backstop LP = %s", b)
+	}
+	qp := lpQuote("1")
+	v, usd := lpValueView(comet.MainnetBlendV21Pool, rd, b, qp, lpPrices(qp, true))
+	if str(v.FloorQuote) != "7338.4185711" || str(v.Floor) != "7338.4185711" || v.QuoteToken != cometlp.USDCSAC || !v.QuotePriceLowerBound {
+		t.Errorf("v2.1 floor = %+v", v)
+	}
+	if str(v.Method) != "floor" || !v.LowerBound || v.Marked != nil || v.PoolDepleted {
+		t.Errorf("headline = %+v, want the floor as a lower bound", v)
+	}
+	if usd == nil || usd.FloatString(7) != "7338.4100000" {
+		t.Errorf("headline = %v, want 7338.41", usd)
 	}
 }
 

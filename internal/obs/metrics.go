@@ -275,6 +275,7 @@ func registerAppMetricsTail() {
 		// Belongs beside SourceUnknownSymbolsTotal; registered here because registerAppMetrics sits on
 		// the funlen ceiling (docs/contributing/add-metric.md). TestHandler_ExposesMetrics scrapes for it.
 		SourceUnrepresentableSymbolsTotal,
+		SourceUnpersistedEventsTotal,
 
 		// Served-tier shutdown-loss counter, the Postgres twin of ChLiveSinkLedgersTotal{outcome="dropped"}.
 		SinkUndrainedRowsTotal,
@@ -1066,6 +1067,15 @@ var SourceUnknownSymbolsTotal = prometheus.NewCounterVec(
 		Help: "Asset slots in a decoded oracle event whose symbol/feed id isn't in the canonical allow-list; recorded verbatim as raw:<symbol> rows rather than dropped.",
 	},
 	[]string{"source"},
+)
+
+// SourceUnpersistedEventsTotal counts recognised contract events a decoder deliberately stores nowhere, by topic.
+var SourceUnpersistedEventsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "stellarindex_source_unpersisted_events_total",
+		Help: "Recognised contract events a decoder matches but writes to no table (config, alias and admin events), by source and topic. The dispatcher and the projector each count their own decode.",
+	},
+	[]string{"source", "event"},
 )
 
 // ExternalPollerPollsTotal counts PollOnce calls by outcome (success, empty, error, skipped, idle); alert on a zero success rate for sources expected to contribute.

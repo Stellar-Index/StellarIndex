@@ -97,8 +97,11 @@ func TestEmissionStreamKeys_MatchContractKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(refs) != 5 {
-		t.Fatalf("blend keys = %d, want 4 EmisData + 1 BEmisData", len(refs))
+	if len(refs) != 6 {
+		t.Fatalf("blend keys = %d, want 4 EmisData + 1 BEmisData + the backstop's Backfill", len(refs))
+	}
+	if r := refs[testDataKey(t, backstop, testSym("Backfill"))]; r.kind != emisKindBackfill {
+		t.Errorf("Backfill ref = %+v", r)
 	}
 	if r := refs[testDataKey(t, pool, testEnumKey("EmisData", testU32(3)))]; r.kind != emisKindReserve || r.id != 3 {
 		t.Errorf("EmisData(3) ref = %+v", r)

@@ -462,8 +462,8 @@ func TestCapture_FourTopics(t *testing.T) {
 }
 
 // TestReconstruct_RoundTripsCapture proves Capture to Reconstruct is loss-free for the fields decoders need
-// (ContractID, OpIndex, TxHash, Topic[0..N], Value, OpArgs); ID, TransactionIndex and InSuccessfulContractCall are
-// unused by decoders and not captured.
+// (ContractID, OpIndex, TxHash, Topic[0..N], Value, OpArgs); ID and TransactionIndex are not captured, and
+// InSuccessfulContractCall comes back true (only successful transactions reach Capture).
 func TestReconstruct_RoundTripsCapture(t *testing.T) {
 	t.Parallel()
 
@@ -502,6 +502,9 @@ func TestReconstruct_RoundTripsCapture(t *testing.T) {
 
 	if roundTripped.Type != "contract" {
 		t.Errorf("Type = %q, want contract", roundTripped.Type)
+	}
+	if !roundTripped.InSuccessfulContractCall {
+		t.Error("InSuccessfulContractCall = false, want true")
 	}
 	if roundTripped.Ledger != original.Ledger {
 		t.Errorf("Ledger = %d, want %d", roundTripped.Ledger, original.Ledger)

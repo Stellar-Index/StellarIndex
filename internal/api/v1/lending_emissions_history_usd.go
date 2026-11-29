@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"cmp"
 	"context"
 	"math/big"
 	"time"
@@ -211,6 +212,8 @@ type emisUSDInput struct {
 	res   map[uint32]*emisRows
 	alloc emisRows
 	tier  map[string]*emisRows
+	// funding refuses schedule and allocation buckets the backstop did not fund; nil when all are funded.
+	funding fundingAt
 }
 
 func claimRows(day, hour []timescale.EmissionClaimBucket) (emisRows, map[uint32]*emisRows) {
@@ -339,11 +342,50 @@ func scheduleSpan(segs []emissionSegment, win emissionsHistoryWindow, see func(l
 	}
 }
 
+// emisUSDGates is what may refuse the history's USD: reason refuses every stream (the identity gate or an unread scale),
+// funding refuses buckets of the schedule and the allocation (nil: all funded), hoursFailed the 1d rows' hourly read.
+type emisUSDGates struct {
+	reason      string
+	funding     fundingAt
+	hoursFailed bool
+}
+
+// maskUnfunded leaves the buckets funding refuses out of a stream's total, each counted unpriced under its reason. why
+// is the reason the total gives when nothing of it was valued.
+func maskUnfunded[L any, P usdLegs[L]](bs []usdSum[L, P], start func(j int) time.Time, width time.Duration, funding fundingAt) (total usdSum[L, P], reasons []string, why string) {
+	reasons = make([]string, len(bs))
+	for j := range bs {
+		at := start(j)
+		if r := funding(at, at.Add(width)); r != "" {
+			reasons[j] = r
+			if why == "" || r == emissionBackfillUnread {
+				why = r
+			}
+			n := bs[j].priced + bs[j].unpriced
+			bs[j] = usdSum[L, P]{unpriced: n}
+			total.unpriced += n
+			continue
+		}
+		total.add(&bs[j])
+	}
+	return total, reasons, why
+}
+
+// fundedTotalReason: a total that valued some funded bucket is served, a lower bound over the unfunded ones; one that
+// valued none gives the funding reason.
+func fundedTotalReason[L any, P usdLegs[L]](total *usdSum[L, P], why string) string {
+	if total.priced > 0 {
+		return ""
+	}
+	return why
+}
+
 // emissionsHistoryUSD values every available stream in USD through revenue's walk: one read of the emission token's hourly
 // series over the hours carrying an amount, once the token passes the protocol-token identity gate (reason ""). At 1d
 // the rows are valued from h.Hours, read in the same snapshot; hoursFailed means that read failed. walkFailed: the price
 // walk failed or was cut short.
-func (s *Server) emissionsHistoryUSD(ctx context.Context, v *LendingEmissionsHistoryView, h timescale.LendingEmissionsHistory, b emissionsBounds, reason string, hoursFailed bool, flags *Flags) (walkFailed bool, err error) {
+func (s *Server) emissionsHistoryUSD(ctx context.Context, v *LendingEmissionsHistoryView, h timescale.LendingEmissionsHistory, b emissionsBounds, g emisUSDGates, flags *Flags) (walkFailed bool, err error) {
+	reason, hoursFailed := g.reason, g.hoursFailed
 	v.PriceMaxAgeHours = int(lendingUSDHourlyPriceMaxAge / time.Hour)
 	hourly := h
 	if b.pool.width != time.Hour {
@@ -367,6 +409,7 @@ func (s *Server) emissionsHistoryUSD(ctx context.Context, v *LendingEmissionsHis
 		rowSeries.reason = emisUSDHoursUnread
 	}
 	walkFailed = u.degraded || u.reason == exclusionPriceReadFailed
+	in.funding = g.funding
 	if err := valueEmissionSchedule(ctx, v, in, u, b.pool); err != nil {
 		return walkFailed, err
 	}
@@ -395,11 +438,18 @@ func valueEmissionSchedule(ctx context.Context, v *LendingEmissionsHistoryView, 
 		if err != nil {
 			return err
 		}
-		line.USD = emisOneUSD(&total, u.reason, false, v.Reserves.LowerBound)
+		lineWhy, why := u.reason, make([]string, len(bs))
+		if in.funding != nil && u.reason == "" {
+			start := func(j int) time.Time { return win.from.Add(time.Duration(j) * win.width) }
+			total, why, lineWhy = maskUnfunded(bs, start, win.width, in.funding)
+			lineWhy = fundedTotalReason(&total, lineWhy)
+		}
+		line.USD = emisOneUSD(&total, lineWhy, false, v.Reserves.LowerBound)
 		line.USD.Approximate = approx && line.USD.AmountUSD != nil
 		for j := range line.Points {
 			p := &line.Points[j]
-			p.USD = emisOneUSD(&bs[int(time.Time(p.T).Sub(win.from)/win.width)], u.reason, false, false)
+			k := int(time.Time(p.T).Sub(win.from) / win.width)
+			p.USD = emisOneUSD(&bs[k], cmp.Or(why[k], u.reason), false, false)
 			p.USD.Approximate = approx && p.USD.AmountUSD != nil
 		}
 	}
@@ -440,11 +490,17 @@ func valueEmissionRows(v *LendingEmissionsHistoryView, in emisUSDInput, u reserv
 	}
 	if ba := &v.BackstopAlloc; ba.Available {
 		total, bs, bad := valueEmisBuckets[emisUSDTwo](in.alloc.b, in.alloc.h, u, width)
+		totalWhy, why := u.reason, make([]string, len(bs))
+		if in.funding != nil && u.reason == "" {
+			start := func(j int) time.Time { return in.alloc.b[j].start }
+			total, why, totalWhy = maskUnfunded(bs, start, width, in.funding)
+			totalWhy = fundedTotalReason(&total, totalWhy)
+		}
 		for j := range ba.Points {
-			ba.Points[j].USD = emisTwoUSD(&bs[j], u.reason, bad[j], false)
+			ba.Points[j].USD = emisTwoUSD(&bs[j], cmp.Or(why[j], u.reason), bad[j], false)
 			markTwoUnread(&ba.Points[j].USD, in.alloc.c[j])
 		}
-		usd := emisTwoUSD(&total, u.reason, anyTrue(bad), ba.LowerBound)
+		usd := emisTwoUSD(&total, totalWhy, anyTrue(bad), ba.LowerBound)
 		markTwoUnread(&usd, in.alloc.total())
 		ba.USD = &usd
 	}

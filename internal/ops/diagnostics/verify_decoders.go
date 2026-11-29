@@ -23,6 +23,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/chainlink_stellar"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/comet"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/phoenix"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/sdex"
@@ -332,6 +333,8 @@ func buildVerifyDispatcher(oracle config.OracleConfig, protocolContractSeeds map
 	} else {
 		fmt.Fprintln(os.Stderr, "verify-decoders: skip chainlink-stellar — oracle.chainlink_stellar.cache_contract empty")
 	}
+	decoders = append(decoders, pyth_onchain.NewDecoder())
+	registered = append(registered, pyth_onchain.SourceName)
 	if oracle.Band.StandardReferenceContract != "" {
 		callDecoders = append(callDecoders, band.NewDecoder(oracle.Band.StandardReferenceContract))
 		registered = append(registered, band.SourceName)
@@ -367,6 +370,8 @@ func summariseEvent(ev consumer.Event, ledger uint32) string {
 	case redstone.UpdateEvent:
 		return fmt.Sprintf("oracle ledger=%d asset=%s", ledger, e.Update.Asset.String())
 	case chainlink_stellar.UpdateEvent:
+		return fmt.Sprintf("oracle ledger=%d asset=%s", ledger, e.Update.Asset.String())
+	case pyth_onchain.UpdateEvent:
 		return fmt.Sprintf("oracle ledger=%d asset=%s", ledger, e.Update.Asset.String())
 	case band.UpdateEvent:
 		return fmt.Sprintf("oracle ledger=%d asset=%s", ledger, e.Update.Asset.String())
