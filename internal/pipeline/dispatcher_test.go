@@ -16,6 +16,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/chainlink_stellar"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/comet"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 )
@@ -229,6 +230,10 @@ func oracleSourceFixtures() map[string]oracleSourceFixture {
 			oracle:             config.OracleConfig{ChainlinkStellar: config.ChainlinkStellarOracleConfig{CacheContract: realisticCStrkey}},
 			resolutionSeconds:  chainlink_stellar.DefaultResolutionSeconds,
 			enabledSourceNames: []string{chainlink_stellar.SourceName},
+		},
+		pyth_onchain.SourceName: {
+			resolutionSeconds:  pyth_onchain.DefaultResolutionSeconds,
+			enabledSourceNames: []string{pyth_onchain.SourceName},
 		},
 		band.SourceName: {
 			oracle:             config.OracleConfig{Band: config.BandOracleConfig{StandardReferenceContract: realisticCStrkey}},

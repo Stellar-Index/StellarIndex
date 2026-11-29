@@ -35,6 +35,10 @@ const (
 // lines are a part of pool_claims, and summing both would count those claims twice.
 var protocolEmissionStreams = [...]string{emisRowSchedule, emisRowPoolClaims, emisRowAllocBackstop, emisRowAllocPool, emisRowTierClaims}
 
+// backstopFunded are the streams paid from the backstop's emissions, which its Backfill flag can leave unfunded. A claim
+// is BLND that moved, so it always counts.
+var backstopFunded = map[string]bool{emisRowSchedule: true, emisRowAllocBackstop: true, emisRowAllocPool: true}
+
 // emisHistoryStream is the /emissions/history stream a stored stream comes from, the key of its coverage's unavailable.
 var emisHistoryStream = map[string]string{
 	emisRowSchedule: emisStreamReserves, emisRowPoolClaims: emisStreamPoolClaims, emisRowAllocBackstop: emisStreamBackstopAlloc,
@@ -83,6 +87,8 @@ type LendingProtocolEmissionAmounts struct {
 	Amount           *string `json:"amount"`
 	AmountLowerBound bool    `json:"amount_lower_bound"`
 	AmountReason     *string `json:"amount_reason"`
+	// CreditedUnfunded: base units credited while the backstop was in backfill, with no emitter BLND; never in amount.
+	CreditedUnfunded *string `json:"credited_unfunded"`
 	// Approximate: some tokens summed are an approximate schedule's (BLNT's, rebuilt to dust); not a lower bound.
 	Approximate bool `json:"approximate"`
 }
@@ -130,8 +136,9 @@ func protocolEmissionsSpan(in protocolEmissionsInput) (floor, through time.Time,
 // emisStreamAcc is one stream's window being summed.
 type emisStreamAcc struct {
 	usd, amount     *big.Rat
-	serving         int  // valued pools inside the window serving the stream
-	usdLeft, amtOut bool // a row was left out of amount_usd, of amount
+	credit          *big.Rat // unfunded_credit rows' tokens, kept out of amount
+	serving         int      // valued pools inside the window serving the stream
+	usdLeft, amtOut bool     // a row was left out of amount_usd, of amount
 	usdLB, amountLB bool
 	approx          bool
 }
@@ -179,6 +186,9 @@ func (a *emisStreamAcc) wire(covered int, tokenReason string) LendingProtocolEmi
 		} else {
 			out.AmountReason = strRef(protocolEmissionsReadFailed)
 		}
+	}
+	if s, ok := ratExactDecimal(ratOrZero(a.credit)); ok && tokenReason == "" {
+		out.CreditedUnfunded = &s
 	}
 	return out
 }
@@ -291,6 +301,10 @@ func (f *emisWindowFold) group(g timescale.LendingEmissionsUSDBucketSum, verdict
 		}
 		a.usdLB, a.amountLB = true, true
 	}
+	if g.USDReason != nil && backstopFunded[g.Stream] && (*g.USDReason == emissionUnfundedCredit || *g.USDReason == emissionBackfillUnread) {
+		f.groupUnfunded(a, g)
+		return
+	}
 	if !emisAdd(&a.amount, &g.Amount) {
 		f.exclude(g.Pool, g.Stream, protocolEmissionsReadFailed, &rows, true)
 		a.usdLeft, a.amtOut = true, true
@@ -298,6 +312,19 @@ func (f *emisWindowFold) group(g timescale.LendingEmissionsUSDBucketSum, verdict
 	}
 	a.approx = a.approx || g.Approximate
 	f.groupUSD(a, g, verdict)
+}
+
+// groupUnfunded keeps tokens not known to be funded out of amount: credit is summed apart, an unread flag's tokens are
+// left out with amount a lower bound. Neither is valued.
+func (f *emisWindowFold) groupUnfunded(a *emisStreamAcc, g timescale.LendingEmissionsUSDBucketSum) {
+	rows, unread := g.Rows, *g.USDReason == emissionBackfillUnread
+	a.usdLeft = true
+	if unread || !emisAdd(&a.credit, &g.Amount) {
+		f.exclude(g.Pool, g.Stream, *g.USDReason, &rows, true)
+		a.amtOut = true
+		return
+	}
+	f.exclude(g.Pool, g.Stream, *g.USDReason, &rows, false)
 }
 
 func (f *emisWindowFold) groupUSD(a *emisStreamAcc, g timescale.LendingEmissionsUSDBucketSum, verdict string) {

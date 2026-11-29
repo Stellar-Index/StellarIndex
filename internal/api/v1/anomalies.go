@@ -450,7 +450,7 @@ func (s *Server) handleDivergenceSeries(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, out, Flags{})
 		return
 	}
-	// Requested spelling first; the store serves the first spelling with rows, never a mix of two configured markets.
+	// Requested spelling first; the store reads the first spelling with rows plus only those siblings that are the same market.
 	points, err := s.Divergences.ListDivergenceSeries(r.Context(), sourceStatsAliases(base), sourceStatsAliases(quote), days)
 	if err != nil {
 		if clientAborted(r, err) {

@@ -176,6 +176,7 @@ var projRoutes = []projRoute{
 	{typeName: "reflector.UpdateEvent", table: "oracle_updates", kind: "reflector.update", disp: reconciledByKind},
 	{typeName: "redstone.UpdateEvent", table: "oracle_updates", kind: "redstone.update", disp: reconciledByKind},
 	{typeName: "chainlink_stellar.UpdateEvent", table: "oracle_updates", kind: "chainlink_stellar.update", disp: reconciledByKind},
+	{typeName: "pyth_onchain.UpdateEvent", table: "oracle_updates", kind: "pyth_onchain.update", disp: reconciledByKind},
 	{typeName: "band.UpdateEvent", table: "oracle_updates", disp: reconciledByCensus},
 
 	// ── census / ContractCall census ──
@@ -735,8 +736,9 @@ func TestCatalogue_RecognitionPinsMatchDecoderIdentity(t *testing.T) {
 	}
 }
 
-// Only redstone consumes events.Event.OpArgs, so only it may read the wide op_args_xdr column.
-// The sep41 pair streaming the CAP-67 firehose must keep needsOpArgs false, or the lake read regrows the OOM profile.
+// Only redstone and pyth-onchain consume events.Event.OpArgs, so only they may read the wide op_args_xdr
+// column. The sep41 pair streaming the CAP-67 firehose must keep needsOpArgs false, or the lake read regrows
+// the OOM profile.
 func TestCatalogue_OpArgsOnlyForRedstone(t *testing.T) {
 	cfg := testConfigWithAllSources()
 	cfg.Supply.WatchedSEP41Contracts = testWatchedSEP41
@@ -755,6 +757,12 @@ func TestCatalogue_OpArgsOnlyForRedstone(t *testing.T) {
 			sawRedstone = true
 			if !src.needsOpArgs {
 				t.Error("redstone must set needsOpArgs (its decoder zips feed_ids from op args)")
+			}
+			continue
+		}
+		if src.name == "pyth-onchain" {
+			if !src.needsOpArgs {
+				t.Error("pyth-onchain must set needsOpArgs (spot vs EMA comes from the push call's definitions)")
 			}
 			continue
 		}

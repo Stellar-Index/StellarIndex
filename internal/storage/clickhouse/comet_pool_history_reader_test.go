@@ -64,8 +64,8 @@ func TestLendingPrefixes_CometCapturesExactKeys(t *testing.T) {
 		}
 		seen[e.Pool+"/"+e.Kind] = true
 	}
-	if len(seen) != 9 {
-		t.Errorf("fixture covered %d pool keys, want 9", len(seen))
+	if want := 3 * len(cometlp.Pools()); len(seen) != want { // Instance, AllRecordData and TotalShares of every curated pool
+		t.Errorf("fixture covered %d pool keys, want %d", len(seen), want)
 	}
 	for name, key := range map[string]string{
 		"AllTokenVec": testDataKey(t, testBLNTUSDCPool, testUnitKey("AllTokenVec")),

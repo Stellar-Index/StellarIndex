@@ -1,6 +1,9 @@
 package blend_backstop
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/Stellar-Index/StellarIndex/internal/consumer"
 	"github.com/Stellar-Index/StellarIndex/internal/dispatcher"
 	"github.com/Stellar-Index/StellarIndex/internal/events"
@@ -22,15 +25,19 @@ func NewDecoder() *Decoder { return &Decoder{} }
 // Compile-time check that *Decoder satisfies dispatcher.Decoder.
 var _ dispatcher.Decoder = (*Decoder)(nil)
 
-// backstopContracts is the set of contract C-strkeys this decoder claims: the V2 singleton and the V1 deployment before it (a
-// backfill range may replay either). A redeploy is operator-visible, so a hard-coded set is right.
+// backstopContracts is the set of contract C-strkeys this decoder claims: V1, V2 and v2.1 (a backfill range may replay any).
+// A redeploy is operator-visible, so a hard-coded set is right.
 var backstopContracts = map[string]struct{}{
-	MainnetBackstopV2: {},
-	MainnetBackstopV1: {},
+	MainnetBackstopV21: {},
+	MainnetBackstopV2:  {},
+	MainnetBackstopV1:  {},
 }
 
+// MainnetBackstops is the decoder's backstop set, sorted: every enumeration of Blend backstops reads it so none can drift.
+func MainnetBackstops() []string { return slices.Sorted(maps.Keys(backstopContracts)) }
+
 // IsBackstopContract reports whether id is one of the known Blend
-// Backstop contracts on Stellar mainnet (V1 or V2).
+// Backstop contracts on Stellar mainnet (V1, V2 or v2.1).
 func IsBackstopContract(id string) bool {
 	_, ok := backstopContracts[id]
 	return ok

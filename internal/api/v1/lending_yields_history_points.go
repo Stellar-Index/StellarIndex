@@ -29,6 +29,9 @@ type LendingYieldHistoryPoint struct {
 	EmissionsTokens           *string `json:"emissions_tokens"`
 	EmissionsTokensLowerBound bool    `json:"emissions_tokens_lower_bound"`
 	EmissionsTokensReason     *string `json:"emissions_tokens_reason"`
+	// EmissionsTokensFundingReason: the tokens include backstop credit with no emitter BLND behind it (unfunded_credit),
+	// or whether they do is not known (backfill_unread); /lending/protocols keeps such credit out of amount.
+	EmissionsTokensFundingReason *string `json:"emissions_tokens_funding_reason"`
 	// EmissionsUSD is those tokens as the rollup valued them, hour by hour at an unthinned price, under the source
 	// exclusions in force at EmissionsValuedAt: a later exclusion change re-values the day on the rollup's next cycle.
 	EmissionsUSD      *string   `json:"emissions_usd"`
@@ -254,6 +257,9 @@ func (e yieldHistoryEmissions) valued(p *LendingYieldHistoryPoint, rows []timesc
 		p.EmissionsTokensLowerBound = p.EmissionsTokensLowerBound || r.StreamLowerBound
 		p.EmissionsLowerBound = p.EmissionsLowerBound || r.StreamLowerBound || r.LowerBound
 		p.EmissionsApproximate = p.EmissionsApproximate || r.Approximate
+		if why := strOrNone(r.USDReason); (why == emissionUnfundedCredit && p.EmissionsTokensFundingReason == nil) || why == emissionBackfillUnread {
+			p.EmissionsTokensFundingReason = strRef(why) // an unknown funding outranks a known credit: the tokens may hold more
+		}
 		switch {
 		case usdReason != "":
 		case e.verdicts[strOrNone(r.EmissionToken)] != "":

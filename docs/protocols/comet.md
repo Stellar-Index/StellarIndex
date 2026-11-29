@@ -22,7 +22,7 @@ status: current
 >   verification is the upkeep loop for admitting future deployments.
 > - **Last verified:** 2026-11-15 (source: `internal/sources/comet`;
 >   WASM audit `docs/operations/wasm-audits/comet.md`).
-> - **Gate status:** ✅ **GATED (curated three-pool allowlist; gate shipped 2026-07-08 —
+> - **Gate status:** ✅ **GATED (curated four-pool allowlist; gate shipped 2026-07-08 —
 >   CS-026 closed; comet was the last ungated source). Rows captured
 >   before 2026-07-08 predate the gate and were not retroactively
 >   re-verified.**
@@ -42,6 +42,7 @@ as liquidity and backstop assets.
 | Role | Contract | WASM hash |
 |---|---|---|
 | Blend BLND/USDC backstop | `CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM` | `8abc28913035c07411ed5d134e6bfeab4723d97ddd4d1a22a0605d35c94d1a36` |
+| Blend v2.1 BLND/USDC backstop (Comet v1.1.0, from ledger 64,698,888) | `CASYAKK3SHDN6S2E6IUOBVRXT3KKPVQCVQO4GNBDTVE6XZQQMW4UMIHE` | `d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687` |
 | BLNT/USDC Comet V1.1 pool | `CDQMIKIHKA5UY3FQJ2UDTLNX3GOPD3GPNZWSPTOBVOHEUMQJQXOPC7Y3` | `d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687` |
 | BLNT/XLM Comet V1.1 pool | `CA5HX3D47PQZWC2E7VWXCKH4534P2NOJEOIXAWU47MI4QV2FQUYY3FLC` | `d735c3395f59510172cf5cf838823a1389b97cfec6bf24e580e9bd77d2b3e687` |
 

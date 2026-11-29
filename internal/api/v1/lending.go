@@ -60,6 +60,7 @@ type lendingAtReader interface {
 type LendingPool struct {
 	Protocol          string   `json:"protocol"`
 	Pool              string   `json:"pool"`
+	Name              string   `json:"name,omitempty"` // the cached reserves view's sanitised on-chain name; omitted with no summary
 	Auctions24h       int64    `json:"auctions_24h"`
 	AuctionsTotal     int64    `json:"auctions_total"`
 	UniqueUsers30d    int64    `json:"unique_users_30d"`
@@ -224,6 +225,7 @@ func (s *Server) attachLendingSummaries(rows []LendingPool, vintage *dataVintage
 			continue
 		}
 		rows[i].Summary = summarizeReserves(res.view)
+		rows[i].Name = poolName(res.instance)
 		vintage.note(at)
 		flags.Stale = flags.Stale || res.flags.Stale || cacheStale
 		flags.Degraded = flags.Degraded || res.flags.Degraded

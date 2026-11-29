@@ -3737,6 +3737,7 @@ paths:
                           properties:
                             protocol:            { type: string }
                             pool:                { type: string }
+                            name:                { type: string, maxLength: 64, description: "On-chain label set by the pool's deployer; not verified. Sanitised as `LendingPoolConfig.name` and taken from the cached reserves view, so omitted while `summary` is null and when the pool has no name." }
                             auctions_24h:        { type: integer, format: int64 }
                             auctions_total:      { type: integer, format: int64 }
                             unique_users_30d:    { type: integer, format: int64 }
@@ -4258,6 +4259,7 @@ paths:
                     emissions_tokens: '25920000000'
                     emissions_tokens_lower_bound: false
                     emissions_tokens_reason: null
+                    emissions_tokens_funding_reason: null
                     emissions_usd: '25.40'
                     emissions_valued_at: '2026-07-02T01:05:00Z'
                     emissions_apr: '0.1573'
@@ -4277,6 +4279,7 @@ paths:
                     emissions_tokens: null
                     emissions_tokens_lower_bound: false
                     emissions_tokens_reason: days_not_valued
+                    emissions_tokens_funding_reason: null
                     emissions_usd: null
                     emissions_valued_at: null
                     emissions_apr: null
@@ -6114,7 +6117,10 @@ paths:
         size (supplied for `supply`, borrowed for `borrow`, at the
         `/reserves` price and decimals), a decimal string at 4 dp
         (`0.1577` = 15.77%); `"0.0000"` for an ended stream. It is null with
-        `emissions_apr_reason` when `usd_per_day` is null (that reason),
+        `emissions_apr_reason` when `usd_per_day` is null (that reason;
+        `unfunded_credit` when the pool's backstop is in backfill, so its
+        streams are credit with no emitter BLND behind them;
+        `backfill_unread` when that flag is not read, so funding is unknown),
         the reserve is not read (`reserve_unread`), the side has no USD
         price (`side_unpriced`), the side is empty (`side_empty`) or the
         side is under $1 (`side_dust`), where the ratio measures rounding,
@@ -6215,9 +6221,9 @@ paths:
                                 archived: { type: boolean }
                                 tokens_per_day: { type: string, description: "Emission-token base units per day, exact; \"0\" once ended." }
                                 usd_per_day: { type: [string, "null"], description: "tokens_per_day at the current price, 2 dp; null with usd_reason." }
-                                usd_reason: { type: [string, "null"], enum: [unpriced, decimals_unknown, price_scale_mismatch, emission_token_unread, emission_token_unverified, null] }
+                                usd_reason: { type: [string, "null"], enum: [unpriced, decimals_unknown, price_scale_mismatch, emission_token_unread, emission_token_unverified, unfunded_credit, backfill_unread, null] }
                                 emissions_apr: { type: [string, "null"], description: "usd_per_day x 365 / the side's current USD size, 4 dp; \"0.0000\" once ended." }
-                                emissions_apr_reason: { type: [string, "null"], enum: [unpriced, decimals_unknown, price_scale_mismatch, emission_token_unread, emission_token_unverified, reserve_unread, side_unpriced, side_empty, side_dust, null] }
+                                emissions_apr_reason: { type: [string, "null"], enum: [unpriced, decimals_unknown, price_scale_mismatch, emission_token_unread, emission_token_unverified, unfunded_credit, backfill_unread, reserve_unread, side_unpriced, side_empty, side_dust, null] }
                               required: [token_id, asset, side, eps, expiration, last_update, live, archived]
                           backstop:
                             type: array
@@ -6232,7 +6238,7 @@ paths:
                                 archived: { type: boolean }
                                 tokens_per_day: { type: string, description: "Emission-token base units per day, exact; \"0\" once ended." }
                                 usd_per_day: { type: [string, "null"], description: "tokens_per_day at the current price, 2 dp; null with usd_reason." }
-                                usd_reason: { type: [string, "null"], enum: [unpriced, decimals_unknown, price_scale_mismatch, emission_token_unread, emission_token_unverified, null] }
+                                usd_reason: { type: [string, "null"], enum: [unpriced, decimals_unknown, price_scale_mismatch, emission_token_unread, emission_token_unverified, unfunded_credit, backfill_unread, null] }
                               required: [tier, eps, expiration, last_update, live, archived]
                           claims:
                             type: object
@@ -6330,7 +6336,8 @@ paths:
         `backstop_emissions` kept for the backstop and `pool_emissions`
         passed to the pool. BLNT's event has no per-tier split
         (`tier_split_reason: tier_split_not_on_chain`). Blend V1 is null
-        (`v1_backstop_unaudited`).
+        (`v1_alloc_names_no_pool`: V1's `gulp_emissions` names no pool);
+        `v1_backstop_unaudited` is deprecated and no longer served.
 
         `backstop_claims` is BLNT's backstop `claim` per tier: `blnt_amount`
         (emission-token base units), `lp_amount` (backstop LP-token base
@@ -6576,7 +6583,7 @@ paths:
                             type: object
                             properties:
                               available: { type: boolean }
-                              unavailable_reason: { type: [string, "null"], enum: [v1_backstop_unaudited, null] }
+                              unavailable_reason: { type: [string, "null"], enum: [v1_alloc_names_no_pool, v1_backstop_unaudited, null] }
                               served_through: { $ref: "#/components/schemas/LendingEmissionServedThrough" }
                               lower_bound: { type: boolean }
                               tier_split_available: { type: boolean }
@@ -7273,8 +7280,9 @@ paths:
       tags: [analytics]
       summary: Cross-reference divergence board (ADR-0019).
       description: |
-        The current divergence board, one entry per (asset, quote) pair:
-        our VWAP beside the latest comparison against each external
+        The current divergence board, one entry per (asset, quote) market:
+        two identities of one asset (`native`, `crypto:XLM`) appear as two
+        entries only when they are two markets with their own price. Our VWAP beside the latest comparison against each external
         reference (CoinGecko / Chainlink / Reflector DEX·CEX·FX /
         Redstone / Band) over the trailing window, from
         `divergence_observations`, with
@@ -7388,7 +7396,10 @@ paths:
         (`divergence.threshold_pct`) — the band a chart shades;
         omitted when the deployment has none configured (draw no
         band). `?pair=` is `<asset_id>~<quote_id>` (the markets slug
-        convention); `?days=` ∈ {1, 7, 30} (default 7) — other values
+        convention); the series is one market: the requested identity's
+        rows (or the first of `native` / `crypto:XLM` / the XLM SAC with
+        rows), merged with another identity's only where those are the
+        same comparisons, never with a market priced on its own. `?days=` ∈ {1, 7, 30} (default 7) — other values
         return 400, as does a leg that is not a valid asset id. 200 +
         empty `points` when the reader isn't wired or the pair has no
         observations in the window. 404 `price-withheld` when
@@ -18430,7 +18441,7 @@ components:
           description: "A base must have accrued within the base slack before the window opened: an hour or a 24th of the window, whichever is longer (24h: 1h, 7d: 7h, 30d: 30h). Without one, the first state inside the window is the base. `base_state_before_window`: the reserve's state at the window's start is older than the slack and no second state lies inside the window; it is never used, as it would average periods before the window. `no_base_state_in_window`: the reserve has no state before the window at all and only one inside it."
         realised_apy: { type: [string, "null"], description: "(r1/r0)^(1/years) − 1: display only, never summed (`apy_convention`)." }
         emissions_apr: { type: [string, "null"], description: "The side's current emission stream in USD a year over the side's current USD size, as `/v1/lending/pools/{pool}/emissions` serves it; `0.0000` only when the pool's stream list was read whole and holds no stream for this side." }
-        emissions_apr_reason: { type: [string, "null"], description: "Why `emissions_apr` is null: the `/emissions` reasons, plus `emission_price_thin_market` (a display-only price values nothing), `reserve_list_unread` and `emission_stream_undecodable` (a stream may exist), `emission_stream_unmapped`, `emissions_read_failed`, `emissions_timed_out`, and `blend_v1_emission_storage_unverified` on Blend V1." }
+        emissions_apr_reason: { type: [string, "null"], description: "Why `emissions_apr` is null: the `/emissions` reasons, plus `emission_price_thin_market` (a display-only price values nothing), `reserve_list_unread` and `emission_stream_undecodable` (a stream may exist), `emission_stream_unmapped`, `emissions_read_failed`, `emissions_timed_out`, `unfunded_credit` (the backstop is in backfill: credited, unfunded emissions are not yield), `backfill_unread` (that flag is not read, so funding is unknown), and `blend_v1_emission_storage_unverified` on Blend V1." }
         emissions_tokens_per_1000usd_year: { type: [string, "null"], description: "Emission tokens a year per 1,000 USD of the side, at the token's decimals: free of the emission token's price. Null when its decimals or the side's USD size are unknown." }
         net_yield: { type: [string, "null"], description: "realised_apr + emissions_apr (supply) or emissions_apr − realised_apr (borrow); higher is better. Null without a realised rate." }
         net_basis: { type: string, enum: [realised_base_current_emissions], description: "The net adds the realised base over the span to the emission rate in force now, not the window's average; a rate changed inside the window is not detected (`emission_rate_is_current_not_window_average`)." }
@@ -18509,13 +18520,14 @@ components:
         emissions_tokens: { type: [string, "null"], description: "Emission-token base units scheduled to the side that day, from the rollup. `0` only on a stored day whose writer is verified." }
         emissions_tokens_lower_bound: { type: boolean, description: "The stored day's stream is a floor (its exclusions)." }
         emissions_tokens_reason: { type: [string, "null"], description: "`not_valued`, `days_not_valued`, `valuation_stale`, `history_unverified`, `history_verdict_stale`, `history_verdict_unread`, `emission_stream_unmapped`, `emissions_read_failed`, `emissions_timed_out`, or the stream's unavailable reason (for example `v1_emission_schedule_unverified`)." }
+        emissions_tokens_funding_reason: { type: [string, "null"], enum: [unfunded_credit, backfill_unread, null], description: "Set when `emissions_tokens` include credit the pool's backstop issued while in backfill with no emitter BLND behind it (`unfunded_credit`), or when whether they do is not known (`backfill_unread`). The tokens are kept as the schedule credited them; `/lending/protocols` keeps such credit out of `amount`. Null for a funded day." }
         emissions_usd: { type: [string, "null"], description: "The tokens as the rollup valued them, 2 dp. Null with `emissions_apr_reason` when a price was refused (for example `price_withheld` for a thin market) or the token is not the protocol's verified one." }
         emissions_valued_at: { type: [string, "null"], format: date-time, description: "When the rollup last valued the day's rows: `emissions_usd` reflects the source exclusions in force then. An exclusion changed later re-values the day on the rollup's next cycle. Null when no USD is served or none was recorded." }
         emissions_apr: { type: [string, "null"], description: "`emissions_usd` × 365 ÷ the side's USD at the day's close; `0.0000` on a stored zero day only over a valued side." }
-        emissions_apr_reason: { type: [string, "null"], description: "The tokens' reason, a price refusal, or the side's (also on a stored zero day): `reserve_unread`, `side_unpriced`, `side_empty`, `side_dust` (under $1), `no_price_within_bound`." }
+        emissions_apr_reason: { type: [string, "null"], description: "The tokens' reason, a price refusal, or the side's (also on a stored zero day): `reserve_unread`, `side_unpriced`, `side_empty`, `side_dust` (under $1), `no_price_within_bound`, `unfunded_credit` (the backstop was in backfill that day: credit, not yield), `backfill_unread` (its flag for that day is not read)." }
         emissions_lower_bound: { type: boolean, description: "Some hours of the day were unpriced, or the stream is a floor: the APR never overstates." }
         emissions_approximate: { type: boolean, description: "The stored schedule is approximate (BLNT's, rebuilt to dust)." }
-      required: [t, realised_from, realised_to, realised_span_seconds, realised_apr, realised_apr_reason, realised_apy, utilization, utilization_at, utilization_reason, emissions_tokens, emissions_tokens_lower_bound, emissions_tokens_reason, emissions_usd, emissions_valued_at, emissions_apr, emissions_apr_reason, emissions_lower_bound, emissions_approximate]
+      required: [t, realised_from, realised_to, realised_span_seconds, realised_apr, realised_apr_reason, realised_apy, utilization, utilization_at, utilization_reason, emissions_tokens, emissions_tokens_lower_bound, emissions_tokens_reason, emissions_tokens_funding_reason, emissions_usd, emissions_valued_at, emissions_apr, emissions_apr_reason, emissions_lower_bound, emissions_approximate]
     LendingBadDebtReserve:
       type: object
       description: One reserve's bad-debt parts and the d-token identity moved = covered + socialised + repaid + outstanding.
@@ -18721,18 +18733,18 @@ components:
         from_day: '2026-11-14'
         through_day: '2026-11-20'
         streams:
-          reserve_schedule: { amount_usd: '412.37', lower_bound: false, usd_reason: null, amount: '941484000000.0000000', amount_lower_bound: false, amount_reason: null, approximate: false }
-          pool_claims: { amount_usd: '96.10', lower_bound: true, usd_reason: null, amount: '219406000000', amount_lower_bound: false, amount_reason: null, approximate: false }
-          backstop_alloc_backstop: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, approximate: false }
-          backstop_alloc_pool: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, approximate: false }
-          backstop_claims: { amount_usd: null, lower_bound: true, usd_reason: stream_unavailable, amount: null, amount_lower_bound: true, amount_reason: stream_unavailable, approximate: false }
+          reserve_schedule: { amount_usd: '412.37', lower_bound: false, usd_reason: null, amount: '941484000000.0000000', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          pool_claims: { amount_usd: '96.10', lower_bound: true, usd_reason: null, amount: '219406000000', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          backstop_alloc_backstop: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          backstop_alloc_pool: { amount_usd: '0.00', lower_bound: false, usd_reason: null, amount: '0', amount_lower_bound: false, amount_reason: null, credited_unfunded: '0', approximate: false }
+          backstop_claims: { amount_usd: null, lower_bound: true, usd_reason: stream_unavailable, amount: null, amount_lower_bound: true, amount_reason: stream_unavailable, credited_unfunded: null, approximate: false }
         excluded:
           - { pool: CDVQVKOY2YSXS2IC7KN6MNASSHPAO7UN2UR2ON4OI2SKMFJNVAILDX7G, stream: pool_claims, reason: no_price_within_bound, count: 1 }
           - { pool: CDVQVKOY2YSXS2IC7KN6MNASSHPAO7UN2UR2ON4OI2SKMFJNVAILDX7G, stream: backstop_claims, reason: backstop_claim_names_no_pool, count: null }
     LendingProtocolEmissionAmounts:
       type: object
       description: "One stream's window: `amount_usd` is the exact USD sum of the stored days rounded once to cents, `amount` the exact base-unit sum. Each is null with its reason when nothing of it can be summed; never `\"0.00\"` for days that were not valued. A covered day with no stored row had nothing, so a window of such days is an exact zero."
-      required: [amount_usd, lower_bound, usd_reason, amount, amount_lower_bound, amount_reason, approximate]
+      required: [amount_usd, lower_bound, usd_reason, amount, amount_lower_bound, amount_reason, credited_unfunded, approximate]
       properties:
         amount_usd:  { type: [string, "null"], description: "USD of the stream's tokens, each hour at that hour's emission-token price." }
         lower_bound: { type: boolean, description: "True when `excluded` names anything of this stream or of a pool as a whole: `amount_usd` is a floor." }
@@ -18746,6 +18758,7 @@ components:
           type: [string, "null"]
           enum: [not_valued, stream_unavailable, all_excluded, emission_token_mixed, emission_token_not_stored, emission_token_decimals_unknown, emissions_read_failed, null]
           description: "Why `amount` is null: as `usd_reason`, or the block cannot name one emission token for its rows (`emission_token` is then null), which nulls every stream's `amount` while the USD is summed as usual: `emission_token_mixed` the rows are in different tokens, `emission_token_not_stored` a row names no token, `emission_token_decimals_unknown` a row names its token but not its decimals."
+        credited_unfunded: { type: [string, "null"], description: "Base units credited while the pool's backstop was in backfill (`unfunded_credit` rows, named in `excluded`): credit with no emitter BLND behind it, never in `amount` or `amount_usd`. Rows whose flag was unread (`backfill_unread`) are in neither and bound `amount`. Null when `amount` cannot name one token or no pool serves the stream." }
         approximate: { type: boolean, description: "True when some tokens summed are an approximate schedule's (BLNT's, rebuilt from events to dust); not a lower bound." }
     LendingProtocolEmissionsExclusion:
       type: object
@@ -18861,8 +18874,8 @@ components:
         lower_bound: { type: boolean, description: "Some tokens are left out: an unpriced hour, or (stream and line totals) the stream's own lower bound." }
         usd_reason:
           type: [string, "null"]
-          description: "Why nothing is valued. `emission_token_unread`: the pool's emission token is not read (always for Blend V1, whose storage layout is unverified). `emission_token_unverified`: the token is not the SAC of the protocol's verified token (BLND for Blend, BLNT for BLNT), matched by code and issuer, never code alone. `no_price_within_bound`: no hour carrying tokens had a price. `amount_unread`: none of the bucket's amounts were decoded (some unread makes it a lower bound instead). `reads_disagree`: a `1d` bucket's hours carry more than it, or none of it, so none of it is valued rather than more than its tokens support. `hourly_read_failed`: the hourly read behind `1d` buckets failed; the tokens are served, the schedule is still valued. Otherwise the price series' refusal: `unpriced`, `decimals_unknown`, `price_scale_mismatch`, `withheld` (a scam-flagged issuer, an operator withholding, or a thin market), `price_read_failed`."
-          enum: [emission_token_unread, emission_token_unverified, no_price_within_bound, amount_unread, reads_disagree, hourly_read_failed, unpriced, decimals_unknown, price_scale_mismatch, withheld, price_read_failed, null]
+          description: "Why nothing is valued. `emission_token_unread`: the pool's emission token is not read (always for Blend V1, whose storage layout is unverified). `emission_token_unverified`: the token is not the SAC of the protocol's verified token (BLND for Blend, BLNT for BLNT), matched by code and issuer, never code alone. `unfunded_credit`: the pool's backstop was in backfill in that bucket and the emitter's drop has not paid it, so its schedule and allocation are credit with no emitter BLND behind them (claims are BLND that moved and are valued). `backfill_unread`: whether the backstop was in backfill (or its drop) is not read for that bucket, so nothing is valued on a guess. `no_price_within_bound`: no hour carrying tokens had a price. `amount_unread`: none of the bucket's amounts were decoded (some unread makes it a lower bound instead). `reads_disagree`: a `1d` bucket's hours carry more than it, or none of it, so none of it is valued rather than more than its tokens support. `hourly_read_failed`: the hourly read behind `1d` buckets failed; the tokens are served, the schedule is still valued. Otherwise the price series' refusal: `unpriced`, `decimals_unknown`, `price_scale_mismatch`, `withheld` (a scam-flagged issuer, an operator withholding, or a thin market), `price_read_failed`."
+          enum: [emission_token_unread, emission_token_unverified, unfunded_credit, backfill_unread, no_price_within_bound, amount_unread, reads_disagree, hourly_read_failed, unpriced, decimals_unknown, price_scale_mismatch, withheld, price_read_failed, null]
       required: [priced_hours, unpriced_hours, price_carried_hours, lower_bound, usd_reason]
     LendingEmissionUSD:
       description: "Emission tokens in USD, each hour at that hour's price, summed exactly and rounded once to cents; null with `usd_reason` when nothing could be valued. Zero tokens are `0.00` whatever the price."
@@ -19021,6 +19034,7 @@ components:
         known field is present; on a config-history item only the fields
         its event set.
       properties:
+        name:               { type: string, maxLength: 64, description: "The pool's on-chain name: an on-chain label set by the pool's deployer; not verified. Served from the instance's `Name` entry with invalid UTF-8 and every non-printable character (controls, bidi and other format characters, non-ASCII spaces) removed, outer spaces trimmed, capped at 64 characters. Omitted when absent or empty after cleaning, and on config-history items." }
         oracle:             { type: string, description: Price oracle contract C-strkey. }
         admin:              { type: string, description: "Pool admin address (on `set_admin`, the new admin)." }
         backstop_take_rate: { type: string, description: "Backstop's share of accrued interest, raw integer at `config_decimals`." }

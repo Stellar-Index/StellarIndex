@@ -28,6 +28,7 @@ const NONE: Amounts = {
   amount: null,
   amount_lower_bound: false,
   amount_reason: 'not_valued',
+  credited_unfunded: null,
   approximate: false,
 };
 
@@ -235,6 +236,26 @@ describe('LendingProtocolEmissions', () => {
       expect.stringContaining('accurate to dust'),
     );
     expect(within(s).getByTestId('emissions-approx')).toBeInTheDocument();
+  });
+
+  it('shows unfunded credit as its own line, outside the token total', async () => {
+    serve(
+      block(
+        win({
+          reserve_schedule: exact('2.00', '20000000', {
+            credited_unfunded: '400000000',
+          }),
+        }),
+      ),
+      'blend',
+    );
+    renderPanel('blend');
+    const s = await screen.findByTestId('emissions-blend');
+    fireEvent.click(await screen.findByRole('button', { name: 'BLND' }));
+    const line = within(s).getByTestId('emissions-credited');
+    expect(line).toHaveTextContent('credited, not funded');
+    expect(line).toHaveTextContent('40');
+    expect(within(s).getAllByTestId('emissions-credited')).toHaveLength(1);
   });
 
   it('says figures are unavailable when degraded', async () => {

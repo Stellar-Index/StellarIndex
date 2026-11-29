@@ -205,7 +205,7 @@ func TestLendingEmissionsHistory_BlendV1(t *testing.T) {
 		t.Fatalf("query = %+v", lr.q)
 	}
 	if got.Reserves.Available || *got.Reserves.UnavailableReason != "v1_emission_schedule_unverified" || got.Reserves.LowerBound ||
-		got.BackstopAlloc.Available || *got.BackstopAlloc.UnavailableReason != "v1_backstop_unaudited" ||
+		got.BackstopAlloc.Available || *got.BackstopAlloc.UnavailableReason != "v1_alloc_names_no_pool" ||
 		*got.BackstopClaims.UnavailableReason != "backstop_claim_names_no_pool" || got.EmissionToken != nil {
 		t.Fatalf("v1 view = %+v", got)
 	}

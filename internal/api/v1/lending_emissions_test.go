@@ -21,6 +21,24 @@ type stubEmissionsExplorer struct {
 	*stubExplorerReader
 	state  clickhouse.LendingEmissionsState
 	tiered *bool
+	// flips is the backstop's Backfill history, ascending; nil serves the state's flag as in force before any window.
+	flips []clickhouse.BackstopBackfillChange
+}
+
+func (e *stubEmissionsExplorer) BackstopBackfillHistory(_ context.Context, _ string, from, to time.Time) (clickhouse.BackstopBackfillHistory, error) {
+	h := clickhouse.BackstopBackfillHistory{Coverage: clickhouse.LendingHistoryCoverage{ThroughTime: time.Now()}, Seed: e.state.BackstopBackfill}
+	if e.flips != nil {
+		h.Seed = nil
+	}
+	for _, f := range e.flips {
+		switch {
+		case !f.CloseTime.After(from):
+			h.Seed = f.Value
+		case !f.CloseTime.After(to):
+			h.Changes = append(h.Changes, f)
+		}
+	}
+	return h, nil
 }
 
 func (e *stubEmissionsExplorer) LendingEmissions(_ context.Context, _ string, tiered bool) (clickhouse.LendingEmissionsState, error) {
@@ -66,8 +84,9 @@ func getEmissions(t *testing.T, srv *v1.Server, pool string, want int) v1.Lendin
 
 func emissionStreams(t *testing.T, future uint64) clickhouse.LendingEmissionsState {
 	asset := mkCStrkey(t, 3)
+	funded := false // a Blend backstop out of backfill, as V2's Backfill entry reads
 	return clickhouse.LendingEmissionsState{
-		Instance: &clickhouse.PoolInstance{Backstop: blnt.MainnetBackstop}, EmissionToken: mkCStrkey(t, 9),
+		Instance: &clickhouse.PoolInstance{Backstop: blnt.MainnetBackstop}, EmissionToken: mkCStrkey(t, 9), BackstopBackfill: &funded,
 		ReserveList: []string{asset},
 		Reserves: []clickhouse.ReserveEmission{
 			{TokenID: 0, Asset: asset, Side: clickhouse.EmissionSideBorrow, Data: clickhouse.EmissionData{EPS: 1, Expiration: 1_000, LastTime: 900}},

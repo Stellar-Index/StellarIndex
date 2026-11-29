@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
@@ -47,6 +48,7 @@ type LendingReserveConfigView struct {
 
 // LendingPoolConfigView is a pool's PoolConfig and admin; a config-history item carries only the fields its event set.
 type LendingPoolConfigView struct {
+	Name             *string `json:"name,omitempty"` // the deployer's unverified label, sanitised by poolName
 	Oracle           *string `json:"oracle,omitempty"`
 	Admin            *string `json:"admin,omitempty"`
 	BackstopTakeRate *string `json:"backstop_take_rate,omitempty"`
@@ -97,6 +99,46 @@ func poolStatusLabel(status uint32, version blend.PoolVersion) *string {
 	return &poolStatusLabels[status]
 }
 
+// poolNameMaxRunes caps a served on-chain pool name; the contract bounds only the transaction size.
+const poolNameMaxRunes = 64
+
+// blankRunes are printable code points that render as nothing (Hangul fillers, the braille blank).
+var blankRunes = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true, 0x2800: true}
+
+// poolName is the instance's deployer-set name made safe to transport: invalid UTF-8, non-printable runes (control, bidi and
+// other format characters, non-ASCII spaces), blank-rendering runes and combining marks with no base dropped, outer spaces
+// trimmed, capped at poolNameMaxRunes; "" unless a letter or digit is left.
+func poolName(inst *clickhouse.PoolInstance) string {
+	if inst == nil {
+		return ""
+	}
+	var b strings.Builder
+	n, prev, legible := 0, ' ', false
+	for _, r := range strings.TrimSpace(strings.ToValidUTF8(inst.Name, "")) {
+		if !keepPoolNameRune(r, prev) {
+			continue
+		}
+		if n == poolNameMaxRunes {
+			break
+		}
+		b.WriteRune(r)
+		n, prev = n+1, r
+		legible = legible || unicode.IsLetter(r) || unicode.IsNumber(r)
+	}
+	if !legible {
+		return ""
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// keepPoolNameRune keeps r when it is printable, not blank-rendering, and, for a combining mark, follows a non-space rune.
+func keepPoolNameRune(r, prev rune) bool {
+	if !unicode.IsPrint(r) || blankRunes[r] {
+		return false
+	}
+	return !unicode.Is(unicode.M, r) || !unicode.IsSpace(prev)
+}
+
 func poolConfigView(inst *clickhouse.PoolInstance, version blend.PoolVersion) *LendingPoolConfigView {
 	if inst == nil {
 		return nil
@@ -104,6 +146,7 @@ func poolConfigView(inst *clickhouse.PoolInstance, version blend.PoolVersion) *L
 	c := inst.Config
 	rate, maxPos, status := u32String(c.BstopRate), c.MaxPositions, c.Status
 	return &LendingPoolConfigView{
+		Name:   nonEmptyPtr(poolName(inst)),
 		Oracle: nonEmptyPtr(c.Oracle), Admin: nonEmptyPtr(inst.Admin), BackstopTakeRate: &rate, MaxPositions: &maxPos,
 		MinCollateral: bigString(c.MinCollateral), Status: &status, StatusLabel: poolStatusLabel(status, version),
 	}

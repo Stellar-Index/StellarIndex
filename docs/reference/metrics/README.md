@@ -312,6 +312,16 @@ Gauge. Emitted by the aggregator only; 0 until its first successful run.
 
 Alert: `stellarindex_oracle_stream_registry_stale`, runbook [oracle-stream-registry-stale](../../operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_registry_stale).
 
+### `stellarindex_source_unpersisted_events_total`
+
+Counter, labels `source`, `event`.
+
+Contract events a decoder recognises but stores in no table: today the `pyth-onchain` consumer's
+`entry_configured`, `alias_bound`, `push_skipped`, TWAP and admin events. The events stay in the
+lake; this counts them so a burst of reconfiguration is visible. The dispatcher and the projector
+each count their own decode, so in parallel mode a series can read up to twice the event count.
+Informational; no alert.
+
 ### `stellarindex_source_unrepresentable_symbols_total`
 
 Counter, label `source`.
