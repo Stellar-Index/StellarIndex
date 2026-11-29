@@ -385,6 +385,18 @@ Gauge, label `source`.
 
 Unix-seconds timestamp at which the poller loop for a source started in this process. `stellarindex_external_poller_last_success_unix` has no series until the first success, so this is what lets `stellarindex_external_poller_never_succeeded` see a poller that has only ever answered `error`, `empty` or `idle`.
 
+### `stellarindex_issuer_nav_as_of_unix`
+
+Gauge, labels `source`, `symbol`.
+
+Unix seconds of the valuation date of the newest NAV an issuer NAV poller read per series: Spiko's NAV `day` (midnight UTC), Etherfuse's `calculatedAt`. Unset until the first read. `time() - <gauge>` is the NAV's age; `/v1/rwa/assets` refuses a NAV past five days. Alerted by `stellarindex_issuer_nav_stale` (4 days).
+
+### `stellarindex_issuer_nav_reported_supply`
+
+Gauge, labels `source`, `symbol`.
+
+Whole tokens the issuer reports outstanding on Stellar for a series (Etherfuse `blockchains[].totalSupply` for `stellar`). A cross-check beside our on-chain `circulating_supply`; never served as supply. Spiko's `/totals` is not split by network, so it has no series here.
+
 ### `stellarindex_external_fx_last_quote_unix`
 
 Gauge, label `source`.

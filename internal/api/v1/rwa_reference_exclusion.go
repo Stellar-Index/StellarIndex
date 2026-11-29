@@ -31,10 +31,11 @@ type rwaRefVerdict struct {
 }
 
 // rwaJudgedReferences is the only way a build reads the reference snapshot: every reference an exclusion covers, or that an
-// unread set cannot clear, moves out of byFeed and fundNAV into the withheld maps. The cached snapshot stays unjudged.
+// unread set cannot clear, moves out of byFeed, fundNAV and issuerNAV into the withheld maps, and the issuer NAVs' FX rates are
+// read through the judged FX path. The cached snapshot stays unjudged.
 func (s *Server) rwaJudgedReferences(ctx context.Context, snap rwaReferences) (rwaReferences, []rwaRefVerdict) {
 	set, judge, unread := s.exclusionSnapshot(ctx)
-	verdicts := make([]rwaRefVerdict, 0, len(snap.byFeed)+len(snap.fundNAV))
+	verdicts := make([]rwaRefVerdict, 0, len(snap.byFeed)+len(snap.fundNAV)+len(snap.issuerNAV))
 	judgeAll := func(refs map[string]rwaReference) (map[string]rwaReference, map[string]rwaWithheldRef) {
 		kept, withheld := refs, map[string]rwaWithheldRef(nil)
 		for key, ref := range refs {
@@ -53,6 +54,8 @@ func (s *Server) rwaJudgedReferences(ctx context.Context, snap rwaReferences) (r
 	}
 	snap.byFeed, snap.withheldFeed = judgeAll(snap.byFeed)
 	snap.fundNAV, snap.withheldNAV = judgeAll(snap.fundNAV)
+	snap.issuerNAV, snap.withheldIssuerNAV = judgeAll(snap.issuerNAV)
+	snap.fxUSD = s.rwaIssuerNAVFX(ctx, snap.issuerNAV)
 	return snap, verdicts
 }
 

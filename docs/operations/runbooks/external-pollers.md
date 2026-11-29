@@ -90,9 +90,17 @@ Run the shared log grep and decode the latest error:
 
 `(time() - stellarindex_external_poller_last_success_unix{source="exchangeratesapi"}) > 7200` (2 h), `for: 10m`, P3. Poll interval is 1 h, the plan's refresh; the plan's 10,000 calls a month are shared with another service, so never poll faster. Causes: API down or throttling, access key expired, monthly quota exhausted, or lost outbound HTTPS. Check and fix as [`stellarindex_external_poller_stale`](#stellarindex_external_poller_stale) with `<source>` = `exchangeratesapi`.
 
+## stellarindex_external_poller_stale_issuer_nav
+
+`(time() - stellarindex_external_poller_last_success_unix{source=~"spiko|etherfuse"}) > 7200` (2 h), `for: 10m`, ticket. The issuer's keyless NAV API failed every poll for a whole hourly cycle. `/v1/rwa/assets` keeps serving the last NAV read (its `as_of` shows the age) and refuses it past five days, so nothing wrong is served meanwhile. Causes: the issuer's API is down or changed shape (`malformed response` in the indexer log), or lost outbound HTTPS. Check `sum by (outcome) (increase(stellarindex_external_poller_polls_total{source="<source>"}[1h]))` and the log; a changed shape needs a poller fix, not a retry.
+
+## stellarindex_issuer_nav_stale
+
+`(time() - stellarindex_issuer_nav_as_of_unix) > 345600` (4 days), `for: 1h`, ticket. The poller reaches the API, but the newest NAV for one series values a day more than four days ago; `/v1/rwa/assets` labels it `stale` and refuses it at five days (`reference_expired`), after which the row falls to the listing price, labelled as such, once the NAV leaves the 7-day window. Check the series on the issuer's API (Spiko: `/v0/net-asset-values/<symbol>/latest`; Etherfuse: `/lookup/stablebonds`, `endOfLifeAt` for a matured bond). A matured bond publishes no NAV by design: remove its binding in `internal/rwa/issuer_nav.go`.
+
 ## stellarindex_external_poller_never_succeeded
 
-`stellarindex_external_poller_started_unix` older than the source's staleness budget (30 min; 2 h for `tiingo` and `exchangeratesapi`; 12 h for `ecb`) with no `stellarindex_external_poller_last_success_unix` series, `for: 10m`, ticket. The poller has run since the process started without one successful poll, so the staleness alerts have nothing to judge.
+`stellarindex_external_poller_started_unix` older than the source's staleness budget (30 min; 2 h for `tiingo`, `exchangeratesapi`, `spiko` and `etherfuse`; 12 h for `ecb`) with no `stellarindex_external_poller_last_success_unix` series, `for: 10m`, ticket. The poller has run since the process started without one successful poll, so the staleness alerts have nothing to judge.
 
 `sum by (outcome) (increase(stellarindex_external_poller_polls_total{source="<source>"}[1h]))` says why:
 

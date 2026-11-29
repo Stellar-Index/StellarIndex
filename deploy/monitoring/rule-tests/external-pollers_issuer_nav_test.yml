@@ -1,0 +1,86 @@
+---
+# promtool unit tests for the issuer NAV poller and NAV-age rules.
+#
+#   promtool test rules deploy/monitoring/rule-tests/external-pollers_issuer_nav_test.yml
+
+rule_files:
+  - ../rules/external-pollers.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Hourly issuer NAV poller, last success 55 min ago: no rule fires, the generic 30m one included.
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_external_poller_last_success_unix{source="spiko"}'
+        values: '0+0x60'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: stellarindex_external_poller_stale
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: stellarindex_external_poller_stale_issuer_nav
+        exp_alerts: []
+
+  # Etherfuse unreachable for 2h20m: only the issuer NAV rule fires.
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_external_poller_last_success_unix{source="etherfuse"}'
+        values: '0+0x200'
+    alert_rule_test:
+      - eval_time: 140m
+        alertname: stellarindex_external_poller_stale
+        exp_alerts: []
+      - eval_time: 140m
+        alertname: stellarindex_external_poller_stale_issuer_nav
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              source: etherfuse
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_poller_stale_issuer_nav
+              summary: "issuer NAV poller etherfuse has not succeeded in 2+ h (>2x poll interval)"
+              description: |
+                The etherfuse NAV API has failed every poll for a
+                whole cycle. /v1/rwa/assets keeps serving the last NAV read,
+                labelled with its age, and refuses it after five days.
+
+  # An hourly issuer poller two failed polls in is inside its 2 h never-succeeded budget.
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_external_poller_started_unix{source="spiko"}'
+        values: '0+0x200'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: stellarindex_external_poller_never_succeeded
+        exp_alerts: []
+
+  # A Friday NAV (as_of 0) read through Monday (3 days 23 h): not fired.
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_issuer_nav_as_of_unix{source="spiko",symbol="eurSAFO"}'
+        values: '0+0x6000'
+    alert_rule_test:
+      - eval_time: 95h
+        alertname: stellarindex_issuer_nav_stale
+        exp_alerts: []
+      # 4 days plus the 1 h hold: the series stopped publishing.
+      - eval_time: 98h
+        alertname: stellarindex_issuer_nav_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              source: spiko
+              symbol: eurSAFO
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_stale
+              summary: "issuer NAV spiko/eurSAFO is 4+ days old"
+              description: |
+                The newest NAV spiko publishes for
+                eurSAFO values a day more than four days ago.
+                /v1/rwa/assets serves it labelled stale and withholds it at
+                five days. Check the issuer's API for the series.

@@ -1,0 +1,27 @@
+{
+ "calculatedAt": "2026-11-29T20:19:30.722064508+00:00",
+ "stablebonds": [
+  {"symbol": "CETES", "netAmountDecimal": "66707485.841863", "netValueDecimal": "79663812.005385", "bondCurrency": "MXN", "tokenPriceDecimal": "1.194226",
+   "blockchains": [
+    {"blockchain": "solana", "tokenIdentifier": "solana-mint-elided", "totalSupply": "10060498.388275", "decimals": 6},
+    {"blockchain": "stellar", "tokenIdentifier": "CETES-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "totalSupply": "53726454.9271707", "decimals": 7}
+   ], "endOfLifeAt": null, "sortOrder": 0},
+  {"symbol": "EUROB", "netAmountDecimal": "488.489109", "netValueDecimal": "505.002780", "bondCurrency": "EUR", "tokenPriceDecimal": "1.033806",
+   "blockchains": [
+    {"blockchain": "stellar", "tokenIdentifier": "EUROB-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "totalSupply": "151.5", "decimals": 7},
+    {"blockchain": "solana", "tokenIdentifier": "solana-mint-elided", "totalSupply": "334.499109", "decimals": 6}
+   ], "endOfLifeAt": null, "sortOrder": 2},
+  {"symbol": "USTRY", "netAmountDecimal": "11517978.664273", "netValueDecimal": "12462619.899398", "bondCurrency": "USD", "tokenPriceDecimal": "1.082014",
+   "blockchains": [
+    {"blockchain": "stellar", "tokenIdentifier": "USTRY-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "totalSupply": "11514177.9367103", "decimals": 7}
+   ], "endOfLifeAt": null, "sortOrder": 5},
+  {"symbol": "KTB", "netAmountDecimal": "219289753.877103", "netValueDecimal": "223713994.309455", "bondCurrency": "KRW", "tokenPriceDecimal": "1.020175",
+   "blockchains": [
+    {"blockchain": "stellar", "tokenIdentifier": "KTB-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "totalSupply": "101.0", "decimals": 7}
+   ], "endOfLifeAt": "2026-11-16T23:00:12.317Z", "sortOrder": 6},
+  {"symbol": "MEX", "netAmountDecimal": "432047.184062", "netValueDecimal": "432047.184062", "bondCurrency": "MXN", "tokenPriceDecimal": "1",
+   "blockchains": [
+    {"blockchain": "stellar", "tokenIdentifier": "MEX-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC", "totalSupply": "777.1332846", "decimals": 7}
+   ], "endOfLifeAt": "2026-11-16T23:00:01.855Z", "sortOrder": 7}
+ ]
+}

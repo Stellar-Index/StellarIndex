@@ -423,7 +423,7 @@ type RWAReference struct {
 	// Stale marks a reference older than 72h — labelled, not withheld.
 	Stale bool `json:"stale,omitempty"`
 	// Provenance names what kind of figure PriceUSD is:
-	// "oracle_instrument_nav", "fund_nav", "listing_platform_price",
+	// "oracle_instrument_nav", "issuer_nav_api", "fund_nav", "listing_platform_price",
 	// "prospectus_constant_nav" or "curator_uploaded_price". Only the
 	// first is a statement about the backing instrument.
 	Provenance string `json:"provenance"`
@@ -431,8 +431,20 @@ type RWAReference struct {
 	// "fund_nav" reference.
 	DecimalsPublished *int `json:"decimals_published,omitempty"`
 	// NAVDisagreement marks an oracle reference that the fund's own
-	// fresh NAV differs from by more than half a cent.
+	// fresh NAV differs from by more than half a cent, or the issuer's
+	// own API NAV by more than 0.5%.
 	NAVDisagreement bool `json:"nav_disagreement,omitempty"`
+	// IssuerNAV is the issuer's own figure on an "issuer_nav_api" reference.
+	IssuerNAV *RWAIssuerNAV `json:"issuer_nav,omitempty"`
+}
+
+// RWAIssuerNAV is the issuer-published NAV per share behind an "issuer_nav_api" reference; FX fields are nil for a USD NAV.
+type RWAIssuerNAV struct {
+	Value     string     `json:"value"`
+	Currency  string     `json:"currency"`
+	SourceURL string     `json:"source_url"`
+	FXRateUSD *string    `json:"fx_rate_usd,omitempty"`
+	FXAsOf    *time.Time `json:"fx_as_of,omitempty"`
 }
 
 // RWAPremium is the token's market price against the oracle's instrument valuation, or the reason there is none; Pct is nil unless Status is "published", never zero-filled.

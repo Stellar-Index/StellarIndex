@@ -702,7 +702,8 @@ served reference carries a `provenance`:
 | `provenance` | what it values | what it rests on |
 |---|---|---|
 | `oracle_instrument_nav` | the **instrument** | an oracle's published valuation, plus the issuer's domain-bound declaration that one token is one unit of it |
-| `fund_nav` | the **fund share** | the fund's own SEC-reported daily NAV per share, relayed by Tiingo, for a token bound on the exact `(code, issuer)`; taken only when no oracle binding exists, and ahead of any listing price or prospectus NAV |
+| `issuer_nav_api` | the **fund share** | the NAV per share the issuer publishes through its own keyless API (Spiko, Etherfuse), for a token bound on its exact contract address or `(code, issuer)` in `internal/rwa/issuer_nav.go`, converted to dollars at the served FX rate; taken only when no oracle binding exists, ahead of any fund NAV, listing price or prospectus NAV |
+| `fund_nav` | the **fund share** | the fund's own SEC-reported daily NAV per share, relayed by Tiingo, for a token bound on the exact `(code, issuer)`; taken only when no oracle binding or issuer NAV exists, and ahead of any listing price or prospectus NAV |
 | `listing_platform_price` | the **token** | a listing platform's aggregate of what the token trades at on the venues it tracks |
 | `prospectus_constant_nav` | the **share class** | the issuer's published NAV for a constant-NAV share class, bound on the exact `(code, issuer)`; taken only when no oracle binding, fund NAV or usable listing price exists |
 | `curator_uploaded_price` | the **token** | a curator's uploaded price per token. Curated rows are served apart, in `curated_assets`, and never enter `summary.reference_valuation` |
@@ -725,6 +726,29 @@ Monday's NAV lands. A fund NAV older than five calendar days is refused as
 `reference_expired`. When a row carries an oracle NAV and its fund's own NAV is
 also fresh, the oracle figure is served and `nav_disagreement: true` marks a
 gap of more than half a cent; the values are never swapped.
+
+**An issuer NAV is the primary source, read from the issuer.** Spiko's
+`/net-asset-values/{symbol}` is struck once per business day for the class
+currency (EUR, USD, GBP, CHF); `as_of` is that valuation day. Etherfuse's
+`tokenPriceDecimal` accrues continuously in the bond's own currency (MXN, EUR,
+GBP, BRL, USD, KRW); `as_of` is its `calculatedAt`. `issuer_nav` carries the
+published figure, its currency, the endpoint and the FX rate and date used, so
+`value_usd` = supply × `issuer_nav.value` × `fx_rate_usd`. It ranks **below**
+the oracle arm because the on-chain oracle relays the same issuer figure with a
+ledger timestamp and is the only class a premium may be measured against; where
+both exist the oracle figure is served and the issuer NAV, if it differs by more
+than 0.5% in dollars, sets `nav_disagreement`. It is served `stale: true` when
+more than one weekday lies between its day and today (a Friday NAV is current
+through Monday, with one holiday more), refused as `reference_expired` past five
+days, and refused as `reference_not_usd_denominated` when its currency has no FX
+rate younger than six days: never converted at an old rate. A series that has
+left the 7-day oracle-stream window leaves the row to the lower arms, each under
+its own `provenance`. A bond past its `endOfLifeAt` has matured: the poller
+records no NAV for it although the API still lists a redemption price. No premium
+is published against an issuer NAV (`reference_is_an_issuer_nav`): the FX
+conversion's timing would read as a market finding. The issuer's own Stellar
+supply (Etherfuse publishes one per chain; Spiko's `/totals` is not split by
+network) is a metric beside our on-chain supply, never a replacement for it.
 
 `summary.reference_valuation.provenances` lists the distinct kinds in the
 total, and the basis prose is **derived from the rows that contributed**.
