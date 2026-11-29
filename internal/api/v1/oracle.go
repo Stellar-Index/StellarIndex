@@ -9,6 +9,7 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 	"github.com/Stellar-Index/StellarIndex/internal/xdrjson"
 )
 
@@ -27,6 +28,11 @@ type OracleReader interface {
 	// window. Backs /v1/oracles/streams (the "every active price
 	// stream from every oracle" listing for the explorer).
 	LatestOracleStreams(ctx context.Context) ([]canonical.OracleUpdate, error)
+}
+
+// OracleFirstSeenReader is the optional registry read behind /v1/oracle/streams' first_seen_at; a reader without it serves none.
+type OracleFirstSeenReader interface {
+	OracleStreamFirstSeen(ctx context.Context) (map[timescale.OracleStreamKey]time.Time, error)
 }
 
 // oracleAtReader is what the TTL cache adds to OracleReader: each read also
@@ -170,6 +176,14 @@ type OracleReading struct {
 	// aggregated). /v1/oracle/streams omits them unless include_unmapped=true; /v1/oracle/latest
 	// returns one only for its exact `raw:` key.
 	Mapped bool `json:"mapped"`
+	// OracleOnly is true for a `raw:<symbol>` row: the oracle publishes it and we do not price it. Set by /v1/oracle/streams only.
+	OracleOnly bool `json:"oracle_only,omitempty"`
+	// PublishedName is the symbol the oracle publishes for a raw row, verbatim. Absent for a mapped row: no store holds the
+	// oracle's own name for one. Set by /v1/oracle/streams only.
+	PublishedName string `json:"published_name,omitempty"`
+	// FirstSeenAt is when the stream registry first saw this (source, contract, asset, quote); absent when it holds no row.
+	// Set by /v1/oracle/streams only.
+	FirstSeenAt *WireTime `json:"first_seen_at,omitempty"`
 	// Credit names the vendor behind Source when it is a licensed off-chain feed; absent for on-chain oracles.
 	Credit string `json:"credit,omitempty"`
 }
@@ -337,6 +351,13 @@ func (s *Server) handleOracleStreams(w http.ResponseWriter, r *http.Request) {
 	// oracle_updates hypertable for divergence comparison but are not oracles. The class is a
 	// registry fact, not a per-row flag, so filter at the wire boundary.
 	includeUnmapped := r.URL.Query().Get("include_unmapped") == "true"
+	rows := oracleStreamRows(updates, includeUnmapped, s.oracleFirstSeen(osCtx, reader))
+	writeEnvelope(w, Envelope{Data: rows, AsOf: vintage.asOf()})
+}
+
+// oracleStreamRows keeps the servable oracle-class rows and labels them from the registry; a raw row is oracle-only and its
+// name is the symbol it was published under.
+func oracleStreamRows(updates []canonical.OracleUpdate, includeUnmapped bool, firstSeen map[timescale.OracleStreamKey]time.Time) []OracleReading {
 	rows := make([]OracleReading, 0, len(updates))
 	for _, u := range updates {
 		if external.Lookup(u.Source).Class != external.ClassOracle || external.RedistributionBarred(u.Source) {
@@ -345,9 +366,31 @@ func (s *Server) handleOracleStreams(w http.ResponseWriter, r *http.Request) {
 		if !includeUnmapped && !u.Asset.IsMapped() {
 			continue
 		}
-		rows = append(rows, oracleReadingFrom(u))
+		row := oracleReadingFrom(u)
+		if !u.Asset.IsMapped() {
+			row.OracleOnly = true
+			row.PublishedName = u.Asset.Code
+		}
+		if t, ok := firstSeen[timescale.OracleStreamKey{Source: u.Source, ContractID: u.ContractID, Asset: row.Asset, Quote: row.Quote}]; ok {
+			row.FirstSeenAt = wireTimePtr(&t)
+		}
+		rows = append(rows, row)
 	}
-	writeEnvelope(w, Envelope{Data: rows, AsOf: vintage.asOf()})
+	return rows
+}
+
+// oracleFirstSeen reads the stream registry; on any failure it returns nil so the streams still serve, without first_seen_at.
+func (s *Server) oracleFirstSeen(ctx context.Context, reader OracleReader) map[timescale.OracleStreamKey]time.Time {
+	fs, ok := reader.(OracleFirstSeenReader)
+	if !ok {
+		return nil
+	}
+	m, err := fs.OracleStreamFirstSeen(ctx)
+	if err != nil {
+		s.logger.Warn("oracle stream registry read failed; serving streams without first_seen_at", "err", err)
+		return nil
+	}
+	return m
 }
 
 // oracleReadingFrom converts canonical.OracleUpdate → wire shape,
