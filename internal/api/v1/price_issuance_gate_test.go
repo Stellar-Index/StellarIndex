@@ -2,6 +2,9 @@ package v1_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +35,45 @@ func (s issPairStore) PairMarketSubstance(_ context.Context, bases, quotes []can
 
 func (s issPairStore) PairMarketSubstanceAt(_ context.Context, bases, quotes []canonical.Asset, _ time.Time, _ time.Duration, _ timescale.HistoryGranularity) (timescale.MarketSubstance, error) {
 	return s.measure(bases, quotes), nil
+}
+
+// issDownStore fails every substance read, as a database outage does.
+type issDownStore struct{}
+
+func (issDownStore) PairMarketSubstance(context.Context, []canonical.Asset, []canonical.Asset, time.Duration) (timescale.MarketSubstance, error) {
+	return timescale.MarketSubstance{}, errors.New("connection refused")
+}
+
+func (issDownStore) PairMarketSubstanceAt(context.Context, []canonical.Asset, []canonical.Asset, time.Time, time.Duration, timescale.HistoryGranularity) (timescale.MarketSubstance, error) {
+	return timescale.MarketSubstance{}, errors.New("connection refused")
+}
+
+// TestStellarIssuance_UnmeasuredGateIsAReadFailure: when the issuance's books cannot be measured the stand-in reports a read
+// failure as the route does elsewhere (a 503 price-unavailable; the batch id on `unread`, not `withheld`), and a peg is kept.
+func TestStellarIssuance_UnmeasuredGateIsAReadFailure(t *testing.T) {
+	o := issGateOptions(t, false)
+	o.Substance = pricingguard.NewSubstanceGate(issDownStore{}, pricingguard.SubstanceGateOptions{})
+	srv := startHTTPTest(t, v1.New(o).Handler())
+	code, body := issuanceGet(t, srv.URL, "crypto:USDT0", "fiat:USD", false)
+	if typ, _ := body["type"].(string); code != 503 || !strings.HasSuffix(typ, "/price-unavailable") {
+		t.Fatalf("single: %d %v, want 503 price-unavailable", code, body)
+	}
+	if code, body := issuanceGet(t, srv.URL, "crypto:PYUSD", "fiat:USD", false); code != 200 || body["data"].(map[string]any)["price_type"] != "peg" {
+		t.Fatalf("peg: %d %v, want the declared peg kept", code, body)
+	}
+	// PYUSD's kept peg rides along: a batch with every row unread is itself a 503.
+	_, raw := fetch(t, srv.URL+"/v1/price/batch?asset_ids=crypto:USDT0,crypto:PYUSD&quote=fiat:USD")
+	var batch struct {
+		Data     []any    `json:"data"`
+		Withheld []string `json:"withheld"`
+		Unread   []string `json:"unread"`
+	}
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Data) != 1 || len(batch.Withheld) != 0 || !slices.Equal(batch.Unread, []string{"crypto:USDT0"}) {
+		t.Fatalf("batch: %s, want crypto:USDT0 on `unread` only", raw)
+	}
 }
 
 // issGateOptions is production's shape for an issuance quoted off-chain: prices_1m misses every fiat:/crypto: quote, the
@@ -95,10 +137,26 @@ func TestStellarIssuance_GateCoversTheCachePath(t *testing.T) {
 				(w.priceType != "" && data["price_type"] != w.priceType) || (w.status == 404 && !strings.HasSuffix(typ, "/price-withheld")) {
 				t.Errorf("deep=%v %s/%s: %d %v, want %+v", deep, tc.asset, tc.quote, code, body, w)
 			}
-			bcode, batch := fetch(t, srv.URL+"/v1/price/batch?asset_ids="+tc.asset+"&quote="+tc.quote)
-			listed := strings.Contains(string(batch), `"price_tier":"stellar_issuance"`)
-			if bcode != 200 || listed != (w.tier != "") {
-				t.Errorf("deep=%v %s/%s batch: %d %s, want tier=%q", deep, tc.asset, tc.quote, bcode, batch, w.tier)
+			bcode, raw := fetch(t, srv.URL+"/v1/price/batch?asset_ids="+tc.asset+"&quote="+tc.quote)
+			var batch struct {
+				Data     []map[string]any `json:"data"`
+				Withheld []string         `json:"withheld"`
+			}
+			if err := json.Unmarshal(raw, &batch); err != nil {
+				t.Fatal(err)
+			}
+			var row map[string]any
+			if len(batch.Data) == 1 {
+				row = batch.Data[0]
+			}
+			btier, _ := row["price_tier"].(string)
+			switch {
+			case bcode != 200 || btier != w.tier:
+				t.Errorf("deep=%v %s/%s batch: %d %s, want tier=%q", deep, tc.asset, tc.quote, bcode, raw, w.tier)
+			case w.status == 404 && (row != nil || !slices.Equal(batch.Withheld, []string{tc.asset})):
+				t.Errorf("deep=%v %s/%s batch: %s, want the id on `withheld` and no row", deep, tc.asset, tc.quote, raw)
+			case w.priceType == "peg" && (row["price"] != data["price"] || row["price_type"] != "peg" || row["asset_id"] != tc.asset):
+				t.Errorf("deep=%v %s/%s batch: %s, want the declared peg row unchanged (%v)", deep, tc.asset, tc.quote, raw, data)
 			}
 		}
 	}

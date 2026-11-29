@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -70,19 +71,22 @@ func (s *Server) vettedIssuance(asset canonical.Asset) (canonical.Asset, issuanc
 // route: a fiat or crypto quote misses prices_1m and is answered from the Redis VWAP or a cross, neither of which the reader's
 // substance check reaches. It judges the issuance's USD price as the asset listing does ([pricingguard.AssetSubstanceVerdict]:
 // its native, fiat:USD and USD-peg books), since every off-chain quote, FX crosses included, derives through that USD leg.
-func (s *Server) issuanceWithheld(ctx context.Context, iss, quote canonical.Asset) PriceWithheldReason {
+// include_thin never unlocks it. A book that could not be measured is a read failure ([errIssuanceSubstanceUnread]), not a withhold.
+func (s *Server) issuanceWithheld(ctx context.Context, iss, quote canonical.Asset) (PriceWithheldReason, error) {
 	if scamWithheld(ctx, s.Scam, iss, quote, "price_read") {
-		return PriceWithheldScamIssuer
+		return PriceWithheldScamIssuer, nil
 	}
 	allowed, measured := pricingguard.AssetSubstanceVerdict(ctx, s.Substance, iss, s.USDPeggedClassics, "price_read")
 	switch {
 	case allowed:
-		return ""
+		return "", nil
 	case measured:
-		return PriceWithheldSubstance
+		return PriceWithheldSubstance, nil
 	}
-	return PriceWithheldUnattributed
+	return "", errIssuanceSubstanceUnread
 }
+
+var errIssuanceSubstanceUnread = errors.New("stellar_issuance: the issuance's market substance could not be measured")
 
 // plainMiss: nothing priced it, nothing withheld it and every layer was read.
 func plainMiss(fb *fallbackResult) bool { return fb != nil && fb.err == nil && fb.withheld == "" }
@@ -99,9 +103,12 @@ func (s *Server) issuanceStandIn(r *http.Request, reader PriceReader, asset, quo
 	if v != issuanceOne || sameAsset(iss, quote) {
 		return canonical.Asset{}, priceServe{}, nil, canonical.Asset{}, false
 	}
-	if reason := s.issuanceWithheld(r.Context(), iss, quote); reason != "" {
-		if peg {
+	if reason, err := s.issuanceWithheld(r.Context(), iss, quote); reason != "" || err != nil {
+		switch {
+		case peg:
 			return canonical.Asset{}, priceServe{}, nil, canonical.Asset{}, false
+		case err != nil:
+			return iss, priceServe{miss: &fallbackResult{err: err}}, nil, quote, true
 		}
 		return iss, priceServe{err: newPriceWithheld(reason)}, nil, quote, true
 	}
@@ -123,9 +130,12 @@ func (s *Server) issuanceBatchRow(ctx context.Context, r *http.Request, asset, q
 	if v != issuanceOne || sameAsset(iss, quote) {
 		return row, false
 	}
-	if reason := s.issuanceWithheld(ctx, iss, quote); reason != "" {
-		if peg {
+	if reason, err := s.issuanceWithheld(ctx, iss, quote); reason != "" || err != nil {
+		switch {
+		case peg:
 			return row, false
+		case err != nil:
+			return batchRowResult{skip: true, readFailed: true}, true
 		}
 		return batchRowResult{skip: true, withheld: true, withheldReason: reason}, true
 	}
