@@ -60,7 +60,7 @@ BINARIES := \
 # duplicate would let a package added here run locally and
 # compile in CI but be executed by no shard). Add a package
 # here and every CI path picks it up.
-INT_TEST_PKGS := ./test/integration/... ./test/harness/... ./cmd/stellarindex-ops/... ./internal/ops/archive/... ./scripts/ops/... ./cmd/stellarindex-api/internal/wiring/...
+INT_TEST_PKGS := ./test/integration/... ./test/harness/... ./cmd/stellarindex-ops/... ./internal/ops/archive/... ./scripts/ops/... ./cmd/stellarindex-api/internal/wiring/... ./internal/aggregate/orchestrator/...
 
 # ──────────────────────────────────────────────────────────────────
 # Help

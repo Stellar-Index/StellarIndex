@@ -24,16 +24,20 @@ var _ TradeSumsStore = (*timescale.Store)(nil)
 
 // sumsStore serves raw trades and the trade_sums_1m rows derived from them, as migration 0217 defines the view.
 type sumsStore struct {
-	raw       []canonical.Trade // stored direction in each trade's Pair
-	watermark time.Time
-	late      map[string]bool // Trade.IDs inserted after their minute was materialised
-	rawReads  []time.Time     // from of every TradesInRange call, newest minute of every TradesInMinutes call
-	liveReads [][2]time.Time  // [from, to) of every TradeSums1mLive call
-	liveErr   error           // returned by TradeSums1mLive
-	rereadErr error           // returned by every raw read after the first
+	raw         []canonical.Trade // stored direction in each trade's Pair
+	watermark   time.Time
+	late        map[string]bool // Trade.IDs inserted after their minute was materialised
+	rawReads    []time.Time     // from of every TradesInRange call, newest minute of every TradesInMinutes call
+	liveReads   [][2]time.Time  // [from, to) of every TradeSums1mLive call
+	liveErr     error           // returned by TradeSums1mLive
+	rereadErr   error           // returned by every raw read after the first
+	minuteReads int             // TradesInMinutes calls
 }
 
-func (s *sumsStore) TradesInMinutes(ctx context.Context, p canonical.Pair, minutes []time.Time, limit int) ([]canonical.Trade, error) {
+// TradesInMinutes serves the newest limit rows of the minutes strictly before the cursor in primary-key order, as the store does.
+func (s *sumsStore) TradesInMinutes(
+	ctx context.Context, p canonical.Pair, minutes []time.Time, before timescale.TradeKey, limit int,
+) ([]canonical.Trade, error) {
 	in := map[time.Time]bool{}
 	newest := minutes[0]
 	for _, m := range minutes {
@@ -43,17 +47,47 @@ func (s *sumsStore) TradesInMinutes(ctx context.Context, p canonical.Pair, minut
 		}
 	}
 	s.rawReads = append(s.rawReads, newest)
+	s.minuteReads++
 	if s.rereadErr != nil && len(s.rawReads) > 1 {
 		return nil, s.rereadErr
 	}
-	var out []canonical.Trade
-	for _, t := range s.raw {
-		if in[t.Timestamp.Truncate(time.Minute).UTC()] {
-			out = append(out, t)
+	var listed []canonical.Trade
+	for i := range s.raw {
+		if in[s.raw[i].Timestamp.Truncate(time.Minute).UTC()] {
+			listed = append(listed, s.raw[i])
 		}
 	}
-	all, err := (&sumsStore{raw: out}).TradesInRange(ctx, p, time.Time{}, time.Unix(1<<40, 0), limit)
-	return all, err
+	all, err := (&sumsStore{raw: listed}).TradesInRange(ctx, p, time.Time{}, time.Unix(1<<40, 0), len(listed)+1)
+	if err != nil {
+		return nil, err
+	}
+	var out []canonical.Trade
+	for i := range all {
+		if before.Ts.IsZero() || keyBefore(timescale.KeyOf(&all[i]), before) {
+			out = append(out, all[i])
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return keyBefore(timescale.KeyOf(&out[i]), timescale.KeyOf(&out[j])) })
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// keyBefore orders trades as the store's primary key does.
+func keyBefore(a, b timescale.TradeKey) bool {
+	switch {
+	case !a.Ts.Equal(b.Ts):
+		return a.Ts.Before(b.Ts)
+	case a.Ledger != b.Ledger:
+		return a.Ledger < b.Ledger
+	case a.TxHash != b.TxHash:
+		return a.TxHash < b.TxHash
+	case a.OpIndex != b.OpIndex:
+		return a.OpIndex < b.OpIndex
+	default:
+		return a.Source < b.Source
+	}
 }
 
 func (s *sumsStore) TradesInRange(_ context.Context, p canonical.Pair, from, to time.Time, limit int) ([]canonical.Trade, error) {
@@ -335,34 +369,105 @@ func TestFillFromMinuteSums_WideMinuteIsReadRaw(t *testing.T) {
 	}
 }
 
-// More wide minutes than the re-read budget holds: coverage ends after the newest one left unread, and nothing older is served.
-func TestFillFromMinuteSums_BudgetExhaustedEndsCoverage(t *testing.T) {
+// More wide minutes than ten capped reads held (the old read-count budget refused this window): every one resolves and the window
+// is whole.
+func TestFillFromMinuteSums_ManyWideMinutesPastTenReadsResolve(t *testing.T) {
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
 	raw := busyWindow(t, pair, from)
 	perRead := (100 - 1) / 19 // a wide minute is busyWindow's 18 rows plus the off-price print; the cap is 100
-	for m := 0; m <= minuteRawBudget*perRead; m++ {
+	for m := 0; m <= 10*perRead; m++ {
 		e := makeTradeOn(t, pair, "binance", 1_00000000, 30_000_000, from.Add(time.Duration(m)*time.Minute+time.Second))
 		e.OpIndex = uint32(900000 + m)
 		raw = append(raw, e)
 	}
 	s := &sumsStore{raw: raw, watermark: to}
 	o := coverageOrch(t, s, 100, 4) // raw part covers only the last ~6 minutes
+	if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
+		t.Fatalf("coveredFrom = %v; want the whole window", cf)
+	}
+}
+
+// burstWindowOf is busyWindow plus, in each of the first burst minutes, 8,000 honest binance prints and one off-price print (so
+// every one is wide, 8,019 rows); and 300 honest prints a minute after that, so a 10,000-row capped read ends after the burst.
+func burstWindowOf(t *testing.T, pair canonical.Pair, from time.Time, burst int) []canonical.Trade {
+	t.Helper()
+	raw := busyWindow(t, pair, from)
+	op := uint32(1_000_000)
+	add := func(base, quote int64, ts time.Time) {
+		op++
+		tr := makeTradeOn(t, pair, "binance", base, quote, ts)
+		tr.OpIndex = op
+		raw = append(raw, tr)
+	}
+	for m := 0; m < 60; m++ {
+		start := from.Add(time.Duration(m) * time.Minute)
+		n := 300
+		if m < burst {
+			n = 8000
+			add(1_00000000, 30_000_000, start.Add(30*time.Second))
+		}
+		for i := 0; i < n; i++ {
+			base := 1_0000000 + int64(i)
+			add(base, base/10+int64(i%7), start.Add(time.Duration(i*60/n)*time.Second))
+		}
+	}
+	return raw
+}
+
+// A target's stablecoin legs draw on one budget for a window: a leg that fits alone is truncated once an earlier leg spent most of it.
+func TestFillFromMinuteSums_LegsShareOneRowBudget(t *testing.T) {
+	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
+	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	s := &sumsStore{raw: burstWindowOf(t, pair, from, 12), watermark: to} // 96,228 wide rows
+	o := coverageOrch(t, s, 10_000, 4)
+	budget := wideRowBudget
+	for i, wantWhole := range []bool{true, false} {
+		_, _, cf, err := o.fetchLegDetectTruncation(context.Background(), pair, pair, time.Hour, from, to, &budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cf.IsZero() != wantWhole {
+			t.Errorf("leg %d: coveredFrom = %v, want whole=%v with %d of the budget left", i, cf, wantWhole, budget)
+		}
+	}
+}
+
+// Wide minutes holding more raw rows than the per-tick row budget: the newest resolve until the budget runs out inside a minute,
+// coverage ends after that minute, and the served rows are exactly the raw ones from there.
+func TestFillFromMinuteSums_RowBudgetExhaustedEndsCoverage(t *testing.T) {
+	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
+	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	s := &sumsStore{raw: burstWindowOf(t, pair, from, 20), watermark: to} // 160,380 wide rows, past wideRowBudget
+	o := coverageOrch(t, s, 10_000, 4)
 	var logs bytes.Buffer
 	o.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	counter := obs.AggregatorWindowTruncatedTotal.WithLabelValues(pair.String(), "1h")
-	before := testutil.ToFloat64(counter)
+	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h", wideCauseRowBudget)
+	before, wideBefore := testutil.ToFloat64(counter), testutil.ToFloat64(wideCtr)
 
 	got, _, coveredFrom, err := o.fetchTradesDetectTruncation(context.Background(), pair, pair, time.Hour, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := from.Add(time.Minute); !coveredFrom.Equal(want) {
-		t.Fatalf("coveredFrom = %v, want %v (end of the oldest wide minute, the one past the budget)", coveredFrom, want)
+	// Minutes 19..2 hold 18 x 8,019 = 144,342 rows; minute 1 needs 8,019 of the 5,658 left.
+	if want := from.Add(2 * time.Minute); !coveredFrom.Equal(want) {
+		t.Fatalf("coveredFrom = %v, want %v (end of the minute the budget ran out in)", coveredFrom, want)
 	}
 	if d := testutil.ToFloat64(counter) - before; d != 1 {
 		t.Errorf("truncated counter {pair=%s, window=1h} advanced by %v, want 1", pair, d)
+	}
+	if d := testutil.ToFloat64(wideCtr) - wideBefore; d != 1 {
+		t.Errorf("wide-minutes-unresolved{cause=row_budget} advanced by %v, want 1", d)
+	}
+	if !strings.Contains(logs.String(), "row budget of 150000 exhausted") {
+		t.Errorf("truncation log lacks the budget reason:\n%s", logs.String())
+	}
+	if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.Equal(coveredFrom) {
+		t.Errorf("second read coveredFrom = %v, want %v", cf, coveredFrom)
 	}
 	// The operator acts on this line: it must say which served pair and window lost coverage, from where, and over how many rows.
 	for _, want := range []string{
