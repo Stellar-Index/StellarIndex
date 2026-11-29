@@ -13,7 +13,7 @@ import {
   protocolColor,
   usdLabel,
 } from '../chartColors';
-import { LENDING_POOL_META, lendingProtocol } from '../poolMeta';
+import { lendingProtocol, poolDisplayName } from '../poolMeta';
 import type { LendingRate } from './LendingRatesTable';
 
 const assetKey = (r: LendingRate) => r.asset_id ?? r.asset ?? '';
@@ -22,8 +22,7 @@ export type AprMetric = 'supply' | 'borrow';
 
 const pctText = (f: number) => `${(f * 100).toFixed(2)}%`;
 const poolName = (r: LendingRate) =>
-  LENDING_POOL_META[r.pool ?? '']?.name ??
-  `${lendingProtocol(r.protocol)?.name ?? 'Lending'} pool ${(r.pool ?? '').slice(0, 4)}…${(r.pool ?? '').slice(-4)}`;
+  poolDisplayName(r.pool ?? '', null, r.protocol).text;
 const aprOf = (r: LendingRate, m: AprMetric) =>
   m === 'supply' ? r.supply_apr : r.borrow_apr;
 

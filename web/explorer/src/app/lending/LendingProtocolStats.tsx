@@ -9,7 +9,7 @@ import type { paths } from '@/api/types';
 import { formatCompactTokenUnits } from '@/lib/format';
 import { capWithheldNote } from '@/app/assets/[slug]/headerNotes';
 
-import { LENDING_POOL_META } from './poolMeta';
+import { poolDisplayName } from './poolMeta';
 import { UsdFigure, exclusionGroups, useAssetText } from './lendingUsd';
 
 export type LendingProtocolRow = NonNullable<
@@ -30,8 +30,7 @@ export function useLendingProtocols() {
   });
 }
 
-const poolName = (p: string) =>
-  LENDING_POOL_META[p]?.name ?? `pool ${p.slice(0, 6)}…${p.slice(-4)}`;
+const poolName = (p: string) => poolDisplayName(p).text;
 
 /**
  * LendingProtocolStats — one protocol's lending totals and token from
