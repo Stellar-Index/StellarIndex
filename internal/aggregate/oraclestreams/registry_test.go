@@ -232,8 +232,8 @@ func TestWindowStart(t *testing.T) {
 		want             time.Time
 	}{
 		{"seed reads the whole lookback", time.Time{}, time.Time{}, true, now.Add(-SeedLookback)},
-		{"restart resumes an hour before the newest publication", now.Add(-10 * time.Minute), time.Time{}, false, now.Add(-70 * time.Minute)},
-		{"the last window's end wins when later", now.Add(-3 * time.Hour), now.Add(-5 * time.Minute), false, now.Add(-65 * time.Minute)},
+		{"restart resumes Overlap before the newest publication", now.Add(-10 * time.Minute), time.Time{}, false, now.Add(-10*time.Minute - Overlap)},
+		{"the last window's end wins when later", now.Add(-8 * time.Hour), now.Add(-5 * time.Minute), false, now.Add(-5*time.Minute - Overlap)},
 		{"a long outage is capped at the lookback", now.Add(-30 * 24 * time.Hour), time.Time{}, false, now.Add(-SeedLookback)},
 		{"a future publication time counts as now", now.Add(48 * time.Hour), time.Time{}, false, now.Add(-Overlap)},
 	}

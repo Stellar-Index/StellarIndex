@@ -158,7 +158,7 @@ journalctl -u stellarindex-aggregator --since -1h --no-pager | grep 'oracle stre
 curl -s localhost:<aggregator metrics port>/metrics | grep oracle_stream_registry_runs_total
 ```
 
-Likely causes: Postgres unreachable or slow (each run has 2 min; the read is one bounded `oracle_updates` scan), `oracle_stream_registry` missing (migration 0242 not applied: `stellarindex-migrate` status), or the aggregator not running (`oracle stream registry: wired` absent from its startup log). Nothing is lost while it is down: the next good run reads from an hour before the registry's newest `last_seen_ts`, up to 7 days back.
+Likely causes: Postgres unreachable or slow (each run has 2 min; the read is one bounded `oracle_updates` scan), `oracle_stream_registry` missing (migration 0242 not applied: `stellarindex-migrate` status), or the aggregator not running (`oracle stream registry: wired` absent from its startup log). Nothing is lost while it is down: the next good run reads from six hours before the later of its last window and the registry's newest `last_seen_ts`, up to 7 days back.
 
 ## stellarindex_ingestion_oracle_unrepresentable_symbols
 

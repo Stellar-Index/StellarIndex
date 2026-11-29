@@ -25,8 +25,9 @@ const (
 	// SeedLookback is how far back the first run on an empty registry reads; it also caps every later window.
 	SeedLookback = 7 * 24 * time.Hour
 	// Overlap re-reads the tail of the previous window: `ts` is the oracle's publication time, so a row can land after a
-	// window that should have held it closed.
-	Overlap = time.Hour
+	// window that should have held it closed, as when the indexer catches up after an outage. Six hours covers a
+	// routine indexer restart and keeps each read to a few hours of rows.
+	Overlap = 6 * time.Hour
 	// runTimeout bounds one run's reads and insert.
 	runTimeout = 2 * time.Minute
 )
