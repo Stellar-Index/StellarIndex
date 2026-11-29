@@ -3737,6 +3737,7 @@ paths:
                           properties:
                             protocol:            { type: string }
                             pool:                { type: string }
+                            name:                { type: string, maxLength: 64, description: "On-chain label set by the pool's deployer; not verified. Sanitised as `LendingPoolConfig.name` and taken from the cached reserves view, so omitted while `summary` is null and when the pool has no name." }
                             auctions_24h:        { type: integer, format: int64 }
                             auctions_total:      { type: integer, format: int64 }
                             unique_users_30d:    { type: integer, format: int64 }
@@ -7273,8 +7274,9 @@ paths:
       tags: [analytics]
       summary: Cross-reference divergence board (ADR-0019).
       description: |
-        The current divergence board, one entry per (asset, quote) pair:
-        our VWAP beside the latest comparison against each external
+        The current divergence board, one entry per (asset, quote) market:
+        two identities of one asset (`native`, `crypto:XLM`) appear as two
+        entries only when they are two markets with their own price. Our VWAP beside the latest comparison against each external
         reference (CoinGecko / Chainlink / Reflector DEX·CEX·FX /
         Redstone / Band) over the trailing window, from
         `divergence_observations`, with
@@ -7388,7 +7390,10 @@ paths:
         (`divergence.threshold_pct`) — the band a chart shades;
         omitted when the deployment has none configured (draw no
         band). `?pair=` is `<asset_id>~<quote_id>` (the markets slug
-        convention); `?days=` ∈ {1, 7, 30} (default 7) — other values
+        convention); the series is one market: the requested identity's
+        rows (or the first of `native` / `crypto:XLM` / the XLM SAC with
+        rows), merged with another identity's only where those are the
+        same comparisons, never with a market priced on its own. `?days=` ∈ {1, 7, 30} (default 7) — other values
         return 400, as does a leg that is not a valid asset id. 200 +
         empty `points` when the reader isn't wired or the pair has no
         observations in the window. 404 `price-withheld` when
@@ -19021,6 +19026,7 @@ components:
         known field is present; on a config-history item only the fields
         its event set.
       properties:
+        name:               { type: string, maxLength: 64, description: "The pool's on-chain name: an on-chain label set by the pool's deployer; not verified. Served from the instance's `Name` entry with invalid UTF-8 and every non-printable character (controls, bidi and other format characters, non-ASCII spaces) removed, outer spaces trimmed, capped at 64 characters. Omitted when absent or empty after cleaning, and on config-history items." }
         oracle:             { type: string, description: Price oracle contract C-strkey. }
         admin:              { type: string, description: "Pool admin address (on `set_admin`, the new admin)." }
         backstop_take_rate: { type: string, description: "Backstop's share of accrued interest, raw integer at `config_decimals`." }

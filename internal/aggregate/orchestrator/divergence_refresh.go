@@ -40,75 +40,124 @@ func (o *Orchestrator) refreshDivergenceAll(ctx context.Context, now time.Time) 
 	// input; New sorts Windows ascending, so it is Windows[0].
 	shortest := o.cfg.Windows[0]
 
+	// Configured spellings whose VWAP read lands on the same key are one market: compared once (one fan-out, one observation
+	// row, one webhook) under the key's own spelling and mirrored to the others. Spellings with their own keys stay apart.
+	recorded := make(map[string]canonical.Pair)
 	for _, pair := range o.cfg.Pairs {
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		// Time the full per-pair attempt (cache lookup, parse, HTTP fan-out), labelled by outcome so `ok` latency is charted apart from fast-fail paths.
-		start := time.Now()
-		raw, err := o.cachedVWAPAcrossAliases(ctx, pair, shortest)
-		if err != nil {
-			// Cache miss is normal-path on the first tick or after
-			// a freeze; log at debug so an operator looking at INFO
-			// doesn't see false noise.
-			obs.DivergenceRefreshTotal.WithLabelValues("no_vwap").Inc()
-			obs.DivergenceRefreshDurationSeconds.WithLabelValues("no_vwap").Observe(time.Since(start).Seconds())
-			o.logger.Debug("divergence refresh: no vwap in cache",
-				"pair", pair.String(), "window", shortest, "err", err)
-			continue
+		o.refreshOneDivergence(ctx, pair, shortest, now, recorded)
+	}
+}
+
+// refreshOneDivergence runs one configured pair's step of [Orchestrator.refreshDivergenceAll].
+func (o *Orchestrator) refreshOneDivergence(
+	ctx context.Context, pair canonical.Pair, window time.Duration, now time.Time, recorded map[string]canonical.Pair,
+) {
+	// Time the full per-pair attempt (cache lookup, parse, HTTP fan-out), labelled by outcome so `ok` latency is charted apart from fast-fail paths.
+	start := time.Now()
+	raw, src, err := o.cachedVWAPAcrossAliases(ctx, pair, window)
+	if err != nil {
+		// Cache miss is normal-path on the first tick or after
+		// a freeze; log at debug so an operator looking at INFO
+		// doesn't see false noise.
+		obs.DivergenceRefreshTotal.WithLabelValues("no_vwap").Inc()
+		obs.DivergenceRefreshDurationSeconds.WithLabelValues("no_vwap").Observe(time.Since(start).Seconds())
+		o.logger.Debug("divergence refresh: no vwap in cache",
+			"pair", pair.String(), "window", window, "err", err)
+		return
+	}
+	if _, ok := new(big.Rat).SetString(raw); !ok {
+		obs.DivergenceRefreshTotal.WithLabelValues("parse_error").Inc()
+		obs.DivergenceRefreshDurationSeconds.WithLabelValues("parse_error").Observe(time.Since(start).Seconds())
+		o.logger.Warn("divergence refresh: vwap parse failed",
+			"pair", pair.String(), "raw", raw)
+		return
+	}
+	if rec, seen := recorded[src.String()]; seen {
+		o.mirrorDivergence(ctx, rec, pair)
+		return
+	}
+	// Recorded under the VWAP key's own spelling when that is configured, else this one: a market with its own key keeps
+	// its own record whatever the pair order, and each market's webhook pair is the spelling it was already sent under.
+	rec := pair
+	if o.isConfiguredPair(src) {
+		rec = src
+	}
+	recorded[src.String()] = rec
+	// The freeze may sit on either spelling: the configured one or the one owning the VWAP key.
+	pinned := o.frozenLeg(pair, window) || o.frozenLeg(src, window)
+	// raw goes on verbatim: it is what /v1/price serves, so divergence_observations and the webhook must carry the same digits.
+	err = o.refreshPairDivergence(ctx, rec, pinned, raw, now)
+	if err == nil || errors.Is(err, divergence.ErrNoReferenceResponded) {
+		o.mirrorDivergence(ctx, rec, pair)
+	}
+	if err != nil {
+		// Distinguish "all references dark" from a real refresh
+		// error so a total reference outage is alertable, not silently
+		// folded into the healthy path.
+		outcome := "refresh_error"
+		if errors.Is(err, divergence.ErrNoReferenceResponded) {
+			outcome = "no_reference"
 		}
-		if _, ok := new(big.Rat).SetString(raw); !ok {
-			obs.DivergenceRefreshTotal.WithLabelValues("parse_error").Inc()
-			obs.DivergenceRefreshDurationSeconds.WithLabelValues("parse_error").Observe(time.Since(start).Seconds())
-			o.logger.Warn("divergence refresh: vwap parse failed",
-				"pair", pair.String(), "raw", raw)
-			continue
+		obs.DivergenceRefreshTotal.WithLabelValues(outcome).Inc()
+		obs.DivergenceRefreshDurationSeconds.WithLabelValues(outcome).Observe(time.Since(start).Seconds())
+		o.logger.Warn("divergence refresh failed",
+			"pair", pair.String(), "outcome", outcome, "err", err)
+		return
+	}
+	obs.DivergenceRefreshTotal.WithLabelValues("ok").Inc()
+	obs.DivergenceRefreshDurationSeconds.WithLabelValues("ok").Observe(time.Since(start).Seconds())
+}
+
+func (o *Orchestrator) isConfiguredPair(p canonical.Pair) bool {
+	for _, c := range o.cfg.Pairs {
+		if c.Equal(p) {
+			return true
 		}
-		// raw goes on verbatim: it is what /v1/price serves, so divergence_observations and the webhook must carry the same digits.
-		if err := o.refreshPairDivergence(ctx, pair, shortest, raw, now); err != nil {
-			// Distinguish "all references dark" from a real refresh
-			// error so a total reference outage is alertable, not silently
-			// folded into the healthy path. Both still `continue`.
-			outcome := "refresh_error"
-			if errors.Is(err, divergence.ErrNoReferenceResponded) {
-				outcome = "no_reference"
-			}
-			obs.DivergenceRefreshTotal.WithLabelValues(outcome).Inc()
-			obs.DivergenceRefreshDurationSeconds.WithLabelValues(outcome).Observe(time.Since(start).Seconds())
-			o.logger.Warn("divergence refresh failed",
-				"pair", pair.String(), "outcome", outcome, "err", err)
-			continue
-		}
-		obs.DivergenceRefreshTotal.WithLabelValues("ok").Inc()
-		obs.DivergenceRefreshDurationSeconds.WithLabelValues("ok").Observe(time.Since(start).Seconds())
+	}
+	return false
+}
+
+// mirrorDivergence copies rec's fresh entry to the configured spelling pair so per-spelling readers (/v1/price flags,
+// confidence) keep a verdict; best-effort like the refresh itself.
+func (o *Orchestrator) mirrorDivergence(ctx context.Context, rec, pair canonical.Pair) {
+	if rec.Equal(pair) {
+		return
+	}
+	if err := o.cfg.DivergenceRefresher.MirrorPair(ctx, rec, pair); err != nil {
+		o.logger.Warn("divergence mirror failed", "from", rec.String(), "to", pair.String(), "err", err)
 	}
 }
 
 // refreshPairDivergence hands the refresher the pair's cached VWAP, as a pinned price when frozen at that window ([Orchestrator.keepFrozenVWAPAlive]).
 // Judged as fresh, the refused price would read as divergence, fire divergence_warning for a pair deliberately not updating, and feed a depressed input into the confidence that is itself a freeze leg. frozenLeg covers a freeze made this tick and one still in its hold.
 func (o *Orchestrator) refreshPairDivergence(
-	ctx context.Context, pair canonical.Pair, window time.Duration, price string, now time.Time,
+	ctx context.Context, pair canonical.Pair, pinned bool, price string, now time.Time,
 ) error {
-	if o.frozenLeg(pair, window) {
+	if pinned {
 		return o.cfg.DivergenceRefresher.RefreshPinnedPair(ctx, pair, price, now)
 	}
 	return o.cfg.DivergenceRefresher.RefreshPair(ctx, pair, price, now)
 }
 
-// cachedVWAPAcrossAliases reads the pair's cached VWAP under each alias spelling, self first: native/fiat:USD's market is
-// recorded under crypto:XLM, so a literal read never finds it and the pair never refreshes, as the price API already folds.
-func (o *Orchestrator) cachedVWAPAcrossAliases(ctx context.Context, pair canonical.Pair, window time.Duration) (string, error) {
+// cachedVWAPAcrossAliases reads the pair's cached VWAP under each alias spelling, self first, and names the spelling it was
+// found under: native/fiat:USD's market is recorded under crypto:XLM, so a literal read never finds it.
+func (o *Orchestrator) cachedVWAPAcrossAliases(
+	ctx context.Context, pair canonical.Pair, window time.Duration,
+) (string, canonical.Pair, error) {
 	var firstErr error
 	for _, base := range canonical.AssetAliases(pair.Base) {
 		for _, quote := range canonical.AssetAliases(pair.Quote) {
 			raw, err := o.cache.Get(ctx, cachekeys.VWAP(base, quote, window).String()).Result()
 			if err == nil {
-				return raw, nil
+				return raw, canonical.Pair{Base: base, Quote: quote}, nil
 			}
 			if firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
-	return "", firstErr
+	return "", canonical.Pair{}, firstErr
 }

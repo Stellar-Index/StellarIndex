@@ -530,6 +530,11 @@ CDMAVJPFXPADND3YRL4BSM3AKZWCTFMX27GLLXCML3PD62HEQS5FPVAI   active
 CDZVHCO7LDUJZSME3PJPJXAKT7F6W5IXSOXTJ2QEK3Y2X2CDUREBUMUY
 ```
 
+`CCCCIQSD…` is the YieldBlox pool: its instance `Name` is `"YieldBlox"`, and Script3's incident
+remediation repository names the same id `YBX_POOL`
+([`src/config.js`](https://github.com/script3/yieldblox-incident-remediation/blob/main/src/config.js)).
+The explorer's curated name for it rests on that second, independent source.
+
 ## Events decoded (from pool contracts)
 
 Verified against `blend-contracts-v2` `pool/src/events.rs` /

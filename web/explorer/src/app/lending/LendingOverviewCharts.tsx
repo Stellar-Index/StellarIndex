@@ -12,7 +12,11 @@ import {
   useLendingProtocols,
   type LendingProtocolRow,
 } from './LendingProtocolStats';
-import { LENDING_POOL_META, lendingProtocol } from './poolMeta';
+import {
+  LENDING_POOL_META,
+  lendingProtocol,
+  poolDisplayName,
+} from './poolMeta';
 
 type PoolRow = NonNullable<
   ReturnType<typeof useLendingPools>['data']
@@ -59,9 +63,6 @@ export function protocolRows(rows: LendingProtocolRow[]): ProtocolRow[] {
   });
 }
 
-const poolLabel = (pool: string) =>
-  LENDING_POOL_META[pool]?.name ?? `pool ${pool.slice(0, 4)}…${pool.slice(-4)}`;
-
 type TvlItem = HBarItem & { usd: string };
 
 /** Pools ranked by TVL; pools with no USD TVL are counted, never drawn as $0. */
@@ -87,7 +88,7 @@ export function tvlBarItems(rows: PoolRow[]): {
     );
     items.push({
       id: p.pool,
-      label: poolLabel(p.pool),
+      label: poolDisplayName(p.pool, p.name, p.protocol).label,
       value: v,
       usd: s.tvl_usd,
       display: lbl.display,

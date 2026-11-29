@@ -24,13 +24,13 @@ func ruleLakeReadersAreDialledWithRetry(t *testing.T) {
 			"whole process lifetime whenever ClickHouse was still loading metadata after a "+
 			"reboot, so the guard's resolver must go through the retrying dial", c.viaDecimals)
 	}
-	// The generic-retry dials: dialDecimalsResolver, the MEV tx-order resolver, the priceless-coverage SAC resolver and
-	// the supply refresher's close-time reader (via newLazyCloseTimeReader). None may be a single synchronous `return
-	// err`, which would abort the aggregator over a transient ClickHouse blip.
-	const wantViaGenericRetry = 4
+	// The generic-retry dials: dialDecimalsResolver, the MEV tx-order resolver, the priceless-coverage and collateral-jump
+	// SAC resolvers and the supply refresher's close-time reader (via newLazyCloseTimeReader). None may be a single
+	// synchronous `return err`, which would abort the aggregator over a transient ClickHouse blip.
+	const wantViaGenericRetry = 5
 	if c.viaGeneric != wantViaGenericRetry {
 		t.Errorf("found %d dialLakeReaderWithRetry call(s) in package main, want %d — the MEV "+
-			"tx-order resolver, the priceless-coverage SAC resolver and the supply "+
+			"tx-order resolver, the priceless-coverage and collateral-jump SAC resolvers and the supply "+
 			"refresher's close-time reader must all dial through the retrying helper, or a "+
 			"cold lake at boot disables them for the process lifetime again (K024)", c.viaGeneric, wantViaGenericRetry)
 	}

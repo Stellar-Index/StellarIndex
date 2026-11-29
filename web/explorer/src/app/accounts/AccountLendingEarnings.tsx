@@ -11,7 +11,7 @@ import { ratioPct, sumDecimalStrings } from '@/lib/format';
 import { shortAssetText } from '@/lib/asset-label';
 
 import { type Envelope } from '../explorer-shared';
-import { LENDING_POOL_META, lendingProtocol } from '../lending/poolMeta';
+import { lendingProtocol, poolDisplayName } from '../lending/poolMeta';
 import { UsdFigure, exclusionText, reasonText } from '../lending/lendingUsd';
 import { PairedBars, type PairedBarRow } from '@/components/charts/Bars';
 import { plotNumber, protocolColor, usdLabel } from '../lending/chartColors';
@@ -20,8 +20,7 @@ export type LendingEarnings =
   paths['/lending/accounts/{account}/earnings']['get']['responses'][200]['content']['application/json']['data'];
 type Leg = LendingEarnings['legs'][number];
 
-const poolName = (p: string) =>
-  LENDING_POOL_META[p]?.name ?? `pool ${p.slice(0, 6)}…${p.slice(-4)}`;
+const poolName = (p: string) => poolDisplayName(p).text;
 
 const aprText = (apr: string | null) => {
   const p = apr == null ? null : ratioPct(apr, '1');

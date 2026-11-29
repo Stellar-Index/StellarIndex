@@ -23,7 +23,12 @@ import { apiGet, asExample, type Envelope } from '@/api/client';
 import { decimalOrNull, formatRelative } from '@/lib/format';
 import type { paths } from '@/api/types';
 
-import { LENDING_POOL_META, lendingProtocol } from './poolMeta';
+import {
+  LENDING_POOL_META,
+  ON_CHAIN_NAME_TITLE,
+  lendingProtocol,
+  poolDisplayName,
+} from './poolMeta';
 
 // One /v1/lending/pools row, derived from the generated OpenAPI
 // contract (src/api/types.ts, `make web-generate-api`).
@@ -255,11 +260,11 @@ export function LendingPoolsTable({
         ariaLabel={`All-time liquidation auctions per pool: ${auctionRows
           .map(
             (p) =>
-              `${poolChartLabel(p.pool ?? '', p.protocol)} ${(p.auctions_total ?? 0).toLocaleString('en-US')}`,
+              `${poolDisplayName(p.pool ?? '', p.name, p.protocol).label} ${(p.auctions_total ?? 0).toLocaleString('en-US')}`,
           )
           .join(', ')}`}
         items={auctionRows.map((p) => ({
-          label: poolChartLabel(p.pool ?? '', p.protocol),
+          label: poolDisplayName(p.pool ?? '', p.name, p.protocol).label,
           value: p.auctions_total ?? 0,
           display: (p.auctions_total ?? 0).toLocaleString('en-US'),
           annotation:
@@ -348,17 +353,22 @@ export function LendingPoolsTable({
                 const poolId = p.pool ?? '';
                 const meta = LENDING_POOL_META[poolId];
                 const protocol = lendingProtocol(meta?.protocol ?? p.protocol);
+                const name = poolDisplayName(poolId, p.name, p.protocol);
                 return (
                   <LinkRow href={`/lending/${poolId}`} key={poolId}>
                     <Td>
-                      {/* Curated label where we have one; we don't invent pool names. */}
                       <Link
                         href={`/lending/${poolId}`}
                         className="text-brand-600 text-sm whitespace-nowrap hover:underline"
                         title={poolId}
                       >
-                        {poolDisplayName(poolId, p.protocol)}
+                        {name.text}
                       </Link>
+                      {name.onChain && (
+                        <Badge className="ml-1.5" title={ON_CHAIN_NAME_TITLE}>
+                          on-chain name
+                        </Badge>
+                      )}
                       <div className="text-ink-muted flex items-center gap-1 font-mono text-xs whitespace-nowrap">
                         <span title={poolId}>
                           {poolId.slice(0, 4)}…{poolId.slice(-4)}
@@ -434,19 +444,3 @@ export function LendingPoolsTable({
 }
 
 const COLS = 9;
-
-/** Curated name, else "<Protocol> pool"; we don't invent pool names. */
-function poolDisplayName(pool: string, protocol?: string | null) {
-  const meta = LENDING_POOL_META[pool];
-  return (
-    meta?.name ??
-    `${lendingProtocol(meta?.protocol ?? protocol ?? undefined)?.name ?? 'Lending'} pool`
-  );
-}
-
-// A chart bar has no secondary line, so an uncurated pool keeps its short id to stay distinct.
-function poolChartLabel(pool: string, protocol?: string | null) {
-  return LENDING_POOL_META[pool]
-    ? poolDisplayName(pool, protocol)
-    : `${poolDisplayName(pool, protocol)} ${pool.slice(0, 4)}…${pool.slice(-4)}`;
-}
