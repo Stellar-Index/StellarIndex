@@ -266,8 +266,8 @@ func (o *Orchestrator) routeTarget(
 // unknown, key deleted), streams it, and records it as next tick's corroboration. rerouted marks a leg-substitution publish that
 // cleared the floor, flagged for observability.
 //
-// Invariant: a composite built on a truncated leg is served, streamed and stored as truncated, never as a full-window value, and
-// never stands as corroboration for a full-window direct VWAP.
+// Invariant: a composite built on a truncated leg is served and streamed as truncated, never as a full-window value. Coverage is
+// carried for marking only; no freeze or corroboration decision reads it.
 func (o *Orchestrator) publishComposite(
 	ctx context.Context,
 	chain TriangulationChain,
@@ -341,13 +341,6 @@ func (o *Orchestrator) publishComposite(
 
 	// The VWAP key was just written, so stamp the pair write clock the staleness gauge reads. This is the key's second writer: a target served only via its chain never reaches refreshPairWindow's stamp and would read as dead. Only here, after the value landed, with the Tick's clock.
 	o.recordPairWrite(chain.Target, o.tickNow)
-
-	// Only a composite known to cover its whole window corroborates; dropping the stored sample keeps an older complete one from
-	// standing in for it.
-	if coverage == nil || coverage.Truncated {
-		delete(o.lastComposites, compositeKey(chain.Target, window))
-		return "ok"
-	}
 
 	// Corroboration input for the NEXT tick (freeze source_count via the independent corroboration count, and the divergence factor). Recorded only on a confident publish so failed or unpublished targets leave no evidence behind.
 	o.recordComposite(chain.Target, window, composite, corroboration, combinedConf, diverged)

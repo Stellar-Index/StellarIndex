@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/baseline"
-	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
@@ -18,9 +17,6 @@ type marginalBuckets struct {
 	pred    *minuteVWAP  // the minute before minutes[0]; nil when none is known
 	minutes []minuteVWAP // oldest first; empty only when no minute can be priced
 	rolling *big.Rat     // the window's VWAP: the observation when minutes is empty
-	// legacy is a truncated window scored as a complete one (every minute, its slice VWAP as the rolling stand-in) against the
-	// last published value: added to the firing observations only, so truncation never makes a freeze less likely. Nil when whole.
-	legacy *marginalBuckets
 }
 
 type minuteVWAP struct {
@@ -83,61 +79,6 @@ func (o *Orchestrator) scoreMinutes(trades []canonical.Trade, pair canonical.Pai
 	return mb
 }
 
-// scoreCoveredMinutes is [Orchestrator.scoreMinutes] over the minutes a window's read wholly covers. A truncated window's minute at
-// or before covered_from may be partial and its rolling VWAP is a slice, so neither is a true observation; with no whole minute
-// left the bucket has no step of its own. The same window scored the pre-coverage way rides along as legacy, which the freeze
-// may fire on but never release on. A complete window is scored exactly as before.
-func (o *Orchestrator) scoreCoveredMinutes(
-	trades []canonical.Trade, pair canonical.Pair, stateKey string, rolling *big.Rat, coverage cachekeys.WindowCoverage,
-) marginalBuckets {
-	if !coverage.Truncated {
-		return o.scoreMinutes(trades, pair, stateKey, rolling)
-	}
-	last, hadLast := o.scoredMinutes[stateKey]
-	legacy := o.scoreMinutes(trades, pair, stateKey, rolling)
-	// The legacy pass must not advance the scored-minute cursor onto a partial minute.
-	if hadLast {
-		o.scoredMinutes[stateKey] = last
-	} else {
-		delete(o.scoredMinutes, stateKey)
-	}
-	whole := make([]canonical.Trade, 0, len(trades))
-	for i := range trades {
-		if trades[i].Timestamp.Truncate(closedBucket).After(coverage.CoveredFrom) {
-			whole = append(whole, trades[i])
-		}
-	}
-	mb := o.scoreMinutes(whole, pair, stateKey, nil)
-	mb.legacy = &legacy
-	return mb
-}
-
-// worseStep is whichever of a and b [marginalBuckets.worstStep] would rank the larger move; a step without both sides loses.
-func worseStep(a, b priceStep) priceStep {
-	ma, infA, okA := stepMove(a)
-	mb, infB, okB := stepMove(b)
-	switch {
-	case !okB || infA:
-		return a
-	case !okA || infB || mb.Cmp(ma) > 0:
-		return b
-	}
-	return a
-}
-
-// stepMove is |curr-prev|/|prev|; inf for a zero prev under a non-zero curr; ok=false when not comparable.
-func stepMove(s priceStep) (move *big.Rat, inf, ok bool) {
-	if s.prev == nil || s.curr == nil {
-		return nil, false, false
-	}
-	if s.prev.Sign() == 0 {
-		return nil, s.curr.Sign() != 0, s.curr.Sign() != 0
-	}
-	move = new(big.Rat).Sub(s.curr, s.prev)
-	move.Quo(move, s.prev)
-	return move.Abs(move), false, true
-}
-
 func (o *Orchestrator) bucketVWAP(trades []canonical.Trade, pair canonical.Pair) *big.Rat {
 	v, err := o.computeNormalizedVWAP(trades, pair)
 	if err != nil {
@@ -151,10 +92,6 @@ func (o *Orchestrator) bucketVWAP(trades []canonical.Trade, pair canonical.Pair)
 // a fallback comparison has elapsed 0, and with no priceable minute the rolling move against fallback stands in.
 func (mb marginalBuckets) steps(fallback *big.Rat) []priceStep {
 	if len(mb.minutes) == 0 {
-		if mb.rolling == nil {
-			// Unscorable: both sides nil read as "no prior bucket", never a freeze on a missing observation.
-			return []priceStep{{}}
-		}
 		return []priceStep{{prev: fallback, curr: mb.rolling}}
 	}
 	prev := minuteVWAP{vwap: fallback}

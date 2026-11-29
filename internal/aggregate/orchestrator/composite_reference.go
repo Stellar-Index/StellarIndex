@@ -13,7 +13,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate"
-	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
@@ -146,9 +145,6 @@ type legRef struct {
 	surfaceCoverage     *big.Rat
 	surfaceAligned      bool
 	surfaceUncomputable bool
-
-	// coverage is the leg's window coverage; a truncated leg is a slice and cannot stand in a full-window reference.
-	coverage cachekeys.WindowCoverage
 }
 
 // quoteSurfaceRefusal returns why this leg cannot stand for one quote asset (proxy-rewritten and own-quote prints disagree by more than
@@ -479,25 +475,15 @@ func (o *Orchestrator) setTickLegRef(pair canonical.Pair, window time.Duration, 
 }
 
 // evaluateCompositeReference builds the reference for (pair, window) on the CURRENT bucket, compares it with the direct VWAP and records it in tickCompositeRefs.
-// Every failure is fail-closed: verdict "unavailable" with a named cause, freeze semantics unchanged. A truncated direct VWAP is a
-// slice, so it is never read against the full-window legs ("direct_truncated").
+// Every failure is fail-closed: verdict "unavailable" with a named cause, freeze semantics unchanged.
 func (o *Orchestrator) evaluateCompositeReference(
 	ctx context.Context,
 	pair canonical.Pair,
 	window time.Duration,
 	now time.Time,
 	direct *big.Rat,
-	directCoverage cachekeys.WindowCoverage,
 ) compositeReference {
-	var ref compositeReference
-	if directCoverage.Truncated {
-		ref = compositeReference{
-			verdict: compositeVerdictUnavailable, unavailable: "direct_truncated", legSources: map[string]int{},
-			legDispersionBps: map[string]float64{}, legSurfaceBps: map[string]float64{}, legSurface: map[string]string{},
-		}
-	} else {
-		ref = o.resolveCompositeReference(ctx, pair, window, now, direct)
-	}
+	ref := o.resolveCompositeReference(ctx, pair, window, now, direct)
 	if o.tickCompositeRefs == nil {
 		o.tickCompositeRefs = make(map[string]compositeReference)
 	}
@@ -583,9 +569,6 @@ func (o *Orchestrator) referenceLeg(
 		}
 		if lr.sources < cfg.MinLegSources {
 			return nil, lr.sources, fmt.Sprintf("leg_sources=%d", lr.sources)
-		}
-		if lr.coverage.Truncated {
-			return nil, lr.sources, "leg_truncated"
 		}
 		// Leg-dispersion guard: two venues only count as two when they AGREE. A dominant venue plus a dust print 3 % off is one
 		// opinion and an artefact, and the artefact can be the attacker's. A guard that could not run has not been passed.

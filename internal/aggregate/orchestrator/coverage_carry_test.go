@@ -2,7 +2,9 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,7 @@ import (
 )
 
 // A composite priced through a truncated leg is served truncated with the latest covered_from across its legs, complete only when
-// every leg is, unknown when a leg's coverage is; a truncated composite never stands as next tick's corroboration.
+// every leg is, unknown when a leg's coverage is.
 func TestTick_CompositeCarriesItsLegsCoverage(t *testing.T) {
 	leg1 := xlmUsdtPair(t)
 	leg2 := mkPair(t, "crypto", "USDT", "fiat", "EUR")
@@ -59,82 +61,110 @@ func TestTick_CompositeCarriesItsLegsCoverage(t *testing.T) {
 			if got, err := mr.Get(cachekeys.VWAP(target.Base, target.Quote, window).String()); err != nil || got != "0.090000000000" {
 				t.Fatalf("composite = %q (%v), want 0.090000000000", got, err)
 			}
-			covKey := cachekeys.VWAPCoverage(target.Base, target.Quote, window).String()
-			got, err := mr.Get(covKey)
+			got, err := mr.Get(cachekeys.VWAPCoverage(target.Base, target.Quote, window).String())
 			switch {
 			case tc.want == "" && err == nil:
 				t.Errorf("composite coverage = %q, want absent (a leg's coverage is unknown)", got)
 			case tc.want != "" && got != tc.want:
 				t.Errorf("composite coverage = %q (%v), want %q", got, err, tc.want)
 			}
-			_, recorded := o.lastComposites[compositeKey(target, window)]
-			if want := tc.want == "complete"; recorded != want {
-				t.Errorf("composite recorded as corroboration = %v, want %v (only a known-complete composite corroborates)", recorded, want)
-			}
 		})
 	}
 }
 
-// Freeze and comparator regression set on the production path. Truncation may only make a freeze more likely, never less, and never
-// releases one. A complete 5% single-venue jump freezes as before; the same prints as a truncated slice with no whole minute still
-// freeze (the slice is checked against the last published value). A small move in a truncated slice publishes marked, and the
-// slice never becomes the scoring baseline although it is the last published value.
-func TestDecideBucket_TruncatedSliceStillFreezesAndNeverSeedsTheScoringComparator(t *testing.T) {
+type recordingContributionSink struct{ recs []ContributionRecord }
+
+func (s *recordingContributionSink) RecordContributions(_ context.Context, rec ContributionRecord) error {
+	s.recs = append(s.recs, rec)
+	return nil
+}
+
+// Coverage is carried for marking only: the same buckets read truncated and read whole take identical freeze, publish, comparator
+// and corroboration decisions and write identical contributions; only the published and stored coverage mark differs.
+func TestTick_TruncationChangesOnlyTheMark(t *testing.T) {
 	pair := xlmUsdtPair(t)
-	stateKey := pair.String() + ":" + (5 * time.Minute).String()
-	ts := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute).Add(30 * time.Second)
-	prints := func(quote int64) []canonical.Trade {
-		return []canonical.Trade{
-			buildTrade(t, big.NewInt(100_000_000), big.NewInt(quote), ts),
-			buildTrade(t, big.NewInt(100_000_000), big.NewInt(quote), ts),
-		}
-	}
-	run := func(t *testing.T, quote int64, maxTrades int) (*Orchestrator, bool) {
+	leg2 := mkPair(t, "crypto", "USDT", "fiat", "EUR")
+	target := mkPair(t, "crypto", "XLM", "fiat", "EUR")
+	window := 5 * time.Minute
+	stateKey := pair.String() + ":" + window.String()
+	start := time.Now().UTC().Truncate(time.Minute).Add(-4 * time.Minute)
+	quotes := []int64{100_000_000, 100_500_000, 105_000_000, 105_100_000, 100_400_000}
+
+	type outcome struct{ decision, coverage []string }
+	run := func(t *testing.T, maxTrades int) outcome {
 		t.Helper()
-		o, mr := newOrch5m(t, &mockStore{trades: prints(quote)}, pair, Config{
-			MaxTradesPerWindow: maxTrades, Anomaly: newAnomalyChecker(t, pair),
+		ctx := context.Background()
+		store := &mockStore{}
+		marker := &recordingFreezeMarker{}
+		sink := &recordingContributionSink{}
+		o, mr := newOrch5m(t, store, pair, Config{
+			MaxTradesPerWindow: maxTrades, Anomaly: newAnomalyChecker(t, pair), FreezeWriter: marker, ContributionSink: sink,
+			Triangulations: []TriangulationChain{{Target: target, Legs: []canonical.Pair{pair, leg2}}},
 		})
-		o.prevVWAPs[stateKey] = big.NewRat(1, 1)
-		if err := o.Tick(context.Background()); err != nil {
-			t.Fatalf("Tick: %v", err)
+		if err := mr.Set(cachekeys.VWAP(leg2.Base, leg2.Quote, window).String(), "0.900000000000"); err != nil {
+			t.Fatal(err)
 		}
-		return o, mr.Exists(vwapKey5m(pair))
+		if err := mr.Set(cachekeys.VWAPCoverage(leg2.Base, leg2.Quote, window).String(), "complete"); err != nil {
+			t.Fatal(err)
+		}
+		var out outcome
+		get := func(key string) string { v, _ := mr.Get(key); return v }
+		for i, q := range quotes {
+			ts := start.Add(time.Duration(i) * 10 * time.Second)
+			store.trades = []canonical.Trade{
+				buildTrade(t, big.NewInt(100_000_000), big.NewInt(q), ts),
+				buildTrade(t, big.NewInt(100_000_000), big.NewInt(q), ts),
+			}
+			delete(o.decidedBuckets, stateKey)
+			if err := o.Tick(ctx); err != nil {
+				t.Fatalf("Tick %d: %v", i, err)
+			}
+			frozenValue := ""
+			if len(marker.marks) > 0 {
+				frozenValue = marker.marks[len(marker.marks)-1].frozenValue
+			}
+			_, corroborated := o.lastComposites[compositeKey(target, window)]
+			contrib := ""
+			if n := len(sink.recs); n > 0 {
+				rec := sink.recs[n-1]
+				contrib = fmt.Sprintf("%v %v", rec.Contributions, rec.SourceUSDVolume)
+				out.coverage = append(out.coverage, fmt.Sprintf("contrib %d %+v", i, rec.Coverage.Truncated))
+			}
+			out.decision = append(out.decision, fmt.Sprintf(
+				"step %d: served=%s composite=%s prev=%v shadow=%v active=%v marks=%d frozen_value=%s corroborated=%v contrib=%s",
+				i, get(vwapKey5m(pair)), get(cachekeys.VWAP(target.Base, target.Quote, window).String()),
+				o.prevVWAPs[stateKey], o.frozenPrevVWAPs[stateKey], o.freezeStates[stateKey].Active(), len(marker.marks),
+				frozenValue, corroborated, contrib))
+			out.coverage = append(out.coverage, fmt.Sprintf("step %d: direct=%v composite=%v", i,
+				get(cachekeys.VWAPCoverage(pair.Base, pair.Quote, window).String()) != "complete",
+				get(cachekeys.VWAPCoverage(target.Base, target.Quote, window).String()) != "complete"))
+		}
+		return out
 	}
 
-	for _, tc := range []struct {
-		name      string
-		maxTrades int
-	}{{"complete window", 0}, {"truncated slice", 1}} {
-		t.Run(tc.name+" freezes on the jump", func(t *testing.T) {
-			o, published := run(t, 105_000_000, tc.maxTrades)
-			if published {
-				t.Fatal("a 5% jump on one source published; the Phase 1 freeze must hold it")
-			}
-			if o.prevVWAPs[stateKey].Cmp(big.NewRat(1, 1)) != 0 || o.scoringPrev(stateKey).Cmp(big.NewRat(1, 1)) != 0 {
-				t.Errorf("comparator = %v / scoring %v, want the prior 1 kept on a refused bucket", o.prevVWAPs[stateKey], o.scoringPrev(stateKey))
-			}
-		})
+	truncated, whole := run(t, 2), run(t, 3)
+	if joined := strings.Join(whole.decision, "\n"); !strings.Contains(joined, "active=true") || !strings.Contains(joined, "corroborated=true") {
+		t.Fatalf("the sequence must both freeze and corroborate to exercise those decisions:\n%s", joined)
 	}
-	t.Run("truncated small move publishes marked and does not seed the scoring comparator", func(t *testing.T) {
-		o, published := run(t, 100_500_000, 1)
-		if !published {
-			t.Fatal("a 0.5% move froze")
+	for i := range whole.decision {
+		if truncated.decision[i] != whole.decision[i] {
+			t.Errorf("decision diverged under truncation:\n truncated %s\n whole     %s", truncated.decision[i], whole.decision[i])
 		}
-		if got := o.scoringPrev(stateKey); got == nil || got.Cmp(big.NewRat(1, 1)) != 0 {
-			t.Errorf("scoring comparator = %v, want the full-window 1 (a slice must not seed it)", got)
+	}
+	marked := 0
+	for i := range whole.coverage {
+		if whole.coverage[i] != truncated.coverage[i] {
+			marked++
 		}
-		if o.prevVWAPs[stateKey].Cmp(big.NewRat(201, 200)) != 0 || !o.prevVWAPCoverage[stateKey].Truncated {
-			t.Errorf("last published = %v %+v, want the served slice 1.005 with its truncated mark", o.prevVWAPs[stateKey], o.prevVWAPCoverage[stateKey])
-		}
-		raw, err := o.cache.Get(context.Background(), cachekeys.VWAPCoverage(pair.Base, pair.Quote, 5*time.Minute).String()).Result()
-		if err != nil || raw != cachekeys.FormatVWAPCoverage(cachekeys.WindowCoverage{Truncated: true, CoveredFrom: ts}) {
-			t.Errorf("served coverage = %q (%v), want truncated from %s", raw, err, ts)
-		}
-	})
+	}
+	if marked == 0 {
+		t.Fatalf("no coverage mark differed; truncation was not exercised:\n%v\n%v", truncated.coverage, whole.coverage)
+	}
+	t.Logf("truncated: %v\nwhole: %v", truncated.coverage, whole.coverage)
 }
 
-// After a truncated publish, a freeze records exactly the value it keeps serving (the slice), and the slice's coverage stays
-// alive beside it; the freezing bucket is scored against the last full-window value.
+// A freeze records exactly the value it keeps serving, and that value's coverage stays alive beside it, also when the held value
+// is a truncated slice.
 func TestFreeze_AfterTruncatedPublishRecordsTheServedSlice(t *testing.T) {
 	pair := xlmUsdtPair(t)
 	window := 5 * time.Minute
@@ -157,8 +187,10 @@ func TestFreeze_AfterTruncatedPublishRecordsTheServedSlice(t *testing.T) {
 	}
 	covKey := cachekeys.VWAPCoverage(pair.Base, pair.Quote, window).String()
 	wantCov, _ := mr.Get(covKey)
+	if wantCov == "complete" || wantCov == "" {
+		t.Fatalf("served coverage = %q, want the truncation mark", wantCov)
+	}
 
-	// A complete 5% jump from the last full-window value (1) on the next bucket.
 	store.trades = []canonical.Trade{buildTrade(t, big.NewInt(100_000_000), big.NewInt(105_000_000), ts.Add(time.Second))}
 	o.cfg.MaxTradesPerWindow = 0
 	delete(o.decidedBuckets, stateKey)
@@ -166,7 +198,7 @@ func TestFreeze_AfterTruncatedPublishRecordsTheServedSlice(t *testing.T) {
 		t.Fatalf("Tick 2: %v", err)
 	}
 	if len(marker.marks) == 0 {
-		t.Fatal("the 5% jump against the full-window value did not freeze")
+		t.Fatal("the jump did not freeze")
 	}
 	if got := marker.marks[len(marker.marks)-1].frozenValue; got != served {
 		t.Errorf("frozen_value = %q, want the served value %q", got, served)
@@ -176,58 +208,5 @@ func TestFreeze_AfterTruncatedPublishRecordsTheServedSlice(t *testing.T) {
 	}
 	if got, err := mr.Get(covKey); err != nil || got != wantCov {
 		t.Errorf("served coverage during the freeze = %q (%v), want %q kept alive", got, err, wantCov)
-	}
-}
-
-// A complete window is scored exactly as scoreMinutes scores it.
-func TestScoreCoveredMinutes_CompleteWindowIsUnchanged(t *testing.T) {
-	pair := xlmUsdtPair(t)
-	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	var trades []canonical.Trade
-	for i := int64(0); i < 4; i++ {
-		trades = append(trades, buildTrade(t, big.NewInt(100_000_000), big.NewInt(10_000_000+i*1_000), base.Add(time.Duration(i)*time.Minute)))
-	}
-	rolling := big.NewRat(1, 10)
-	a := New(nil, nil, Config{}).scoreCoveredMinutes(trades, pair, "k", rolling, cachekeys.WindowCoverage{})
-	b := New(nil, nil, Config{}).scoreMinutes(trades, pair, "k", rolling)
-	if len(a.minutes) != len(b.minutes) || a.rolling != b.rolling || (a.pred == nil) != (b.pred == nil) {
-		t.Fatalf("complete window scored differently: %+v vs %+v", a, b)
-	}
-	for i := range a.minutes {
-		if !a.minutes[i].at.Equal(b.minutes[i].at) || a.minutes[i].vwap.Cmp(b.minutes[i].vwap) != 0 {
-			t.Fatalf("minute %d: %+v vs %+v", i, a.minutes[i], b.minutes[i])
-		}
-	}
-	prev := big.NewRat(1, 10)
-	if ra, rb := a.returns(prev), b.returns(prev); len(ra) != len(rb) {
-		t.Fatalf("returns differ: %v vs %v", ra, rb)
-	}
-
-	// Truncated at the second minute's first print: only the two minutes after it are whole (the newest scored against the
-	// other), and no slice VWAP stands in.
-	cut := New(nil, nil, Config{}).scoreCoveredMinutes(trades, pair, "k", rolling,
-		cachekeys.WindowCoverage{Truncated: true, CoveredFrom: base.Add(time.Minute)})
-	if len(cut.minutes) != 1 || !cut.minutes[0].at.Equal(base.Add(3*time.Minute)) || cut.pred == nil ||
-		!cut.pred.at.Equal(base.Add(2*time.Minute)) || cut.rolling != nil {
-		t.Fatalf("truncated scoring = %+v, want minute 3 against minute 2 and no rolling stand-in", cut)
-	}
-}
-
-// The composite reference never reads a slice against a full window: a truncated leg or a truncated direct VWAP is unavailable.
-func TestCompositeReference_TruncationIsUnavailable(t *testing.T) {
-	leg := xlmUsdtPair(t)
-	window := 5 * time.Minute
-	o := New(nil, nil, Config{})
-	o.tickLegRefs = map[time.Duration]map[string]legRef{window: {leg.String(): {
-		price: big.NewRat(1, 10), sources: 5,
-		coverage: cachekeys.WindowCoverage{Truncated: true, CoveredFrom: time.Now()},
-	}}}
-	if _, _, why := o.referenceLeg(context.Background(), leg, window, time.Now(), CompositeReferenceConfig{}.withDefaults()); why != "leg_truncated" {
-		t.Errorf("truncated leg: why = %q, want leg_truncated", why)
-	}
-	ref := o.evaluateCompositeReference(context.Background(), leg, window, time.Now(), big.NewRat(1, 10),
-		cachekeys.WindowCoverage{Truncated: true, CoveredFrom: time.Now()})
-	if ref.verdict != compositeVerdictUnavailable || ref.unavailable != "direct_truncated" {
-		t.Errorf("truncated direct: verdict %q cause %q, want unavailable direct_truncated", ref.verdict, ref.unavailable)
 	}
 }

@@ -17,7 +17,6 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate"
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/anomaly"
-	"github.com/Stellar-Index/StellarIndex/internal/aggregate/baseline"
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/confidence"
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/freeze"
 	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
@@ -362,8 +361,6 @@ type Orchestrator struct {
 	prevVWAPBucketEnd map[string]time.Time
 	// prevVWAPCoverage lets a freeze reseed restore the held value with its own coverage.
 	prevVWAPCoverage map[string]cachekeys.WindowCoverage
-	// sliceComparators holds the last full-window comparator (nil if none) while prevVWAPs is a truncated slice ([Orchestrator.noteSliceComparator]).
-	sliceComparators map[string]*big.Rat
 
 	// frozenPrevVWAPs is the shadow comparator for pairs whose bucket the freeze REFUSED. Against the pinned prevVWAPs, z measures drift since the freeze, so auto-unfreeze is reachable only if the market returns to the freeze-time price.
 	// The shadow advances with each refused bucket's VWAP, scoring "is the market calm NOW"; cleared on publish/release.
@@ -844,7 +841,7 @@ func (o *Orchestrator) decideBucket(
 	// Phase 1 anomaly evaluation BEFORE the cache write (class deviation + source count). On freeze the previous value stays in cache and a marker is emitted so flags.frozen=true.
 	// evaluateAndMaybeFreeze stands down while THIS window holds an active freeze, leaving the Phase 2 lifecycle the sole release authority.
 	stateKey := pair.String() + ":" + window.String()
-	mb := o.scoreCoveredMinutes(trades, pair, stateKey, vwap, coverage)
+	mb := o.scoreMinutes(trades, pair, stateKey, vwap)
 	if action, ok := o.evaluateAndMaybeFreeze(ctx, pair, window, mb, trades, stateKey, now); !ok {
 		_ = action
 		// Frozen: the LKG key's TTL is already refreshed; skip the write so the prior value serves.
@@ -855,26 +852,29 @@ func (o *Orchestrator) decideBucket(
 	// freeze leaves the prior value in cache. The step runs unconditionally, not only when the 3-signal AND fires:
 	// a held pair stays frozen through quiet buckets and is released only by the auto-unfreeze condition (two
 	// healthy buckets after the initial hold), and an unscored bucket must not release a live freeze.
-	rets := o.confidenceReturns(mb, stateKey)
+	prevForConfidence := o.prevVWAPs[stateKey]
+	if shadow, frozen := o.frozenPrevVWAPs[stateKey]; frozen {
+		// Mid-freeze, score against the PREVIOUS refused bucket's VWAP, not the pinned baseline
+		// (see frozenPrevVWAPs).
+		prevForConfidence = shadow
+	}
 	// Composite-reference corroboration for an allow-listed single-venue target: build the chain composite on the CURRENT bucket and read it against this fresh VWAP.
 	// Evaluated BEFORE the confidence step so confidence and the freeze verdict see the SAME sample; never for multi-venue buckets.
 	var compositeRef compositeReference
 	if o.compositeReferenceEligible(pair, trades) {
-		compositeRef = o.evaluateCompositeReference(ctx, pair, window, now, vwap, coverage)
+		compositeRef = o.evaluateCompositeReference(ctx, pair, window, now, vwap)
 	} else {
 		// Retire the previous tick's verdict rather than leave it standing (clearCompositeReference).
 		o.clearCompositeReference(pair, window)
 	}
-	conf, confOK := o.computeConfidence(ctx, pair, window, fullWindowVWAP(vwap, coverage), rets, trades, now)
-	// A truncated bucket may fire a freeze but never earn its release: mid-freeze it is unscored, which holds.
-	confOK = confOK && (!coverage.Truncated || !o.freezeStates[stateKey].Active())
+	conf, confOK := o.computeConfidence(ctx, pair, window, vwap, mb.returns(prevForConfidence), trades, now)
 	// source_count counts VENUES only; router routes are never a second venue (ADR-0019 amendment
 	// §2). The composite reference changes only the VERDICT, never the count.
 	if o.stepPhase2Freeze(ctx, pair, window, stateKey, now,
 		conf, confOK, distinctSourceCount(trades), vwap, compositeRef) {
 		// Refused: advance the shadow comparator so the NEXT frozen bucket scores a per-tick return
-		// (and a post-restart frozen pair is scorable from its second bucket). A slice never becomes one.
-		o.advanceFrozenShadow(stateKey, fullWindowVWAP(vwap, coverage))
+		// (and a post-restart frozen pair is scorable from its second bucket).
+		o.frozenPrevVWAPs[stateKey] = vwap
 		return nil, nil
 	}
 	// Published (or released this tick): the shadow's job is done.
@@ -890,72 +890,14 @@ func (o *Orchestrator) decideBucket(
 		edge: newEdgeQuote(pair, vwap, conf, confOK, trades, coverage),
 		leg:  o.newLegRef(pair, window, vwap, trades, proxied),
 	}
-	pub.leg.coverage = coverage
 	if err := o.publishDirect(ctx, pair, window, pub, bucketEnd, now); err != nil {
 		return nil, err
 	}
 
 	// Update the prev-VWAP comparator ONLY on successful publish. Frozen buckets advance frozenPrevVWAPs instead; keeping the pinned value as the sole comparator was the auto-unfreeze ratchet (see frozenPrevVWAPs).
-	o.noteSliceComparator(stateKey, coverage)
 	o.setComparator(stateKey, vwap, now, bucketEnd)
 	o.prevVWAPCoverage[stateKey] = coverage
 	return pub, nil
-}
-
-// noteSliceComparator runs before a publish replaces prevVWAPs. prevVWAPs stays the last PUBLISHED value (what a freeze records
-// and reseeds); when that is a truncated slice, sliceComparators keeps the last full-window one for scoring, so a slice is never
-// the scoring baseline of the next window. A complete publish ends it.
-func (o *Orchestrator) noteSliceComparator(stateKey string, coverage cachekeys.WindowCoverage) {
-	if !coverage.Truncated {
-		delete(o.sliceComparators, stateKey)
-		return
-	}
-	if _, kept := o.sliceComparators[stateKey]; kept {
-		return
-	}
-	if o.sliceComparators == nil {
-		o.sliceComparators = make(map[string]*big.Rat)
-	}
-	o.sliceComparators[stateKey] = o.prevVWAPs[stateKey]
-}
-
-// scoringPrev is the full-window comparator a bucket's returns are scored against: prevVWAPs unless the last publish was a slice.
-func (o *Orchestrator) scoringPrev(stateKey string) *big.Rat {
-	if v, kept := o.sliceComparators[stateKey]; kept {
-		return v
-	}
-	return o.prevVWAPs[stateKey]
-}
-
-// confidenceReturns is Phase 2's observation set. Mid-freeze it scores against the PREVIOUS refused bucket's VWAP, not the pinned
-// baseline (see frozenPrevVWAPs); a truncated bucket also adds its legacy returns against the pre-coverage comparator, so its z can
-// only rise.
-func (o *Orchestrator) confidenceReturns(mb marginalBuckets, stateKey string) []baseline.BucketReturn {
-	prev, legacyPrev := o.scoringPrev(stateKey), o.prevVWAPs[stateKey]
-	if shadow, frozen := o.frozenPrevVWAPs[stateKey]; frozen {
-		prev, legacyPrev = shadow, shadow
-	}
-	rets := mb.returns(prev)
-	if mb.legacy != nil {
-		rets = append(rets, mb.legacy.returns(legacyPrev)...)
-	}
-	return rets
-}
-
-// advanceFrozenShadow records a refused bucket's full-window VWAP as the frozen shadow comparator; nil (a slice) keeps the last.
-func (o *Orchestrator) advanceFrozenShadow(stateKey string, vwap *big.Rat) {
-	if vwap != nil {
-		o.frozenPrevVWAPs[stateKey] = vwap
-	}
-}
-
-// fullWindowVWAP is vwap when it read its whole window, nil for a truncated slice, which must never be compared with or stand in
-// for a full-window value (comparator, frozen shadow, triangulation divergence).
-func fullWindowVWAP(vwap *big.Rat, coverage cachekeys.WindowCoverage) *big.Rat {
-	if coverage.Truncated {
-		return nil
-	}
-	return vwap
 }
 
 // setComparator records a published bucket as the window's prev-VWAP
@@ -976,7 +918,6 @@ func (o *Orchestrator) ageComparator(stateKey string, now time.Time) {
 	delete(o.prevVWAPAt, stateKey)
 	delete(o.prevVWAPBucketEnd, stateKey)
 	delete(o.prevVWAPCoverage, stateKey)
-	delete(o.sliceComparators, stateKey)
 }
 
 // heldDirect is a triangulation target's direct bucket awaiting the triangulation decision.
@@ -1237,10 +1178,8 @@ func (o *Orchestrator) evaluateAndMaybeFreeze(
 		return anomaly.ActionAllow, true
 	}
 
-	step := mb.worstStep(o.scoringPrev(stateKey))
-	if mb.legacy != nil {
-		step = worseStep(step, mb.legacy.worstStep(o.prevVWAPs[stateKey]))
-	}
+	prev := o.prevVWAPs[stateKey]
+	step := mb.worstStep(prev)
 	decision := o.cfg.Anomaly.Evaluate(anomaly.Observation{
 		Pair:     pair,
 		PrevVWAP: step.prev,
