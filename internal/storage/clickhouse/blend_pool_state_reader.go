@@ -38,11 +38,12 @@ type BlendPoolState struct {
 	Unavailable map[string]string
 }
 
-// PoolInstance is a lending pool's decoded instance storage: its PoolConfig, admin and backstop ("" when absent).
+// PoolInstance is a lending pool's decoded instance storage: its PoolConfig, admin, backstop and name ("" when absent).
 type PoolInstance struct {
 	Config   blend.PoolConfig
 	Admin    string
 	Backstop string
+	Name     string // the deployer's unverified label, raw contract bytes; sanitise before serving
 	Ledger   uint32 // the instance entry's last-modified ledger
 }
 
@@ -411,7 +412,7 @@ func contractDataEntry(b64 string) (xdr.ScVal, uint32, bool) {
 	return cd.Val, uint32(entry.LastModifiedLedgerSeq), true
 }
 
-// poolInstanceFromStorage decodes the instance storage's "Config" PoolConfig and "Admin" address. ok=false on a missing or
+// poolInstanceFromStorage decodes the instance storage's "Config" PoolConfig, "Admin", "Backstop" and "Name". ok=false on a missing or
 // undecodable Config: 0 is a legal backstop rate, so a miss must not read as 0 (that serves the gross rate as supply APR).
 func poolInstanceFromStorage(val xdr.ScVal) (PoolInstance, bool) {
 	inst, isInst := val.GetInstance()
@@ -439,9 +440,22 @@ func poolInstanceFromStorage(val xdr.ScVal) (PoolInstance, bool) {
 			if a, err := scval.AsAddressStrkey(e.Val); err == nil {
 				out.Backstop = a
 			}
+		case "Name":
+			out.Name = instanceName(e.Val)
 		}
 	}
 	return out, found
+}
+
+// instanceName is the deployer-chosen "Name" value verbatim: a String (V2) or a Symbol (V1); any other type is "".
+func instanceName(v xdr.ScVal) string {
+	if s, err := scval.AsString(v); err == nil {
+		return s
+	}
+	if s, err := scval.AsSymbol(v); err == nil {
+		return s
+	}
+	return ""
 }
 
 // poolDataKeyXDR builds the base64 LedgerKey of a persistent PoolDataKey::<variant>(asset) entry: Vec[Symbol(variant), Address(asset)].

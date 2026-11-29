@@ -1,0 +1,166 @@
+# promtool unit tests for the shadow collateral price-jump detector's alerts:
+#
+#   stellarindex_lending_collateral_price_jump
+#   stellarindex_lending_collateral_price_jump_read_errors
+#
+# Both rule trees carry the rules unfiltered by job, so one series fires each once per tree.
+#
+#   promtool test rules deploy/monitoring/rule-tests/lending-collateral-price-jump_test.yml
+
+rule_files:
+  - ../rules/aggregator.yml
+  - ../../../configs/prometheus/rules.r1/aggregator.yml
+
+evaluation_interval: 1m
+
+tests:
+  # No observation (thin window, no baseline): the series is absent and nothing fires.
+  - interval: 1m
+    name: collateral_price_jump — an absent series stays quiet
+    input_series:
+      - series: 'up{job="stellarindex-aggregator",instance="r1:9465"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_lending_collateral_price_jump
+        exp_alerts: []
+
+  - interval: 1m
+    name: collateral_price_jump — a 5% move stays quiet
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump{job="stellarindex-aggregator",instance="r1:9465",asset="native",rule="vwap_5m_vs_24h"}'
+        values: '0.05x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_lending_collateral_price_jump
+        exp_alerts: []
+
+  # The detector's rule is strict; the alert matches it at the boundary.
+  - interval: 1m
+    name: collateral_price_jump — exactly 10% either way stays quiet
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump{job="stellarindex-aggregator",instance="r1:9465",asset="native",rule="vwap_5m_vs_24h"}'
+        values: '0.10x30'
+      - series: 'stellarindex_lending_collateral_price_jump{job="stellarindex-aggregator",instance="r1:9465",asset="native",rule="oracle_round_vs_24h"}'
+        values: '-0.10x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_lending_collateral_price_jump
+        exp_alerts: []
+
+  - interval: 1m
+    name: collateral_price_jump — a 20% rise fires at once, informational
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump{job="stellarindex-aggregator",instance="r1:9465",asset="USTRY-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC",rule="vwap_5m_vs_24h"}'
+        values: '0.01x10 0.2x5'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: stellarindex_lending_collateral_price_jump
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: stellarindex_lending_collateral_price_jump
+        exp_alerts:
+          - exp_labels: &rise_labels
+              severity: informational
+              team: stellarindex
+              component: aggregator
+              job: stellarindex-aggregator
+              instance: r1:9465
+              asset: USTRY-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC
+              rule: vwap_5m_vs_24h
+            exp_annotations: &rise_annotations
+              runbook_url: "https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_lending_collateral_price_jump"
+              summary: "USTRY-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC price moved 20% in 5 minutes against the 24h average (vwap_5m_vs_24h)"
+              description: |
+                Lending collateral asset USTRY-GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC moved more than 10%
+                against its trailing 24h on-chain VWAP (vwap_5m_vs_24h). Shadow
+                signal: no price, freeze or health factor changed. The runbook
+                lists what to check.
+          - exp_labels: *rise_labels
+            exp_annotations: *rise_annotations
+
+  - interval: 1m
+    name: collateral_price_jump — a 15% fall fires
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump{job="stellarindex-aggregator",instance="r1:9465",asset="native",rule="oracle_round_vs_24h"}'
+        values: '-0.15x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: stellarindex_lending_collateral_price_jump
+        exp_alerts:
+          - exp_labels: &fall_labels
+              severity: informational
+              team: stellarindex
+              component: aggregator
+              job: stellarindex-aggregator
+              instance: r1:9465
+              asset: native
+              rule: oracle_round_vs_24h
+            exp_annotations: &fall_annotations
+              runbook_url: "https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_lending_collateral_price_jump"
+              summary: "native price moved -15% in 5 minutes against the 24h average (oracle_round_vs_24h)"
+              description: |
+                Lending collateral asset native moved more than 10%
+                against its trailing 24h on-chain VWAP (oracle_round_vs_24h). Shadow
+                signal: no price, freeze or health factor changed. The runbook
+                lists what to check.
+          - exp_labels: *fall_labels
+            exp_annotations: *fall_annotations
+
+  - interval: 1m
+    name: collateral_price_jump_read_errors — a pre-seeded counter that never moves stays quiet
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump_read_errors_total{job="stellarindex-aggregator",instance="r1:9465",stage="vwap"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+
+  # One failed read (a single window's blip, several reserves at once) stays in the 10m increase for under 15 minutes.
+  - interval: 1m
+    name: collateral_price_jump_read_errors — one failed window stays quiet
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump_read_errors_total{job="stellarindex-aggregator",instance="r1:9465",stage="vwap"}'
+        values: '0x10 7x50'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+
+  # A failed read every 5-minute window from 15m: pending at 15m, fires 15 minutes later.
+  - interval: 5m
+    name: collateral_price_jump_read_errors — sustained failures fire per stage
+    input_series:
+      - series: 'stellarindex_lending_collateral_price_jump_read_errors_total{job="stellarindex-aggregator",instance="r1:9465",stage="vwap"}'
+        values: '0 0 0 1+1x12'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: stellarindex_lending_collateral_price_jump_read_errors
+        exp_alerts:
+          - exp_labels: &err_labels
+              severity: informational
+              team: stellarindex
+              component: aggregator
+              instance: r1:9465
+              stage: vwap
+            exp_annotations: &err_annotations
+              runbook_url: "https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_lending_collateral_price_jump_read_errors"
+              summary: "Collateral price-jump detector vwap reads failing on r1:9465"
+              description: |
+                The shadow collateral price-jump detector failed vwap
+                reads in every 10-minute span for 15 minutes (one failed read
+                does not fire), so some collateral assets have no
+                observation. Nothing served depends on it. The aggregator's
+                collateral-jump component logs the cause.
+          - exp_labels: *err_labels
+            exp_annotations: *err_annotations

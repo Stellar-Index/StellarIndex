@@ -907,6 +907,9 @@ func run(cfgPath string, dryRun bool) error {
 	}()
 	logger.Info("priceless-popular coverage tripwire: wired", "interval", pricelesscoverage.DefaultInterval)
 
+	// Shadow detector: a lending collateral asset's 5-minute price move against its 24h average, as a metric only.
+	startCollateralJump(rootCtx, store, cfg.Storage.ClickHouseAddr, logger, &refresherWG)
+
 	// ─── Run ─────────────────────────────────────────────────────
 	logger.Info("orchestrator starting")
 	if err := orch.Run(rootCtx); err != nil && !errors.Is(err, context.Canceled) {
