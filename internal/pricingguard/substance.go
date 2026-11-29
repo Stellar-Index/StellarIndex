@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -236,12 +237,12 @@ var fiatUSD = func() canonical.Asset {
 	return a
 }()
 
-// AssetSubstanceVerdict is the gate's answer for one asset's USD price rather than one pair: allowed when out of scope, native, or ANY backing quote clears the floor; a nil gate allows.
+// AssetSubstanceVerdict is the gate's answer for one asset's USD price rather than one pair: allowed when out of scope, XLM in any spelling, or ANY backing quote clears the floor; a nil gate allows.
 func AssetSubstanceVerdict(
 	ctx context.Context, gate SubstanceVerdicter, asset canonical.Asset,
 	usdPegs []canonical.Asset, surface string,
 ) (allowed, measured bool) {
-	allowed, measured, floor := assetSubstance(ctx, gate, asset, usdPegs)
+	allowed, measured, floor, _ := assetSubstance(ctx, gate, asset, usdPegs)
 	if !allowed {
 		countVerdict(surface, false, measured, floor)
 	}
@@ -264,26 +265,43 @@ func AssetSubstanceVerdictThinServed(
 	ctx context.Context, gate SubstanceVerdicter, asset canonical.Asset,
 	usdPegs []canonical.Asset, surface string,
 ) (allowed, measured bool, floor SubstanceFloor) {
-	allowed, measured, floor = assetSubstance(ctx, gate, asset, usdPegs)
+	allowed, measured, floor, _ = assetSubstance(ctx, gate, asset, usdPegs)
 	if !allowed && !measured {
 		countVerdict(surface, false, false, floor)
 	}
 	return allowed, measured, floor
 }
 
-// assetSubstance is the uncounted fold shared by both asset verdicts.
+// AssetSubstanceBook is [AssetSubstanceVerdictThinServed] naming, on a measured refusal, the backing quote whose market got
+// furthest, for a caller that judges that one book at its own chokepoint and so counts the refusal once.
+func AssetSubstanceBook(
+	ctx context.Context, gate SubstanceVerdicter, asset canonical.Asset,
+	usdPegs []canonical.Asset, surface string,
+) (allowed, measured bool, book canonical.Asset) {
+	allowed, measured, floor, book := assetSubstance(ctx, gate, asset, usdPegs)
+	if !allowed && !measured {
+		countVerdict(surface, false, false, floor)
+	}
+	return allowed, measured, book
+}
+
+// assetSubstance is the uncounted fold shared by the asset verdicts; book is the refused quote whose market got furthest.
 func assetSubstance(
 	ctx context.Context, gate SubstanceVerdicter, asset canonical.Asset, usdPegs []canonical.Asset,
-) (allowed, measured bool, floor SubstanceFloor) {
+) (allowed, measured bool, floor SubstanceFloor, book canonical.Asset) {
 	if gate == nil {
-		return true, true, FloorNone
+		return true, true, FloorNone, canonical.Asset{}
 	}
 	switch asset.Type {
 	case canonical.AssetNative:
-		return true, true, FloorNone
+		return true, true, FloorNone, canonical.Asset{}
 	case canonical.AssetClassic, canonical.AssetSoroban:
 	default:
-		return true, true, FloorNone
+		return true, true, FloorNone, canonical.Asset{}
+	}
+	// The XLM SAC is XLM, whose USD price is native's.
+	if slices.ContainsFunc(canonical.AssetAliases(asset), func(a canonical.Asset) bool { return a.Type == canonical.AssetNative }) {
+		return true, true, FloorNone, canonical.Asset{}
 	}
 	quotes := append([]canonical.Asset{canonical.NativeAsset(), fiatUSD}, usdPegs...)
 	measured = true
@@ -293,14 +311,18 @@ func assetSubstance(
 		}
 		ok, m, f := gate.Probe(ctx, asset, quote)
 		if ok && m {
-			return true, true, FloorNone
+			return true, true, FloorNone, canonical.Asset{}
 		}
 		if !m {
 			measured = false
+			continue
+		}
+		if book.IsZero() || floorRank[f] > floorRank[floor] {
+			book = quote
 		}
 		floor = furthestFloor(floor, f)
 	}
-	return false, measured, floor
+	return false, measured, floor, book
 }
 
 // SubstanceFloor names the floor a withheld market failed (the `floor` label on obs.PriceServeSubstanceWithheldTotal).

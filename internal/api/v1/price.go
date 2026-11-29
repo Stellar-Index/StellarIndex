@@ -1155,16 +1155,20 @@ func normalizeRawRatioStringWithLookup(value string, base, quote canonical.Asset
 func (s *Server) priceFallback(ctx context.Context, asset, quote canonical.Asset, primaryErr error) fallbackResult {
 	// Scam gate before layer 1: the cached VWAP is written without directory consultation. The
 	// literal pair's substance floor is not asked (a triangulated pair has zero literal rows BY
-	// CONSTRUCTION); the asset's own verdict is, so no layer serves what the listing withholds.
+	// CONSTRUCTION); a cache-derived answer is held to the asset's own verdict instead.
 	if scamWithheld(ctx, s.Scam, asset, quote, "price_read") {
 		return fallbackResult{withheld: PriceWithheldScamIssuer}
 	}
-	if fb, done := s.gatedFallback(ctx, asset, quote); done {
-		return fb
-	}
 	cacheSnap, cacheSrcs, served, triangulated, ok, cacheErr := s.tryRedisVWAPFallback(ctx, asset, quote)
+	var pegHeld PriceWithheldReason
 	if ok {
-		return fallbackResult{snap: cacheSnap, sources: cacheSrcs, served: served, triangulated: triangulated, ok: true, stale: true}
+		fb := s.gateFallbackServe(ctx, asset,
+			fallbackResult{snap: cacheSnap, sources: cacheSrcs, served: served, triangulated: triangulated, ok: true, stale: true})
+		// A refused declared USD peg may still take the proxy layer, whose reads the reader gates, as the listing fills a peg.
+		if fb.withheld == "" || !s.isDeclaredUSDPeg(asset) {
+			return fb
+		}
+		pegHeld = fb.withheld
 	}
 	if errors.Is(cacheErr, ErrPriceWithheld) {
 		return fallbackResult{withheld: priceWithheldReason(cacheErr)}
@@ -1188,7 +1192,10 @@ func (s *Server) priceFallback(ctx context.Context, asset, quote canonical.Asset
 	default:
 		cross = s.closedUSDAnchoredFiatCross(ctx, asset, quote)
 	}
-	if cross.ok || cross.err != nil {
+	if cross.ok {
+		return s.gateFallbackServe(ctx, asset, cross)
+	}
+	if cross.err != nil {
 		return cross
 	}
 	// With the closed bucket or the cache unread, neither "no price" nor a lower layer's refusal is known to be the answer.
@@ -1200,6 +1207,9 @@ func (s *Server) priceFallback(ctx context.Context, asset, quote canonical.Asset
 	}
 	if cross.withheld != "" {
 		return cross
+	}
+	if pegHeld != "" {
+		return fallbackResult{withheld: pegHeld}
 	}
 	// `withheld` separates "no price" from "one we decline to publish" (price-withheld vs not-found).
 	if withheld != "" {

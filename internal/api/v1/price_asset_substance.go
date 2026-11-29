@@ -3,7 +3,6 @@ package v1
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
@@ -14,50 +13,38 @@ import (
 var errAssetSubstanceUnread = errors.New("api: the asset's market substance could not be measured")
 
 // assetUSDWithheld is the asset listing's substance verdict ([pricingguard.AssetSubstanceVerdict]: an on-chain asset's USD
-// price stands if ANY of its native, fiat:USD and USD-peg books clears the floor; native and off-chain assets are out of scope)
-// applied to a price read, so /v1/price never serves a price the listing would withhold. On a refusal each book goes through
-// [withheldBy], the chokepoint, which records the evidence and, under the request's include_thin opt-in, admits the thin leg
-// with its label as the classic-quoted route does; with no opt-in on ctx nothing is admitted.
+// price stands if ANY of its native, fiat:USD and USD-peg books clears the floor; XLM and off-chain assets are out of scope)
+// applied to a price read, so /v1/price never serves a price the listing would withhold. A refusal is judged once more on the
+// book that got furthest through [withheldBy], the chokepoint, which counts it once, records its evidence and, under the
+// request's include_thin opt-in, admits it with its label as the classic-quoted route does.
 func (s *Server) assetUSDWithheld(ctx context.Context, asset canonical.Asset) (PriceWithheldReason, error) {
-	// The XLM SAC is XLM: its USD price is native's, which the verdict leaves out of scope.
-	if slices.ContainsFunc(assetAliases(asset), func(a canonical.Asset) bool { return a.Type == canonical.AssetNative }) {
-		return "", nil
-	}
-	allowed, measured, _ := pricingguard.AssetSubstanceVerdictThinServed(ctx, s.Substance, asset, s.USDPeggedClassics, "price_read")
+	allowed, measured, book := pricingguard.AssetSubstanceBook(ctx, s.Substance, asset, s.USDPeggedClassics, "price_read")
 	switch {
 	case allowed:
 		return "", nil
 	case !measured:
 		return "", errAssetSubstanceUnread
+	case withheldBy(ctx, s.Substance, nil, asset, book, "price_read") != pricingguard.NotWithheld:
+		return PriceWithheldSubstance, nil
 	}
-	for _, q := range append([]canonical.Asset{canonical.NativeAsset(), defaultPriceQuote}, s.USDPeggedClassics...) {
-		if !sameAsset(asset, q) && withheldBy(ctx, s.Substance, nil, asset, q, "price_read") == pricingguard.NotWithheld {
-			return "", nil
-		}
+	// NotWithheld on a refused book is a thin admission, or a re-measure that failed open after the verdict cache turned
+	// over; only the first may serve.
+	if ThinAdmissionFrom(ctx).Admitted() {
+		return "", nil
 	}
-	return PriceWithheldSubstance, nil
+	return "", errAssetSubstanceUnread
 }
 
-// gatedFallback is [Server.priceFallback]'s substance step, run before any layer can serve. A refused declared USD peg may still
-// take the stablecoin-proxy layer, whose peg/XLM read is gated by the reader, as the listing fills a declared peg.
-func (s *Server) gatedFallback(ctx context.Context, asset, quote canonical.Asset) (fallbackResult, bool) {
+// gateFallbackServe is [Server.priceFallback]'s substance step for a layer that answers from the aggregator's cached VWAP
+// (directly, or as a cross's USD leg), which the reader's substance check never reaches: fb stands only if the listing would
+// price the asset. It runs only when such a layer has an answer, so a miss reads no substance.
+func (s *Server) gateFallbackServe(ctx context.Context, asset canonical.Asset, fb fallbackResult) fallbackResult {
 	reason, err := s.assetUSDWithheld(ctx, asset)
 	switch {
 	case err != nil:
-		return fallbackResult{err: err}, true
-	case reason == "":
-		return fallbackResult{}, false
-	case !s.isDeclaredUSDPeg(asset):
-		return fallbackResult{withheld: reason}, true
+		return fallbackResult{err: err}
+	case reason != "":
+		return fallbackResult{withheld: reason}
 	}
-	snap, srcs, ok, withheld, err := s.tryStablecoinFiatProxy(ctx, asset, quote)
-	switch {
-	case err != nil:
-		return fallbackResult{err: err}, true
-	case ok:
-		return fallbackResult{snap: snap, sources: srcs, triangulated: true, ok: true, stale: true}, true
-	case withheld != "":
-		return fallbackResult{withheld: withheld}, true
-	}
-	return fallbackResult{withheld: reason}, true
+	return fb
 }
