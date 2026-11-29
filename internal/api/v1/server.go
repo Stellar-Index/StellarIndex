@@ -1323,7 +1323,7 @@ func (s *Server) mountRoutes() { //nolint:funlen // route registration is intent
 	s.mux.HandleFunc("GET /v1/coverage", s.handleCoverageVerdicts)
 
 	// Protocols: the static registry always serves; dynamic joins degrade.
-	s.mux.HandleFunc("GET /v1/protocols", s.handleProtocolsList)
+	s.registerProtocolListRoutes()
 	s.mux.HandleFunc("GET /v1/protocols/{name}", s.handleProtocolDetail)
 	// Pools + legs behind the `tvl` block, from the same in-process snapshot.
 	s.mux.HandleFunc("GET /v1/protocols/{name}/tvl", s.handleProtocolTVL)

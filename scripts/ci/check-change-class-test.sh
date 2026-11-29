@@ -202,6 +202,12 @@ expect "currency seed.yaml (go:embed input) triggers the go class" 0
 run go "internal/incidents/data/2026-05-06-postgres-lock-table-full.md"
 expect "internal/incidents/data/** (go:embed input) triggers the go class" 0
 
+run go "internal/protocolincidents/data/2026-08-25-comet-pool-exploit.json"
+expect "internal/protocolincidents/data/** (go:embed input) triggers the go class" 0
+
+run web "internal/protocolincidents/data/2026-08-25-comet-pool-exploit.json"
+expect "internal/protocolincidents/data/** (read by the explorer build) triggers the web class" 0
+
 run go "internal/storage/clickhouse/testdata/contract_register.wasm"
 expect "a nested testdata/** fixture triggers the go class" 0
 

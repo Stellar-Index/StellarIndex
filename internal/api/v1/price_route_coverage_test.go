@@ -120,6 +120,9 @@ var priceRouteCoverage = map[string]priceCoverage{
 	"GET /v1/accounts/{g_strkey}/positions":                 {state: covNone, reason: "positions carry no USD price"},
 	"GET /v1/search":                                        {state: covNone, reason: "no USD price"},
 	"GET /v1/coverage":                                      {state: covNone, reason: "coverage verdicts, not prices"},
+	// Curated historical estimates compiled into the binary: no served price is read, so no exclusion can apply.
+	"GET /v1/protocol-incidents":      {state: covNone, reason: "curated historical estimates compiled in"},
+	"GET /v1/protocol-incidents/{id}": {state: covNone, reason: "curated historical estimates compiled in"},
 }
 
 // notPriceServing lists the operations that serve no price, valuation or USD figure;
@@ -319,6 +322,14 @@ var noneValueFieldWhy = map[string]map[string]string{
 	"GET /v1/methodology":              {"data.aggregation.price_method": "the method's name, a string"},
 	"GET /v1/dashboard/account/export": {"price_alerts": "the caller's own alert rules; threshold is the number they set"},
 	"POST /v1/register":                {"data.limits.max_price_alerts": "a quota count, no figure"},
+	"GET /v1/protocol-incidents": {
+		"data.incidents.headline_figures.price_basis": "prose naming the prices behind a compiled-in estimate",
+		"data.incidents.headline_figures.values":      "keys of the figures an estimate values, no figure",
+	},
+	"GET /v1/protocol-incidents/{id}": {
+		"data.figures.price_basis": "prose naming the prices behind a compiled-in estimate",
+		"data.figures.values":      "keys of the figures an estimate values, no figure",
+	},
 }
 
 // specValueFields returns, per GET operation, the value-looking property names (dotted paths) in its 2xx response schemas.
