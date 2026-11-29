@@ -69,12 +69,12 @@ func LineageBackfill(args []string) error {
 func lineageRecordHashes(ctx context.Context, rdb redis.Cmdable) (hashes, owners []string, err error) {
 	ownerPrefix := cachekeys.APIKeyLineage("owner:").String()
 	iter := rdb.Scan(ctx, 0, cachekeys.APIKeyLineage("*").String(), 1000).Iterator()
-	for iter.Next(ctx) {
-		if strings.HasPrefix(iter.Val(), ownerPrefix) {
-			owners = append(owners, iter.Val())
+	for key := range iter.Vals(ctx) {
+		if strings.HasPrefix(key, ownerPrefix) {
+			owners = append(owners, key)
 			continue
 		}
-		hashes = append(hashes, strings.TrimPrefix(iter.Val(), cachekeys.APIKeyLineage("").String()))
+		hashes = append(hashes, strings.TrimPrefix(key, cachekeys.APIKeyLineage("").String()))
 	}
 	return hashes, owners, iter.Err()
 }
