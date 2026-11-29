@@ -181,6 +181,16 @@ describe('preloadScript', () => {
     expect(preloadsAt('/ledgers/123/')).toEqual([...PRELOAD_GLOBAL].sort());
   });
 
+  it('preloads no price URL on a network without pricing', () => {
+    window.history.replaceState(null, '', '/');
+    new Function(preloadScript(API_BASE_URL, false))();
+    const hrefs = [
+      ...document.head.querySelectorAll<HTMLLinkElement>('link[rel="preload"]'),
+    ].map((l) => l.href.replace(ORIGIN, ''));
+    expect(hrefs).toContain('/v1/network/stats');
+    expect(hrefs.filter((h) => h.startsWith('/v1/price'))).toEqual([]);
+  });
+
   it('matches the home list on / only', () => {
     expect(preloadsAt('/')).toEqual(
       [...PRELOAD_GLOBAL, ...routeUrls('/')].sort(),
