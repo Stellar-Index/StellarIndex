@@ -1,0 +1,2404 @@
+[
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "Entry",
+      "fields": [
+        {
+          "doc": "",
+          "name": "config",
+          "type": {
+            "udt": {
+              "name": "EntryConfig"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "frozen",
+          "type": "bool"
+        },
+        {
+          "doc": "",
+          "name": "price",
+          "type": {
+            "udt": {
+              "name": "DatedPrice"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "state",
+          "type": {
+            "udt": {
+              "name": "EntryState"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_error_enum_v0": {
+      "doc": "scope's `ScopeError` vocabulary plus the Stellar-only alias classes\\n`AliasNotFound` and `InvalidAliasName`. Numeric values are local; the PEH\\nmaps names, never numbers.",
+      "lib": "",
+      "name": "Error",
+      "cases": [
+        {
+          "doc": "",
+          "name": "InvalidSigner",
+          "value": 1
+        },
+        {
+          "doc": "",
+          "name": "BadTokenNb",
+          "value": 2
+        },
+        {
+          "doc": "",
+          "name": "BadTokenType",
+          "value": 3
+        },
+        {
+          "doc": "",
+          "name": "BadTimestamp",
+          "value": 4
+        },
+        {
+          "doc": "",
+          "name": "PythLazerVerifyIxFailed",
+          "value": 5
+        },
+        {
+          "doc": "",
+          "name": "PriceAccountNotExpected",
+          "value": 6
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidMessagePayload",
+          "value": 7
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidFeedsLength",
+          "value": 8
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidFeedId",
+          "value": 9
+        },
+        {
+          "doc": "",
+          "name": "PythLazerPriceNotPresent",
+          "value": 10
+        },
+        {
+          "doc": "",
+          "name": "PythLazerExponentNotPresent",
+          "value": 11
+        },
+        {
+          "doc": "",
+          "name": "PythLazerUnexpectedExponent",
+          "value": 12
+        },
+        {
+          "doc": "",
+          "name": "PythLazerBestBidPriceNotPresent",
+          "value": 13
+        },
+        {
+          "doc": "",
+          "name": "PythLazerBestAskPriceNotPresent",
+          "value": 14
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidAskBidPrices",
+          "value": 15
+        },
+        {
+          "doc": "",
+          "name": "PythLazerConfidenceNotPresent",
+          "value": 16
+        },
+        {
+          "doc": "",
+          "name": "PythLazerFeedUpdateTimestampNotPresent",
+          "value": 17
+        },
+        {
+          "doc": "",
+          "name": "PythLazerEmaPriceNotPresent",
+          "value": 18
+        },
+        {
+          "doc": "",
+          "name": "PythLazerEmaConfidenceNotPresent",
+          "value": 19
+        },
+        {
+          "doc": "",
+          "name": "ConfidenceIntervalCheckFailed",
+          "value": 20
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidFeedID",
+          "value": 21
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidExponent",
+          "value": 22
+        },
+        {
+          "doc": "",
+          "name": "PythLazerInvalidConfidenceFactor",
+          "value": 23
+        },
+        {
+          "doc": "",
+          "name": "OutOfRangeIntegralConversion",
+          "value": 24
+        },
+        {
+          "doc": "",
+          "name": "PriceNotValid",
+          "value": 25
+        },
+        {
+          "doc": "",
+          "name": "MathOverflow",
+          "value": 26
+        },
+        {
+          "doc": "",
+          "name": "OracleConfigInvalidSourceIndices",
+          "value": 27
+        },
+        {
+          "doc": "",
+          "name": "MostRecentOfInvalidMaxDivergence",
+          "value": 28
+        },
+        {
+          "doc": "",
+          "name": "CompositeOracleInvalidMaxAge",
+          "value": 29
+        },
+        {
+          "doc": "",
+          "name": "CompositeOracleMaxAgeViolated",
+          "value": 30
+        },
+        {
+          "doc": "",
+          "name": "MostRecentOfMaxDivergenceBpsViolated",
+          "value": 31
+        },
+        {
+          "doc": "",
+          "name": "CompositeOracleInvalidSourceIndex",
+          "value": 32
+        },
+        {
+          "doc": "",
+          "name": "CappedFlooredBothCapAndFloorAreNone",
+          "value": 33
+        },
+        {
+          "doc": "",
+          "name": "TwapNotEnoughSamplesInPeriod",
+          "value": 34
+        },
+        {
+          "doc": "",
+          "name": "TwapSampleTooFrequent",
+          "value": 35
+        },
+        {
+          "doc": "",
+          "name": "PythLazerEmaNotEnabledOnSource",
+          "value": 36
+        },
+        {
+          "doc": "",
+          "name": "UnauthorizedFreeze",
+          "value": 37
+        },
+        {
+          "doc": "",
+          "name": "PriceAlreadyFrozen",
+          "value": 38
+        },
+        {
+          "doc": "",
+          "name": "PriceNotFrozen",
+          "value": 39
+        },
+        {
+          "doc": "",
+          "name": "PriceFrozen",
+          "value": 40
+        },
+        {
+          "doc": "",
+          "name": "AliasNotFound",
+          "value": 41
+        },
+        {
+          "doc": "",
+          "name": "InvalidAliasName",
+          "value": 42
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "DataKey",
+      "cases": [
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "Admin"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "AdminCached"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "EmergencyCouncil"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "Verifier"
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Entry",
+            "type": [
+              {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Twap",
+            "type": [
+              {
+                "bytes_n": {
+                  "n": 32
+                }
+              }
+            ]
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "UpgradeAuthority"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "UpgradeAuthorityCached"
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Alias",
+            "type": [
+              "string"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "window",
+          "type": {
+            "udt": {
+              "name": "TwapWindow"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapEma",
+      "fields": [
+        {
+          "doc": "",
+          "name": "ema",
+          "type": "u128"
+        },
+        {
+          "doc": "",
+          "name": "tracker",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "AliasSet",
+      "fields": [
+        {
+          "doc": "",
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "doc": "",
+          "name": "target",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapState",
+      "fields": [
+        {
+          "doc": "",
+          "name": "d7",
+          "type": {
+            "udt": {
+              "name": "TwapEma"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "h1",
+          "type": {
+            "udt": {
+              "name": "TwapEma"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "h24",
+          "type": {
+            "udt": {
+              "name": "TwapEma"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "h8",
+          "type": {
+            "udt": {
+              "name": "TwapEma"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "last_update_unix_timestamp",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "windows",
+          "type": {
+            "udt": {
+              "name": "TwapWindows"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "DatedPrice",
+      "fields": [
+        {
+          "doc": "",
+          "name": "exp",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "unix_timestamp",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "value",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "Per-source bookkeeping for a stored leaf (D46).",
+      "lib": "",
+      "name": "EntryState",
+      "cases": [
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "PythLazer",
+            "type": [
+              {
+                "udt": {
+                  "name": "PythLazerStored"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapWindow",
+      "cases": [
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "H1"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "H8"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "H24"
+          }
+        },
+        {
+          "void_v0": {
+            "doc": "",
+            "name": "D7"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "EntryConfig",
+      "cases": [
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "PythLazer",
+            "type": [
+              {
+                "udt": {
+                  "name": "PythLazerConfig"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "PriceResult",
+      "cases": [
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Ok",
+            "type": [
+              {
+                "udt": {
+                  "name": "DatedPrice"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Err",
+            "type": [
+              "u32"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapWindows",
+      "fields": [
+        {
+          "doc": "",
+          "name": "d7",
+          "type": "bool"
+        },
+        {
+          "doc": "",
+          "name": "h1",
+          "type": "bool"
+        },
+        {
+          "doc": "",
+          "name": "h24",
+          "type": "bool"
+        },
+        {
+          "doc": "",
+          "name": "h8",
+          "type": "bool"
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "AliasBinding",
+      "cases": [
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Set",
+            "type": [
+              {
+                "udt": {
+                  "name": "AliasSet"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Remove",
+            "type": [
+              "string"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "FixedPriceDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "exp",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "value",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "CheckedGroupDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "alternatives",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "main",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "max_divergence_bps",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "sources_max_age_s",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "MostRecentOfDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "max_divergence_bps",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "sources",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "sources_max_age_s",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_union_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "PriceDefinition",
+      "cases": [
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "PythLazer",
+            "type": [
+              "u32"
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "FixedPrice",
+            "type": [
+              {
+                "udt": {
+                  "name": "FixedPriceDef"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "CappedFloored",
+            "type": [
+              {
+                "udt": {
+                  "name": "CappedFlooredDef"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "MostRecentOf",
+            "type": [
+              {
+                "udt": {
+                  "name": "MostRecentOfDef"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "MultiplicationChain",
+            "type": [
+              {
+                "udt": {
+                  "name": "MultiplicationChainDef"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "Twap",
+            "type": [
+              {
+                "udt": {
+                  "name": "TwapDef"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "PythLazerEma",
+            "type": [
+              "u32"
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "CheckedGroup",
+            "type": [
+              {
+                "udt": {
+                  "name": "CheckedGroupDef"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tuple_v0": {
+            "doc": "",
+            "name": "CappedMostRecentOf",
+            "type": [
+              {
+                "udt": {
+                  "name": "CappedMostRecentOfDef"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "PythLazerConfig",
+      "fields": [
+        {
+          "doc": "",
+          "name": "bid_ask_spread_factor",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "ema_confidence_factor",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "ema_enabled",
+          "type": "bool"
+        },
+        {
+          "doc": "",
+          "name": "exponent",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "price_confidence_factor",
+          "type": "u32"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "PythLazerStored",
+      "fields": [
+        {
+          "doc": "",
+          "name": "ema_feed_update_timestamp_us",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "ema_price_value",
+          "type": "u64"
+        },
+        {
+          "doc": "",
+          "name": "spot_feed_update_timestamp_us",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "CappedFlooredDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "cap",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "floor",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "CappedMostRecentOfDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "cap",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "max_divergence_bps",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "sources",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "sources_max_age_s",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "MultiplicationChainDef",
+      "fields": [
+        {
+          "doc": "",
+          "name": "sources",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "sources_max_age_s",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "Feed",
+      "fields": [
+        {
+          "doc": "",
+          "name": "best_ask",
+          "type": {
+            "option": {
+              "value_type": "i64"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "best_bid",
+          "type": {
+            "option": {
+              "value_type": "i64"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "confidence",
+          "type": {
+            "option": {
+              "value_type": "i64"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "ema_confidence",
+          "type": {
+            "option": {
+              "value_type": "i64"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "ema_price",
+          "type": {
+            "option": {
+              "value_type": "i64"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "exponent",
+          "type": {
+            "option": {
+              "value_type": "i32"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "feed_id",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "feed_update_timestamp_us",
+          "type": {
+            "option": {
+              "value_type": "u64"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "price",
+          "type": {
+            "option": {
+              "value_type": "i64"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "Payload",
+      "fields": [
+        {
+          "doc": "",
+          "name": "channel",
+          "type": "u32"
+        },
+        {
+          "doc": "",
+          "name": "feeds",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "Feed"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "timestamp_us",
+          "type": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "admin",
+      "inputs": [],
+      "outputs": [
+        "address"
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "alias",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "outputs": [
+        {
+          "option": {
+            "value_type": {
+              "udt": {
+                "name": "PriceDefinition"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "entry",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "option": {
+                "value_type": {
+                  "udt": {
+                    "name": "Entry"
+                  }
+                }
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "freeze",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "authority",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "freeze",
+          "type": "bool"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "remove",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "refresh",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "udt": {
+            "name": "PriceResult"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "upgrade",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "upgrade_authority",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "wasm_hash",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "verifier",
+      "inputs": [],
+      "outputs": [
+        "address"
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Register or replace the mutable configuration for an immutable\\ndefinition. Reconfiguration resets all price/bookkeeping state (D25).",
+      "name": "configure",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "config",
+          "type": {
+            "udt": {
+              "name": "EntryConfig"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "get_price",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "DatedPrice"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "get_prices",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "definitions",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "vec": {
+            "element_type": {
+              "udt": {
+                "name": "PriceResult"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "reset_twap",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "twap_state",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "option": {
+                "value_type": {
+                  "udt": {
+                    "name": "TwapState"
+                  }
+                }
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "set_aliases",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "bindings",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "AliasBinding"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "admin_cached",
+      "inputs": [],
+      "outputs": [
+        {
+          "option": {
+            "value_type": "address"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "__constructor",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "verifier",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "upgrade_authority",
+          "type": "address"
+        }
+      ],
+      "outputs": []
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "configure_twap",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "windows",
+          "type": {
+            "udt": {
+              "name": "TwapWindows"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "push_pyth_lazer",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "pusher",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "definitions",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "message",
+          "type": "bytes"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "check_definition",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "set_admin_cached",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "candidate",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "emergency_council",
+      "inputs": [],
+      "outputs": [
+        {
+          "option": {
+            "value_type": "address"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "upgrade_authority",
+      "inputs": [],
+      "outputs": [
+        "address"
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "get_prices_by_alias",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "names",
+          "type": {
+            "vec": {
+              "element_type": "string"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "vec": {
+            "element_type": {
+              "udt": {
+                "name": "PriceResult"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Scope deliberately keeps the cached address after approval (P1.10).",
+      "name": "approve_admin_cached",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "candidate",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "set_emergency_council",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "admin",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "council",
+          "type": {
+            "option": {
+              "value_type": "address"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "upgrade_authority_cached",
+      "inputs": [],
+      "outputs": [
+        {
+          "option": {
+            "value_type": "address"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "push_pyth_lazer_and_refresh",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "pusher",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "definitions",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        },
+        {
+          "doc": "",
+          "name": "message",
+          "type": "bytes"
+        },
+        {
+          "doc": "",
+          "name": "refresh",
+          "type": {
+            "vec": {
+              "element_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "vec": {
+                "element_type": {
+                  "udt": {
+                    "name": "PriceResult"
+                  }
+                }
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "set_upgrade_authority_cached",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "upgrade_authority",
+          "type": "address"
+        },
+        {
+          "doc": "",
+          "name": "candidate",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "",
+      "name": "approve_upgrade_authority_cached",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "candidate",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "RoleSet",
+      "prefix_topics": [
+        "role_set"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "role",
+          "type": "symbol",
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "previous",
+          "type": {
+            "option": {
+              "value_type": "address"
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "address",
+          "type": {
+            "option": {
+              "value_type": "address"
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "FreezeSet",
+      "prefix_topics": [
+        "freeze_set"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "authority",
+          "type": "address",
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "frozen",
+          "type": "bool",
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapReset",
+      "prefix_topics": [
+        "twap_reset"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "key",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "windows",
+          "type": {
+            "option": {
+              "value_type": {
+                "udt": {
+                  "name": "TwapWindows"
+                }
+              }
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "AliasBound",
+      "prefix_topics": [
+        "alias_bound"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "name",
+          "type": "string",
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "previous",
+          "type": {
+            "option": {
+              "value_type": {
+                "udt": {
+                  "name": "PriceDefinition"
+                }
+              }
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "target",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Stored members in order: (feed id, value, exponent, unix timestamp, sample admitted).",
+      "lib": "",
+      "name": "PricePushed",
+      "prefix_topics": [
+        "price_pushed"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "prices",
+          "type": {
+            "vec": {
+              "element_type": {
+                "tuple": {
+                  "value_types": [
+                    "u32",
+                    "u64",
+                    "u32",
+                    "u64",
+                    "bool"
+                  ]
+                }
+              }
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "Skipped members in order: (feed id, error class as u32).",
+      "lib": "",
+      "name": "PushSkipped",
+      "prefix_topics": [
+        "push_skipped"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "members",
+          "type": {
+            "vec": {
+              "element_type": {
+                "tuple": {
+                  "value_types": [
+                    "u32",
+                    "u32"
+                  ]
+                }
+              }
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapSampled",
+      "prefix_topics": [
+        "twap_sampled"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "key",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "price",
+          "type": {
+            "udt": {
+              "name": "DatedPrice"
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "AliasRemoved",
+      "prefix_topics": [
+        "alias_removed"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "name",
+          "type": "string",
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "previous",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "TwapConfigured",
+      "prefix_topics": [
+        "twap_configured"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "source",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "key",
+          "type": {
+            "bytes_n": {
+              "n": 32
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "previous",
+          "type": {
+            "option": {
+              "value_type": {
+                "udt": {
+                  "name": "TwapWindows"
+                }
+              }
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "windows",
+          "type": {
+            "udt": {
+              "name": "TwapWindows"
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "EntryConfigured",
+      "prefix_topics": [
+        "entry_configured"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "previous",
+          "type": {
+            "option": {
+              "value_type": {
+                "udt": {
+                  "name": "EntryConfig"
+                }
+              }
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "config",
+          "type": {
+            "udt": {
+              "name": "EntryConfig"
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
+    "event_v0": {
+      "doc": "",
+      "lib": "",
+      "name": "DefinitionRemoved",
+      "prefix_topics": [
+        "definition_removed"
+      ],
+      "params": [
+        {
+          "doc": "",
+          "name": "definition",
+          "type": {
+            "udt": {
+              "name": "PriceDefinition"
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "config",
+          "type": {
+            "option": {
+              "value_type": {
+                "udt": {
+                  "name": "EntryConfig"
+                }
+              }
+            }
+          },
+          "location": "data"
+        },
+        {
+          "doc": "",
+          "name": "windows",
+          "type": {
+            "option": {
+              "value_type": {
+                "udt": {
+                  "name": "TwapWindows"
+                }
+              }
+            }
+          },
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  }
+]

@@ -31,6 +31,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/defindex"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/liquidity_pools"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/phoenix"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/rozo"
@@ -540,6 +541,12 @@ func buildReconciliationCatalogue(cfg config.Config) ([]reconSource, *soroswap.D
 			targets: []reconTarget{{"oracle_updates", "source = 'chainlink-stellar'", []string{"chainlink_stellar.update"}}},
 		})
 	}
+
+	cat = append(cat, reconSource{
+		name: pyth_onchain.SourceName, genesis: pyth_onchain.GenesisLedger, dec: pyth_onchain.NewDecoder(), contractIDs: pyth_onchain.MainnetContracts,
+		needsOpArgs: true, // spot vs EMA comes from push_pyth_lazer's definitions argument
+		targets:     []reconTarget{{"oracle_updates", "source = 'pyth-onchain'", []string{"pyth_onchain.update"}}},
+	})
 
 	// Event-less ContractCall sources: the census is re-derived from the lake's InvokeContract
 	// ops (callDec path). band uses its configured StandardReference contract and soroswap-router

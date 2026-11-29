@@ -13,6 +13,7 @@ import (
 	blend_backstop "github.com/Stellar-Index/StellarIndex/internal/sources/blend_backstop"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	chainlink_stellar "github.com/Stellar-Index/StellarIndex/internal/sources/chainlink_stellar"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/sorobanevents"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/sorocredit"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/spectra"
@@ -108,6 +109,7 @@ func TestProjectedSourcesDeclareGenesis(t *testing.T) {
 		blend_backstop.SourceName:    blend_backstop.BackstopGenesisLedger,
 		blnt.SourceName:              blnt.GenesisLedger,
 		chainlink_stellar.SourceName: chainlink_stellar.GenesisLedger,
+		pyth_onchain.SourceName:      pyth_onchain.GenesisLedger,
 	}
 	contractID := sorocredit.MainnetContract
 	oracle := config.OracleConfig{}

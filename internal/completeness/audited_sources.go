@@ -11,7 +11,7 @@ import (
 // (internal/ops/chops/reconciliation_catalogue.go).
 var staticAuditedSources = []string{
 	"aquarius", "blend", "blend_backstop", "blend_emitter", "blnt", "cctp", "comet", "defindex",
-	"phoenix", "rozo", "sdex", "sorocredit", "soroswap", "soroswap-router", "spectra",
+	"phoenix", "pyth-onchain", "rozo", "sdex", "sorocredit", "soroswap", "soroswap-router", "spectra",
 	"sushiswap_v3", "upshift",
 }
 

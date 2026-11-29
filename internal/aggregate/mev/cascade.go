@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 )
 
 // KindLiquidationCascade is the mev_events.kind for clustered Blend liquidations correlated with an oracle move.
@@ -130,6 +131,9 @@ func correlatedOracles(f AuctionFill, lowLedger uint32, oracles []OracleRef) []c
 		}
 		if !oracleRefIsMapped(o) {
 			continue // raw: row — record-layer only, never cascade evidence
+		}
+		if external.Lookup(o.Source).ConsumerCopy {
+			continue
 		}
 		if _, ok := position[normAsset(o.Asset)]; !ok {
 			continue

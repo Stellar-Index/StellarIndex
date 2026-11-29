@@ -39,6 +39,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/liquidity_pools"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/phoenix"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/rozo"
@@ -81,6 +82,7 @@ var goldenProjectedEvents = map[string]consumer.Event{
 	"reflector.UpdateEvent":         reflector.UpdateEvent{},
 	"redstone.UpdateEvent":          redstone.UpdateEvent{},
 	"chainlink_stellar.UpdateEvent": chainlink_stellar.UpdateEvent{},
+	"pyth_onchain.UpdateEvent":      pyth_onchain.UpdateEvent{},
 	"blend.NewAuctionEvent":         blend.NewAuctionEvent{},
 	"blend.FillAuctionEvent":        blend.FillAuctionEvent{},
 	"blend.DeleteAuctionEvent":      blend.DeleteAuctionEvent{},
@@ -126,7 +128,7 @@ var goldenSoleWriterEvents = []string{"rozo.Event", "sep41_supply.Event", "sep41
 // goldenProjectorSources is projector.KnownProjectorSources, i.e. buildSource's cases.
 var goldenProjectorSources = []string{
 	"aquarius", "blend", "blend_backstop", "blend_emitter", "blnt", "cctp", "chainlink-stellar", "comet", "defindex",
-	"phoenix", "redstone", "reflector-cex", "reflector-dex", "reflector-fx", "rozo",
+	"phoenix", "pyth-onchain", "redstone", "reflector-cex", "reflector-dex", "reflector-fx", "rozo",
 	"sep41_supply", "sep41_transfers", "sorocredit", "soroswap", "spectra",
 	"sushiswap_v3", "upshift",
 }
@@ -134,7 +136,7 @@ var goldenProjectorSources = []string{
 // goldenDispatcherSources is every name BuildDispatcher accepts.
 var goldenDispatcherSources = []string{
 	"aquarius", "band", "blend", "blend_backstop", "blend_emitter", "blnt", "cctp", "chainlink-stellar", "comet", "defindex",
-	"phoenix", "redstone", "reflector-cex", "reflector-dex", "reflector-fx", "rozo", "sdex",
+	"phoenix", "pyth-onchain", "redstone", "reflector-cex", "reflector-dex", "reflector-fx", "rozo", "sdex",
 	"sorocredit", "soroswap", "soroswap-router", "spectra", "sushiswap_v3", "upshift",
 }
 
@@ -142,7 +144,7 @@ var goldenDispatcherSources = []string{
 // names minus sdex (classic ops, not soroban_events).
 var goldenSorobanSourceNames = []string{
 	"aquarius", "band", "blend", "blend_backstop", "blend_emitter", "blnt", "cctp", "chainlink-stellar", "comet", "defindex",
-	"phoenix", "redstone", "reflector-cex", "reflector-dex", "reflector-fx", "rozo",
+	"phoenix", "pyth-onchain", "redstone", "reflector-cex", "reflector-dex", "reflector-fx", "rozo",
 	"sorocredit", "soroswap", "soroswap-router", "spectra", "sushiswap_v3", "upshift",
 }
 
@@ -161,10 +163,10 @@ var (
 	// config sources with no projector case (dispatcher-only writers).
 	knownConfigNotProjected = []string{"band", "sdex", "soroswap-router"}
 	// ch-rebuild-projected.sh KNOWN_SOURCES omits projected sources a plain window DELETE cannot rebuild: blend_emitter
-	// (owns only non-drop rows), config-gated oracles sharing oracle_updates, sep41 (watched-set slice), sushiswap_v3
+	// (owns only non-drop rows), oracles sharing oracle_updates, sep41 (watched-set slice), sushiswap_v3
 	// (shared trades, unaudited) and spectra (derived spectra_markets via refreshSpectraMarket).
 	knownScriptOmitsProjected = []string{
-		"blend_emitter", "chainlink-stellar", "redstone", "reflector-cex", "reflector-dex",
+		"blend_emitter", "chainlink-stellar", "pyth-onchain", "redstone", "reflector-cex", "reflector-dex",
 		"reflector-fx", "sep41_supply", "sep41_transfers", "spectra", "sushiswap_v3",
 	}
 	// completeness' static audit list omits these (oracles are config-gated
@@ -249,8 +251,8 @@ func registryNames(r projector.Registry) []string {
 }
 
 func TestProjectedEventSet_Golden(t *testing.T) {
-	if len(goldenProjectedEvents) != 45 {
-		t.Fatalf("golden projected table has %d entries, want 45", len(goldenProjectedEvents))
+	if len(goldenProjectedEvents) != 46 {
+		t.Fatalf("golden projected table has %d entries, want 46", len(goldenProjectedEvents))
 	}
 	for name, ev := range goldenProjectedEvents {
 		if !pipeline.IsProjectedEvent(ev) {
