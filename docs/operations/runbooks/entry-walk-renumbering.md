@@ -40,7 +40,7 @@ stellarindex-ops ch-backfill -write -config /etc/stellarindex.toml -from {N} -to
 
 ### Lake scale on r1 (partitions of `ledger_entry_changes`, "LEC")
 
-Use `ch-backfill -write -changes-only` (keeps `Ledger` and `Changes`; `stellar.ledgers` stays the commit marker; skips the ~1 TiB rewrite of txs/ops/results/events for partitions 58-64). `-to` is inclusive; the wrapper passes `-to hi-1` (`scripts/ops/ordinal-rederive-chunks.sh`). An extract error skips a ledger and fails the run, so a non-zero chunk exit is a real gap. One partition per run; reinstall the wrapper from the repo and check its sha256 against the repo copy first:
+Use `ch-backfill -write -changes-only` (keeps `Ledger` and `Changes`; `stellar.ledgers` stays the commit marker; skips the ~1 TiB rewrite of txs/ops/results/events for partitions 58-64). `-to` is inclusive; the wrapper passes `-to hi-1` (`scripts/ops/ordinal-rederive-chunks.sh`). An extract error stops the run at that ledger and names it (`extract ledger N`), so a non-zero chunk exit is a real gap. One partition per run; reinstall the wrapper from the repo and check its sha256 against the repo copy first:
 
 ```
 START=<lo> BAND_END=<hi+1> BUCKET=<archive bucket> EXTRA_FLAGS=-changes-only \
@@ -157,7 +157,7 @@ Ledgers captured before the lake wrote `UpgradesProcessing` lack their upgrade r
 
    Each line reads `<seq> # upgrades=N changes=M`, where M is the number of upgrade rows the write must leave. For certainty without the header shortcut, walk `-from 2` instead; that costs a full read-only walk.
 2. Dry-run: `stellarindex-ops ch-backfill -config /etc/stellarindex.toml -ledgers upgrade-ledgers.txt -bucket galexie-archive -changes-only -dry-run`.
-3. Write: `run-heavy-job.sh upgrade-rows stellarindex-ops ch-backfill -config /etc/stellarindex.toml -ledgers upgrade-ledgers.txt -bucket galexie-archive -changes-only -write`. A non-zero exit means a listed ledger was missing or extracted short. A re-run is safe: the rows have the same `(ledger_seq, tx_hash, op_index, change_index)` and collapse.
+3. Write: `run-heavy-job.sh upgrade-rows stellarindex-ops ch-backfill -config /etc/stellarindex.toml -ledgers upgrade-ledgers.txt -bucket galexie-archive -changes-only -write`. A non-zero exit means a listed ledger was missing, extracted short, or failed to extract (the error names it). A re-run is safe: the rows have the same `(ledger_seq, tx_hash, op_index, change_index)` and collapse.
 4. Verify. Paste the `changes>0` lines as tuples (`awk '/changes=[1-9]/{sub("changes=","",$4); printf "%s(%s,%s)", n++ ? "," : "", $1, $4}' upgrade-ledgers.txt`). The result must be 0:
 
    ```sql

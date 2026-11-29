@@ -72,7 +72,7 @@ func (p backfillPlan) coverage(streamed int64, bucket string, interrupted bool) 
 		return fmt.Errorf("INTERRUPTED after %d of %d listed ledgers in [%d,%d] from %q — re-run the same -ledgers file (idempotent under ReplacingMergeTree)",
 			streamed, want, p.lo, p.hi, bucket)
 	case streamed < want:
-		return fmt.Errorf("wrote only %d of %d listed ledgers in [%d,%d] from %q — the rest are missing from the bucket or failed to extract (see the per-ledger errors above); the list is NOT complete",
+		return fmt.Errorf("wrote only %d of %d listed ledgers in [%d,%d] from %q — the rest are missing from the bucket; the list is NOT complete",
 			streamed, want, p.lo, p.hi, bucket)
 	}
 	return nil

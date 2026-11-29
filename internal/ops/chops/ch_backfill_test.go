@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	sdkxdr "github.com/stellar/go-stellar-sdk/xdr"
+
 	"github.com/Stellar-Index/StellarIndex/internal/config"
+	"github.com/Stellar-Index/StellarIndex/internal/ledgerstream"
 	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
@@ -506,5 +509,70 @@ func TestGateStreamConfig_ArchiveReadsThroughToCold(t *testing.T) {
 	}
 	if live := gateStreamConfig(cfg, cfg.Storage.S3BucketLive); live.ColdDataStore.Type != "" {
 		t.Errorf("gate live walk got a cold tier: %+v", live.ColdDataStore)
+	}
+}
+
+// unextractableLCM is a ledger whose tx set holds an envelope of no known type: the SDK reader constructor cannot hash
+// it, so clickhouse.ExtractLedger returns an error for the whole ledger.
+func unextractableLCM(seq uint32) sdkxdr.LedgerCloseMeta {
+	lcm := targetedLCM(seq, false)
+	lcm.V0.TxSet.Txs = []sdkxdr.TransactionEnvelope{{Type: sdkxdr.EnvelopeType(99)}}
+	return lcm
+}
+
+// An extract failure must end the run non-zero, name the ledger, and leave nothing past it written or counted, in every
+// scope; the ledgers before it are written but the run is not certified (markOK never runs).
+func TestRunBackfillWalk_ExtractFailureStopsAtTheLedger(t *testing.T) {
+	const lo, bad, hi = 10, 12, 14
+	for name, scope := range map[string]backfillScope{"all": scopeAll, "changes-only": scopeChanges, "invocations-only": scopeInvocations} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := clickhouse.ExtractLedger(unextractableLCM(bad), "test"); err == nil {
+				t.Fatal("fixture: ExtractLedger accepted the unextractable ledger; pick a shape the pinned SDK rejects")
+			}
+			lake := &fakeGalexie{}
+			stream := func(_ context.Context, _ ledgerstream.Config, from, to uint32, cb func(sdkxdr.LedgerCloseMeta) error) error {
+				for s := from; s <= to; s++ {
+					lcm := targetedLCM(s, false)
+					if s == bad {
+						lcm = unextractableLCM(s)
+					}
+					if err := cb(lcm); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			plan, err := resolveBackfillPlan(lo, hi, "", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prog := newBackfillProgress(filepath.Join(t.TempDir(), "hb.prom"))
+			var recorded []uint32
+			w := backfillWorker{
+				stream: stream, openSink: func(context.Context) (extractSink, error) { return lake, nil },
+				passphrase: "test", scope: scope, plan: plan, loss: &extractLoss{},
+				logProgress: func(i int, seq uint32, skips map[string]int) {
+					recorded = append(recorded, seq)
+					prog.record(i, seq, skips)
+				},
+			}
+			werr := runBackfillWalk(context.Background(), w, assignRanges(plan.ranges, 1), "bucket", prog, false)
+			if werr == nil {
+				t.Fatal("run with an unextractable ledger returned success")
+			}
+			if !strings.Contains(werr.Error(), fmt.Sprintf("extract ledger %d", bad)) {
+				t.Errorf("error does not name ledger %d: %v", bad, werr)
+			}
+			var written []uint32
+			for _, e := range lake.written {
+				written = append(written, e.Ledger.LedgerSeq)
+			}
+			if want := []uint32{10, 11}; !reflect.DeepEqual(written, want) || !reflect.DeepEqual(recorded, want) {
+				t.Errorf("written %v, recorded %v; want both %v (nothing at or past ledger %d)", written, recorded, want, bad)
+			}
+			if prog.ok {
+				t.Error("progress marked OK: the heartbeat would report a successful run")
+			}
+		})
 	}
 }
