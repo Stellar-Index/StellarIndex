@@ -3,8 +3,8 @@
 // ticket open until an operator acknowledges it; a mapped one is informational.
 //
 // It is the registry's only writer. Each run reads a bounded window of oracle_updates on `ts` and inserts what is new; the
-// insert's RETURNING is the set of first sightings. The first run on an empty registry seeds it from SeedLookback with every
-// row pre-acknowledged and reports nothing, so a deploy does not announce every stream that already exists.
+// insert's RETURNING is the set of first sightings. The first run on an empty registry seeds it from SeedLookback and
+// pre-acknowledges the streams first seen before the overlap, so a deploy does not announce every stream that already exists.
 package oraclestreams
 
 import (
@@ -110,11 +110,17 @@ func (w *Worker) runOnce(ctx context.Context) error {
 	for i := range observed {
 		observed[i].Mapped = Mapped(observed[i].Asset, observed[i].Quote)
 	}
-	var ack *time.Time
+	var settled, fresh []timescale.OracleStream
 	if seed {
-		ack = &now
+		settled, fresh = SplitSeed(observed, now)
+	} else {
+		fresh = observed
 	}
-	added, err := w.store.RegisterOracleStreams(ctx, observed, ack)
+	seeded, err := w.store.RegisterOracleStreams(ctx, settled, &now)
+	if err != nil {
+		return err
+	}
+	added, err := w.store.RegisterOracleStreams(ctx, fresh, nil)
 	if err != nil {
 		return err
 	}
@@ -122,26 +128,37 @@ func (w *Worker) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.report(before, after, added, seed, from, now)
+	if seed {
+		w.logger.Info("oracle stream registry: seeded from the bounded lookback; streams first seen before the overlap are pre-acknowledged",
+			"pre_acknowledged", len(seeded), "reported", len(added), "from", from, "to", now)
+	}
+	w.report(before, after, added)
 	w.readTo = now
 	return nil
 }
 
-// report counts and logs the first sightings (none on a seed) and sets the unmapped gauge for every registered source.
-func (w *Worker) report(before, after timescale.OracleStreamRegistryState, added []timescale.OracleStream, seed bool, from, to time.Time) {
+// SplitSeed divides a seed run's streams: those first seen before now-Overlap existed before this registry and are
+// pre-acknowledged; a newer one may be genuinely new (an empty registry after a restart, a re-created table) and is reported.
+func SplitSeed(observed []timescale.OracleStream, now time.Time) (settled, fresh []timescale.OracleStream) {
+	cut := now.Add(-Overlap)
+	for _, st := range observed {
+		if st.FirstTS.Before(cut) {
+			settled = append(settled, st)
+		} else {
+			fresh = append(fresh, st)
+		}
+	}
+	return settled, fresh
+}
+
+// report counts and logs the first sightings and sets the unmapped gauge for every registered source.
+func (w *Worker) report(before, after timescale.OracleStreamRegistryState, added []timescale.OracleStream) {
 	// A source's counter series exist at 0 before its first increment, so increase() sees the step from 0 to 1.
 	for source := range before.UnackedUnmapped {
 		obs.OracleStreamFirstSeenTotal.WithLabelValues(source, "true")
 		obs.OracleStreamFirstSeenTotal.WithLabelValues(source, "false")
 	}
-	if seed {
-		w.logger.Info("oracle stream registry: seeded from the bounded lookback, every row pre-acknowledged",
-			"streams", len(added), "from", from, "to", to)
-	}
 	for _, st := range added {
-		if seed {
-			continue
-		}
 		obs.OracleStreamFirstSeenTotal.WithLabelValues(st.Source, strconv.FormatBool(st.Mapped)).Inc()
 		attrs := []any{
 			"source", st.Source, "contract_id", st.ContractID, "asset", st.Asset, "quote", st.Quote,

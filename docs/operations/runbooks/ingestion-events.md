@@ -63,7 +63,11 @@ Escalate: > 100/s sustained (treat as `source-stopped`), or orphan rate equal to
 
 Ticket, one per source, MTTR one business day. The aggregator's oracle stream registry job (`internal/aggregate/oraclestreams`, every 5 min) found a stream (source, contract, asset, quote) that `oracle_updates` never held before, and its asset or quote is a `raw:<symbol>` id: an oracle prices something we cannot name yet. Nothing is lost (the decoders write every slot, `raw:` included), but nothing prices the asset either, and the owner's rule is that anything an oracle prices we price too. The raw row is record-layer only (not a pair leg, not a VWAP input).
 
-Symptom: `max by (source) (stellarindex_oracle_unmapped_streams) > 0`. The value is the number of the source's unacknowledged unmapped streams, so a provider adding 11 feeds is one ticket reading 11. It stays open until every one is acknowledged, survives restarts (the gauge is re-read from `oracle_stream_registry` each run) and never lapses on its own. Streams that existed when the registry was first seeded are pre-acknowledged. A co-firing decode-error alert is a different cause: [decode-errors](ingestion.md#stellarindex_ingestion_decode_error).
+Symptom: `max by (source) (stellarindex_oracle_unmapped_streams) > 0`. The value is the number of the source's unacknowledged unmapped streams, so a provider adding 11 feeds is one ticket reading 11. It stays open until every one is acknowledged, survives restarts (the gauge is re-read from `oracle_stream_registry` each run, and `keep_firing_for: 15m` bridges the gap before the new process's first run) and never lapses on its own; after the acknowledge it resolves within about 20 min. When the registry is first seeded (empty table), streams first seen more than 6 h earlier are pre-acknowledged; newer ones are reported as new.
+
+Mainnet only today: the test networks do not run the aggregator, so there this registry and its alerts are silent, and since the old per-decode `stellarindex_ingestion_oracle_unknown_symbols` rule is removed, an unmapped symbol on a test network shows only on `stellarindex_source_unknown_symbols_total`.
+
+Do not drop, truncate or re-create `oracle_stream_registry` to clear a ticket: the next run re-seeds it, pre-acknowledges every stream older than 6 h and so silently closes every open ticket, including real ones. A co-firing decode-error alert is a different cause: [decode-errors](ingestion.md#stellarindex_ingestion_decode_error).
 
 Steps, in order. Acknowledge last: mapping creates a new, mapped registry row and leaves the raw one in place as history.
 
@@ -140,6 +144,8 @@ Steps, in order. Acknowledge last: mapping creates a new, mapped registry row an
    It must report `UPDATE 1` per stream. The gauge drops on the job's next run (at most 5 min) and the ticket resolves once every stream of the source is acknowledged.
 
 False positives: a stream that published nothing in the 7 days before the registry was first seeded is not in the seed, so its next publication reads as new. Acknowledge it with step 5 and note it on the ticket.
+
+Blind spot: each run re-reads only 6 h behind its last window (`oracle_updates.ts` is publication time). A stream that appears and stops entirely inside an indexer outage longer than that is never registered; one that keeps publishing is registered on its next row, with a `first_seen_*` later than its true first publication.
 
 ## stellarindex_oracle_stream_new_mapped
 

@@ -138,7 +138,7 @@ func TestRunOnce_SeedRecordsEveryStreamPreAcknowledgedAndReportsNothing(t *testi
 func TestRunOnce_NewStreamsAfterTheSeed(t *testing.T) {
 	const src = "redstone-new"
 	f := newFakeStore()
-	f.publish(src, "CA526Y", "crypto:BTC", "fiat:USD", t0.Add(-time.Hour))
+	f.publish(src, "CA526Y", "crypto:BTC", "fiat:USD", t0.Add(-12*time.Hour))
 	now := t0
 	w := newTestWorker(f, &now)
 	mustRun(t, w)
@@ -178,7 +178,7 @@ func TestRunOnce_NewStreamsAfterTheSeed(t *testing.T) {
 func TestRunOnce_RawQuoteIsUnmapped(t *testing.T) {
 	const src = "band-rawquote"
 	f := newFakeStore()
-	f.publish(src, "CBAND", "crypto:BTC", "fiat:USD", t0.Add(-time.Hour))
+	f.publish(src, "CBAND", "crypto:BTC", "fiat:USD", t0.Add(-12*time.Hour))
 	now := t0
 	w := newTestWorker(f, &now)
 	mustRun(t, w)
@@ -213,13 +213,57 @@ func TestRunOnce_FailureCountsAnErrorAndKeepsTheLastSuccess(t *testing.T) {
 
 	// The failed run left the process unseeded, so the first good run still seeds silently.
 	f.failRead = nil
-	f.publish("fail-src", "", "raw:NEW", "fiat:USD", t0.Add(-time.Minute))
+	f.publish("fail-src", "", "raw:NEW", "fiat:USD", t0.Add(-12*time.Hour))
 	mustRun(t, w)
 	if firstSeen("fail-src", "false") != 0 || !f.rows[key{"fail-src", "", "raw:NEW", "fiat:USD"}].acked {
 		t.Error("the first successful run after a failure did not seed")
 	}
 	if got := testutil.ToFloat64(obs.OracleStreamRegistryLastSuccessUnix); got != float64(t0.Unix()) {
 		t.Errorf("last success = %v, want %d", got, t0.Unix())
+	}
+}
+
+func TestRunOnce_SeedReportsARecentUnmappedStream(t *testing.T) {
+	const src = "seed-recent"
+	f := newFakeStore()
+	f.publish(src, "CREFL", "crypto:BTC", "fiat:USD", t0.Add(-2*24*time.Hour))
+	f.publish(src, "CREFL", "raw:BRANDNEW", "fiat:USD", t0.Add(-10*time.Minute))
+	now := t0
+	mustRun(t, newTestWorker(f, &now))
+
+	if !f.rows[key{src, "CREFL", "crypto:BTC", "fiat:USD"}].acked {
+		t.Error("a stream first seen two days ago was not pre-acknowledged")
+	}
+	if f.rows[key{src, "CREFL", "raw:BRANDNEW", "fiat:USD"}].acked {
+		t.Error("a stream first seen inside the overlap was pre-acknowledged; it may be genuinely new")
+	}
+	if got := firstSeen(src, "false"); got != 1 {
+		t.Errorf("unmapped first sightings on the seed = %v, want 1", got)
+	}
+	if got := unmapped(src); got != 1 {
+		t.Errorf("unmapped gauge = %v, want 1", got)
+	}
+}
+
+// An empty lookback at the first deploy seeds nothing; after a restart the registry is still empty, so the next run is a
+// seed again, and a stream that appeared in between must still be reported.
+func TestRunOnce_EmptyLookbackThenRestartReportsTheNewStream(t *testing.T) {
+	const src = "empty-restart"
+	f := newFakeStore()
+	now := t0
+	mustRun(t, newTestWorker(f, &now))
+	if len(f.rows) != 0 {
+		t.Fatalf("empty lookback registered %d rows", len(f.rows))
+	}
+
+	now = t0.Add(time.Hour)
+	f.publish(src, "", "raw:FRESH", "fiat:USD", t0.Add(50*time.Minute))
+	mustRun(t, newTestWorker(f, &now))
+	if f.rows[key{src, "", "raw:FRESH", "fiat:USD"}].acked {
+		t.Error("a stream that appeared after an empty seed was pre-acknowledged by the restart's seed")
+	}
+	if got := unmapped(src); got != 1 {
+		t.Errorf("unmapped gauge = %v, want 1", got)
 	}
 }
 

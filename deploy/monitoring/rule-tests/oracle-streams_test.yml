@@ -19,7 +19,7 @@ tests:
     name: eleven new unmapped feeds from one source are one ticket that clears on acknowledge
     input_series:
       - series: 'stellarindex_oracle_unmapped_streams{job="stellarindex_aggregator",instance="agg:9101",source="redstone"}'
-        values: '0x5 11x30 0x10'
+        values: '0x5 11x30 0x30'
       - series: 'stellarindex_oracle_unmapped_streams{job="stellarindex_aggregator",instance="agg:9101",source="reflector"}'
         values: '0x45'
     alert_rule_test:
@@ -44,8 +44,61 @@ tests:
                 is mapped. The aggregator logged each one as
                 `oracle stream first seen` with mapped=false; map it, re-derive,
                 then acknowledge it as the runbook says. Resolves on acknowledge.
-      - eval_time: 40m
+      # Acknowledged at 37m; keep_firing_for holds it 15m more.
+      - eval_time: 55m
         alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts: []
+
+  # An aggregator restart drops the gauge for a few scrapes; the ticket must
+  # neither resolve nor re-open. PROVEN-RED: without keep_firing_for the 32m
+  # case (gauge stale past the 5m lookback) gets no alert.
+  - interval: 1m
+    name: an aggregator restart gap neither resolves nor re-opens the unmapped ticket
+    input_series:
+      - series: 'stellarindex_oracle_unmapped_streams{job="stellarindex_aggregator",instance="agg:9101",source="redstone"}'
+        values: '0x5 3x20 _x8 3x20'
+      - series: 'stellarindex_oracle_stream_registry_last_success_unix{job="stellarindex_aggregator",instance="agg:9101"}'
+        values: '0+60x25 _x8 0 2100+60x20'
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts:
+          - exp_labels:
+              source: redstone
+              severity: ticket
+              team: stellarindex
+              component: pricing-coverage
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
+              summary: "Oracle redstone publishes 3 stream(s) we cannot map yet"
+              description: |
+                oracle_stream_registry holds 3 unacknowledged stream(s)
+                from redstone whose asset or quote is a raw: id. The
+                observations are captured, but nothing prices the asset until it
+                is mapped. The aggregator logged each one as
+                `oracle stream first seen` with mapped=false; map it, re-derive,
+                then acknowledge it as the runbook says. Resolves on acknowledge.
+      - eval_time: 45m
+        alertname: stellarindex_oracle_stream_unmapped
+        exp_alerts:
+          - exp_labels:
+              source: redstone
+              severity: ticket
+              team: stellarindex
+              component: pricing-coverage
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
+              summary: "Oracle redstone publishes 3 stream(s) we cannot map yet"
+              description: |
+                oracle_stream_registry holds 3 unacknowledged stream(s)
+                from redstone whose asset or quote is a raw: id. The
+                observations are captured, but nothing prices the asset until it
+                is mapped. The aggregator logged each one as
+                `oracle stream first seen` with mapped=false; map it, re-derive,
+                then acknowledge it as the runbook says. Resolves on acknowledge.
+      # The restart's one zero last_success sample must not raise the stale ticket.
+      - eval_time: 45m
+        alertname: stellarindex_oracle_stream_registry_stale
         exp_alerts: []
 
   # The gauge is registered in the shared obs registry; only the aggregator's

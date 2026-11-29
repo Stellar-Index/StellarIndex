@@ -120,9 +120,13 @@ groups:
       # rather than silently after a window. One series per source, so one
       # provider adding 11 feeds is one ticket with value 11. Job-scoped for
       # the reason given on stellarindex_priceless_coverage_check_stale.
+      # keep_firing_for bridges an aggregator restart: the gauge is absent
+      # until the new process's first run, and without it the ticket would
+      # resolve and re-open.
       - alert: stellarindex_oracle_stream_unmapped
         expr: max by (source) (stellarindex_oracle_unmapped_streams{job="stellarindex_aggregator"}) > 0
         for: 1m
+        keep_firing_for: 15m
         labels:
           severity: ticket
           team: stellarindex
