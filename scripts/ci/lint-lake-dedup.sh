@@ -124,6 +124,7 @@ LAKE_TABLES="$LAKE_TABLES|lending_state_hourly|lending_interest_hourly"
 LAKE_TABLES="$LAKE_TABLES|account_entry_ledgers|account_claimables"
 LAKE_TABLES="$LAKE_TABLES|claimable_removals|asset_entry_ledgers|trades_by_account"
 LAKE_TABLES="$LAKE_TABLES|trades_by_account_windows|cap67_movements_watermark|entry_history_watermark"
+LAKE_TABLES="$LAKE_TABLES|contract_invocations"
 # A Sprintf verb in the table position (`%s`, `%[1]s`): the table is unknown,
 # so it is watched. Bracket expressions, not `\[`, so awk -v keeps it intact.
 VERB_RE='%([[][0-9]+[]])?[sqv]'
