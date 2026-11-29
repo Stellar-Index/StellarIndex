@@ -120,6 +120,10 @@ the `env:` column.
 | `external.tiingo.enabled` | `bool` | `false` | — | Whether this connector runs. Off by default — no network egress until operator opts in. |
 | `external.tiingo.poll_interval` | `duration` | `` | — | Override the connector's hourly default. One request per bound ticker per poll, so a shorter interval can exceed the free tier's 50 req/h. |
 | `external.tiingo.api_key` | `string` | `` | `TIINGO_API_KEY` | Tiingo API token, sent as 'Authorization: Token <key>', never in the URL. Required when enabled. Prefer env var. |
+| `external.spiko.enabled` | `bool` | `true` | — | Whether this connector runs. On by default: keyless, and the issuer's own NAV outranks the listing price. |
+| `external.spiko.poll_interval` | `duration` | `` | — | Override the connector's hourly default. Empty/zero uses the connector default. |
+| `external.etherfuse.enabled` | `bool` | `true` | — | Whether this connector runs. On by default: keyless, and the issuer's own NAV outranks the listing price. |
+| `external.etherfuse.poll_interval` | `duration` | `` | — | Override the connector's hourly default. Empty/zero uses the connector default. |
 | `external.massive.api_key` | `string` | `` | `MASSIVE_API_KEY` | massive.com API key. Empty still starts the forex worker, but every fetch 401s and /v1/currencies serves warming-up. Prefer env var. |
 | `external.openexchangerates.enabled` | `bool` | `false` | — | Construct the Open Exchange Rates provider in stellarindex-api. Off by default; not yet consulted for serving. |
 | `external.openexchangerates.app_id` | `string` | `` | `OPENEXCHANGERATES_APP_ID` | Open Exchange Rates app id, sent only in the Authorization header. Free plan: 1,000 requests/month, hourly updates, USD base only. Prefer env var. |

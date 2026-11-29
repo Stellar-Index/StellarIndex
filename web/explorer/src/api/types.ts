@@ -12244,7 +12244,7 @@ export interface components {
              *       "oracle_instrument_nav"
              *     ]
              */
-            provenances?: ("oracle_instrument_nav" | "fund_nav" | "listing_platform_price" | "prospectus_constant_nav")[];
+            provenances?: ("oracle_instrument_nav" | "issuer_nav_api" | "fund_nav" | "listing_platform_price" | "prospectus_constant_nav")[];
             /** @description Prose statement of what was measured and, as importantly, what it is not. */
             basis: string;
         };
@@ -12627,7 +12627,7 @@ export interface components {
              *     string on the same row.
              * @enum {string}
              */
-            status: "published" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_unavailable" | "reference_contract_not_bound" | "reference_not_instrument_scoped" | "reference_not_bound" | "reference_not_usd_denominated" | "no_reference_feed" | "reference_expired" | "reference_not_positive" | "reference_isin_mismatch" | "source_excluded" | "supply_unavailable" | "decimals_unavailable";
+            status: "published" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_unavailable" | "reference_contract_not_bound" | "reference_not_instrument_scoped" | "reference_not_bound" | "reference_not_usd_denominated" | "no_reference_feed" | "reference_expired" | "reference_outside_listing_bound" | "reference_not_positive" | "reference_isin_mismatch" | "source_excluded" | "supply_unavailable" | "decimals_unavailable";
             /**
              * @description `circulating_supply / 10^decimals x reference.price_usd`, as
              *     a 2-dp decimal string (ADR-0003). Exact rational arithmetic
@@ -12809,7 +12809,7 @@ export interface components {
              */
             as_of: string;
             /**
-             * @description WHAT KIND of figure this is. Five are published and they are
+             * @description WHAT KIND of figure this is. Six are published and they are
              *     not the same claim, so this is mandatory on every served
              *     reference rather than defaulted.
              *
@@ -12819,6 +12819,18 @@ export interface components {
              *     rests on the issuer's own domain-bound declaration that one
              *     token is one unit of it. The five rules above govern it, and
              *     a premium may be measured against it.
+             *     `issuer_nav_api` — the NAV per share the issuer publishes
+             *     through its own keyless API (Spiko, Etherfuse), for a token
+             *     bound on its exact contract address or `(code, issuer)` as
+             *     that issuer's series. A primary source, taken only when no
+             *     oracle binding exists for the row (where both exist the
+             *     oracle figure is served and this one raises
+             *     `nav_disagreement`), ahead of any fund NAV, listing price or
+             *     prospectus NAV. `issuer_nav` carries the published figure,
+             *     its currency, the endpoint and the FX rate used; `as_of` is
+             *     the day the NAV values. A NAV more than five days old, or in
+             *     a currency with no FX rate younger than six days, is refused,
+             *     never converted at an old rate. Carries no premium.
              *     `fund_nav` — the fund's own SEC-reported daily NAV per share,
              *     relayed by Tiingo, for a token bound on the exact
              *     `(code, issuer)` as one share of that fund. Taken only when
@@ -12843,7 +12855,8 @@ export interface components {
              *     for a share class whose fund rules fix it, bound on the
              *     exact `(code, issuer)`. Weaker than the oracle arm — nobody
              *     independent measured it — and taken only when no oracle
-             *     binding, fund NAV or listing price exists for the row.
+             *     binding, issuer NAV, fund NAV or listing price exists for the
+             *     row.
              *     Carries no premium, for the same reason a listing price
              *     does not.
              *     `curator_uploaded_price` — a curator's own uploaded price
@@ -12852,7 +12865,7 @@ export interface components {
              *     whatever the curator typed. Carries no premium.
              * @enum {string}
              */
-            provenance: "oracle_instrument_nav" | "fund_nav" | "listing_platform_price" | "curator_uploaded_price" | "prospectus_constant_nav";
+            provenance: "oracle_instrument_nav" | "issuer_nav_api" | "fund_nav" | "listing_platform_price" | "curator_uploaded_price" | "prospectus_constant_nav";
             /**
              * @description True when the reference is older than 72h — the longest
              *     ordinary gap between two strikes of a real-world instrument's
@@ -12870,6 +12883,12 @@ export interface components {
              *     be read again 90 days later — and past that date the same
              *     figure is served with `stale: true` and `source` saying the
              *     binding is due for re-verification. Labelled, not withheld.
+             *
+             *     On an `issuer_nav_api` reference it is true when more than
+             *     one weekday lies between the NAV's day and today (a Friday
+             *     NAV is current through Monday, with one holiday more
+             *     tolerated), or when the binding is past its 90-day review
+             *     date.
              */
             stale?: boolean;
             /**
@@ -12884,10 +12903,48 @@ export interface components {
              * @description True on an `oracle_instrument_nav` reference when the fund's
              *     own published NAV for the same share is also fresh (at most
              *     five days old) and differs from the oracle figure by more
-             *     than half a cent. The oracle figure is still the one served;
-             *     the values are never swapped. Absent when false.
+             *     than half a cent, or when the issuer's own API NAV (see
+             *     `issuer_nav_api`), converted to dollars, differs from it by
+             *     more than 0.5%. A non-dollar issuer NAV is compared only
+             *     through an FX rate dated within 24 hours of the oracle
+             *     figure; otherwise no comparison is made. The oracle figure is
+             *     still the one served; the values are never swapped. Absent
+             *     when false or not compared.
              */
             nav_disagreement?: boolean;
+            /**
+             * @description The issuer's own figure behind an `issuer_nav_api`
+             *     reference, so `price_usd` and the reference valuation can be
+             *     recomputed: value_usd = circulating supply × `value` ×
+             *     `fx_rate_usd`. Absent on every other provenance.
+             */
+            issuer_nav?: {
+                /**
+                 * @description NAV per share in `currency`, as the issuer published it (a decimal string).
+                 * @example 1.018432
+                 */
+                value: string;
+                /**
+                 * @description ISO 4217 code the issuer publishes the NAV in.
+                 * @example EUR
+                 */
+                currency: string;
+                /**
+                 * @description The issuer endpoint the NAV was read from.
+                 * @example https://public-api.spiko.io/v0/net-asset-values/eurSAFO
+                 */
+                source_url: string;
+                /**
+                 * @description Dollar value of one unit of `currency` the conversion used, from the served FX path. Absent when `currency` is USD.
+                 * @example 1.0921
+                 */
+                fx_rate_usd?: string;
+                /**
+                 * Format: date-time
+                 * @description The FX rate's own date. Absent when `currency` is USD.
+                 */
+                fx_as_of?: string;
+            };
         };
         /**
          * @description The token's market price measured against the oracle's valuation
@@ -12971,7 +13028,14 @@ export interface components {
              *     is older than the seven-day window an active stream is defined
              *     by. Reached only when a snapshot is carried across a sustained
              *     read failure. On a fund-NAV-bound row, the fund's latest NAV
-             *     is older than five calendar days.
+             *     is older than five calendar days; on an issuer-NAV-bound row,
+             *     the issuer's latest NAV is. A bound issuer series with no row
+             *     in the stream at all is `no_reference_feed`: the row is not
+             *     handed to the listing price while the binding exists.
+             *     `reference_outside_listing_bound` — the issuer NAV in dollars
+             *     sits outside 1/3x to 3x of the token's listing price (the
+             *     served guard's band): a slipped decimal or unit, not a
+             *     valuation, so it is refused.
              *     `reference_not_instrument_scoped` — an oracle feed of this
              *     code exists but prices an off-chain quantity in its own unit
              *     (a troy ounce of spot metal, one fund share) rather than one
@@ -13005,9 +13069,13 @@ export interface components {
              *     published NAV, rounded to the cent, so no premium may be
              *     computed against it: the rounding alone can be half a
              *     percent on a one-dollar share.
+             *     `reference_is_an_issuer_nav` — the row carries the issuer's
+             *     own published NAV converted at an FX rate, so no premium is
+             *     computed against it: the conversion's timing would read as
+             *     a market finding.
              * @enum {string}
              */
-            status: "published" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_not_bound" | "reference_contract_not_bound" | "reference_isin_mismatch" | "source_excluded" | "no_reference_feed" | "reference_unavailable" | "reference_expired" | "reference_not_instrument_scoped" | "reference_not_usd_denominated" | "no_market_price" | "market_price_not_observed" | "reference_not_positive" | "market_outside_band" | "reference_is_a_listing_price" | "reference_is_a_prospectus_nav" | "reference_is_a_curator_price" | "reference_is_a_fund_nav";
+            status: "published" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_not_bound" | "reference_contract_not_bound" | "reference_isin_mismatch" | "source_excluded" | "no_reference_feed" | "reference_unavailable" | "reference_expired" | "reference_outside_listing_bound" | "reference_not_instrument_scoped" | "reference_not_usd_denominated" | "no_market_price" | "market_price_not_observed" | "reference_not_positive" | "market_outside_band" | "reference_is_a_listing_price" | "reference_is_a_prospectus_nav" | "reference_is_a_curator_price" | "reference_is_a_fund_nav" | "reference_is_an_issuer_nav";
             /**
              * @description (market − reference) ÷ reference × 100 as a decimal string:
              *     POSITIVE when the token trades above the instrument's
@@ -13605,8 +13673,8 @@ export interface components {
              *     `reference_valuation.status` and is documented there and
              *     under `RWAPremium.status`. `reference_contract_not_bound`,
              *     `no_reference_feed`, `reference_unavailable`,
-             *     `reference_expired`, `reference_isin_mismatch`,
-             *     `source_excluded` and
+             *     `reference_expired`, `reference_outside_listing_bound`,
+             *     `reference_isin_mismatch`, `source_excluded` and
              *     `supply_unavailable` and `withheld_issuer_unchecked` are
              *     attributed to the `operator` — a
              *     source that could be enabled, an outage here, a supply
@@ -13666,7 +13734,7 @@ export interface components {
              *     `refused[]`.
              * @enum {string}
              */
-            reason: "sep1_attestation_never_fetched" | "domain_served_no_sep1_attestation" | "sep1_attestation_stale" | "sep1_payload_unreadable" | "sep1_declares_no_currencies" | "entry_declares_no_asset_code" | "entry_declares_no_issuer" | "entry_declares_another_issuer" | "not_a_classic_asset" | "no_issuer_bound_sep1_entry" | "issuer_scam_flagged" | "issuer_not_independently_recognised" | "no_real_world_instrument_basis" | "duplicate_declaration_of_the_same_asset" | "over_issuer_cap" | "admitted_but_never_observed_on_chain" | "directory_entry_names_an_account" | "contract_scam_flagged" | "contract_named_without_issuing_tag" | "not_a_contract_address" | "no_real_world_instrument_basis_for_contract" | "contract_is_classic_member_sac" | "duplicate_directory_entry_for_contract" | "over_contract_scan_cap" | "issuer_asset_page_truncated" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_unavailable" | "reference_contract_not_bound" | "reference_not_instrument_scoped" | "reference_not_bound" | "reference_not_usd_denominated" | "no_reference_feed" | "reference_expired" | "reference_not_positive" | "reference_isin_mismatch" | "source_excluded" | "supply_unavailable" | "decimals_unavailable" | "contract_already_evaluated_by_directory_arm" | "independent_listing_unavailable" | "contract_curated_binding_without_independent_listing" | "contract_listed_without_curated_binding" | "curated_tag_lookup_unavailable";
+            reason: "sep1_attestation_never_fetched" | "domain_served_no_sep1_attestation" | "sep1_attestation_stale" | "sep1_payload_unreadable" | "sep1_declares_no_currencies" | "entry_declares_no_asset_code" | "entry_declares_no_issuer" | "entry_declares_another_issuer" | "not_a_classic_asset" | "no_issuer_bound_sep1_entry" | "issuer_scam_flagged" | "issuer_not_independently_recognised" | "no_real_world_instrument_basis" | "duplicate_declaration_of_the_same_asset" | "over_issuer_cap" | "admitted_but_never_observed_on_chain" | "directory_entry_names_an_account" | "contract_scam_flagged" | "contract_named_without_issuing_tag" | "not_a_contract_address" | "no_real_world_instrument_basis_for_contract" | "contract_is_classic_member_sac" | "duplicate_directory_entry_for_contract" | "over_contract_scan_cap" | "issuer_asset_page_truncated" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_unavailable" | "reference_contract_not_bound" | "reference_not_instrument_scoped" | "reference_not_bound" | "reference_not_usd_denominated" | "no_reference_feed" | "reference_expired" | "reference_outside_listing_bound" | "reference_not_positive" | "reference_isin_mismatch" | "source_excluded" | "supply_unavailable" | "decimals_unavailable" | "contract_already_evaluated_by_directory_arm" | "independent_listing_unavailable" | "contract_curated_binding_without_independent_listing" | "contract_listed_without_curated_binding" | "curated_tag_lookup_unavailable";
             count: number;
             /**
              * @description Who can move this number. `operator` — a fetch nobody has

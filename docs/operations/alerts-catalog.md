@@ -21,7 +21,7 @@ its first link must be the rule's `runbook_url` page
   | Severity | Rules | AlertManager route | Delivery |
   | --- | --- | --- | --- |
   | `page` | 74 | `receiver: chat-page` | Discord **#stellarindex-pages**, `repeat_interval` 12 h. There is **no** PagerDuty leg: nothing wakes anyone up. |
-  | `ticket` | 348 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
+  | `ticket` | 351 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
   | `informational` | 13 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
 
   **`informational` is not a low-priority ticket.** Nothing files a
@@ -122,10 +122,13 @@ its first link must be the rule's `runbook_url` page
 | `stellarindex_projector_wedged` | `projector_wedged` per source | > 0 for 5 min (cursor retrying one range; manual fix) | ticket | [projector-wedged](runbooks/projector.md#stellarindex_projector_wedged) |
 | `stellarindex_spectra_unlisted_infrastructure` | `increase(spectra_unlisted_infrastructure_total[1h])` | > 0, `for: 0m` (unaudited factory/router/engine/WASM; needs code change) | page | [projector-spectra](runbooks/projector.md#stellarindex_spectra_unlisted_infrastructure) |
 | `stellarindex_projector_replay_stalled` | replay window open and lag > 256 and not falling for 15 min | for 5 min (rewind stopped; deficit still open) | ticket | [projector-replay](runbooks/projector.md#stellarindex_projector_replay_stalled) |
-| `stellarindex_external_poller_stale` | `time() - external_poller_last_success_unix`, all but ecb/tiingo/exchangeratesapi | > 1800 s for 5 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_stale) |
+| `stellarindex_external_poller_stale` | `time() - external_poller_last_success_unix`, all but ecb/tiingo/exchangeratesapi/spiko/etherfuse | > 1800 s for 5 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_stale) |
 | `stellarindex_external_poller_stale_ecb` | same, `source="ecb"` | > 43200 s (12h) for 10 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_stale_ecb) |
 | `stellarindex_external_poller_stale_tiingo` | same, `source="tiingo"` | > 7200 s (2h) for 10 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_stale_tiingo) |
 | `stellarindex_external_poller_stale_exchangeratesapi` | same, `source="exchangeratesapi"` | > 7200 s (2h) for 10 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_stale_exchangeratesapi) |
+| `stellarindex_external_poller_stale_issuer_nav` | same, `source=~"spiko\|etherfuse"` | > 7200 s (2h) for 10 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_stale_issuer_nav) |
+| `stellarindex_issuer_nav_stale` | `time() - issuer_nav_as_of_unix` per (source, symbol); every bound series starts at 0 | > 345600 s (4 days) for 1 h; the API refuses the NAV at 5 days | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_issuer_nav_stale) |
+| `stellarindex_issuer_nav_refused` | `increase(external_poller_refused_entries_total{source=~"spiko\|etherfuse",reason=~"nav_step\|nav_malformed"}[3h])` per (source, reason) | >= 2 for 30 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_issuer_nav_refused) |
 | `stellarindex_external_poller_never_succeeded` | `time() - external_poller_started_unix` per source, with no `external_poller_last_success_unix` series | past the source's staleness budget for 10 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_never_succeeded) |
 | `stellarindex_cex_stream_subscription_rejected` | `cex_stream_subscription_rejected` per (source, symbol) | == 1 for 5 min (one symbol refused; socket healthy) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_cex_stream_subscription_rejected) |
 | `stellarindex_cex_stream_entry_skips` | `rate(cex_stream_entry_skips_total[15m])` | > 0 for 30 min (entries dropped: symbol rename or re-encoding) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_cex_stream_entry_skips) |

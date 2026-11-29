@@ -20,7 +20,7 @@ groups:
       # poll. ECB gets its own slower threshold in the rule below.
       - alert: stellarindex_external_poller_stale
         expr: |
-          (time() - stellarindex_external_poller_last_success_unix{source!~"ecb|tiingo|exchangeratesapi"}) > 1800
+          (time() - stellarindex_external_poller_last_success_unix{source!~"ecb|tiingo|exchangeratesapi|spiko|etherfuse"}) > 1800
         for: 5m
         labels:
           severity: ticket
@@ -100,6 +100,65 @@ groups:
             the access key expired, the monthly quota ran out, or the
             indexer host lost outbound HTTPS.
 
+      # The issuer NAV pollers (spiko, etherfuse) poll hourly
+      # (internal/sources/external/{spiko,etherfuse}); 2x interval = one
+      # whole missed cycle, so the issuer's API is unreachable.
+      - alert: stellarindex_external_poller_stale_issuer_nav
+        expr: |
+          (time() - stellarindex_external_poller_last_success_unix{source=~"spiko|etherfuse"}) > 7200
+        for: 10m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_poller_stale_issuer_nav
+          summary: "issuer NAV poller {{ $labels.source }} has not succeeded in 2+ h (>2x poll interval)"
+          description: |
+            The {{ $labels.source }} NAV API has failed every poll for a
+            whole cycle. /v1/rwa/assets keeps serving the last NAV read,
+            labelled with its age, and refuses it after five days.
+
+      # A series still reachable but no longer publishing: the newest NAV
+      # is 4 days old, a day before /v1/rwa/assets refuses it (5 days).
+      # A Friday NAV is 3 days old on Monday, so a weekend does not fire.
+      - alert: stellarindex_issuer_nav_stale
+        expr: |
+          (time() - stellarindex_issuer_nav_as_of_unix) > 345600
+        for: 1h
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_stale
+          summary: "issuer NAV {{ $labels.source }}/{{ $labels.symbol }} is 4+ days old"
+          description: |
+            The newest NAV {{ $labels.source }} publishes for
+            {{ $labels.symbol }} values a day more than four days ago.
+            /v1/rwa/assets serves it labelled stale and withholds it at
+            five days. Check the issuer's API for the series.
+
+      # An issuer NAV refused at the poller: more than 20% from the series'
+      # previous NAV (nav_step) or unusable (nav_malformed). Each hourly poll
+      # re-reads it, so a persisting refusal counts once a cycle.
+      - alert: stellarindex_issuer_nav_refused
+        expr: |
+          sum by (source, reason) (increase(stellarindex_external_poller_refused_entries_total{source=~"spiko|etherfuse",reason=~"nav_step|nav_malformed"}[3h])) >= 2
+        for: 30m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: external-poller
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_refused
+          summary: "issuer NAV poller {{ $labels.source }} keeps refusing NAVs ({{ $labels.reason }})"
+          description: |
+            The {{ $labels.source }} poller refused an issuer NAV in two or
+            more polls in 3 h with reason `{{ $labels.reason }}`. The series
+            keeps its last accepted NAV, which ages toward the five-day
+            refusal on /v1/rwa/assets.
+
       # The staleness rules above subtract from last_success_unix, which
       # has no series until the first success: a poller that has answered
       # only errors, zero rows or "no applicable pairs" since the process
@@ -110,9 +169,9 @@ groups:
       - alert: stellarindex_external_poller_never_succeeded
         expr: |
           (
-              (time() - stellarindex_external_poller_started_unix{source!~"ecb|tiingo|exchangeratesapi"}) > 1800
+              (time() - stellarindex_external_poller_started_unix{source!~"ecb|tiingo|exchangeratesapi|spiko|etherfuse"}) > 1800
             or
-              (time() - stellarindex_external_poller_started_unix{source=~"tiingo|exchangeratesapi"}) > 7200
+              (time() - stellarindex_external_poller_started_unix{source=~"tiingo|exchangeratesapi|spiko|etherfuse"}) > 7200
             or
               (time() - stellarindex_external_poller_started_unix{source="ecb"}) > 43200
           )

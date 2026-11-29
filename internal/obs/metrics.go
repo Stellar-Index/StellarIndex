@@ -57,6 +57,8 @@ func registerAppMetrics() {
 		ExternalPollerPollsTotal,
 		ExternalPollerLastSuccessUnix,
 		ExternalPollerStartedUnix,
+		IssuerNAVAsOfUnix,
+		IssuerNAVReportedSupply,
 		ExternalFXLastQuoteUnix,
 		ExternalFXRateRejectedTotal,
 		ExternalFXBaselineHealedTotal,
@@ -1109,7 +1111,7 @@ var ExternalBadTimestampDroppedTotal = prometheus.NewCounterVec(
 var ExternalPollerRefusedEntriesTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_external_poller_refused_entries_total",
-		Help: "External poller response entries refused as ambiguous or inconsistent, by source and reason (ambiguous_symbol | id_mismatch).",
+		Help: "External poller response entries refused as ambiguous or inconsistent, by source and reason (ambiguous_symbol | id_mismatch | nav_step | nav_malformed).",
 	},
 	[]string{"source", "reason"},
 )
@@ -1206,6 +1208,24 @@ var ExternalPollerStartedUnix = prometheus.NewGaugeVec(
 		Help: "UNIX seconds at which the poller loop for a source started in this process.",
 	},
 	[]string{"source"},
+)
+
+// IssuerNAVAsOfUnix is the valuation instant of the newest NAV an issuer-NAV poller read, per series; alert stellarindex_issuer_nav_stale.
+var IssuerNAVAsOfUnix = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "stellarindex_issuer_nav_as_of_unix",
+		Help: "UNIX seconds of the valuation date (Spiko: the NAV day; Etherfuse: calculatedAt of the last price change) of the newest NAV recorded per issuer series. 0 for a bound series with none since start.",
+	},
+	[]string{"source", "symbol"},
+)
+
+// IssuerNAVReportedSupply is the issuer's own count of a series' tokens on Stellar, beside our on-chain supply, never instead of it.
+var IssuerNAVReportedSupply = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "stellarindex_issuer_nav_reported_supply",
+		Help: "Whole tokens the issuer reports outstanding on Stellar for a series (Etherfuse blockchains[].totalSupply). A cross-check against on-chain supply; never served as supply.",
+	},
+	[]string{"source", "symbol"},
 )
 
 // ExternalFXLastQuoteUnix stamps the forex worker's latest committed fx_quotes write that carried a current upstream publication; alert stellarindex_external_fx_feed_stale.

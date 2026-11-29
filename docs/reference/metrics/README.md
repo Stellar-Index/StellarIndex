@@ -385,6 +385,18 @@ Gauge, label `source`.
 
 Unix-seconds timestamp at which the poller loop for a source started in this process. `stellarindex_external_poller_last_success_unix` has no series until the first success, so this is what lets `stellarindex_external_poller_never_succeeded` see a poller that has only ever answered `error`, `empty` or `idle`.
 
+### `stellarindex_issuer_nav_as_of_unix`
+
+Gauge, labels `source`, `symbol`.
+
+Unix seconds of the valuation date of the newest NAV an issuer NAV poller recorded per series: Spiko's NAV `day` (midnight UTC); for Etherfuse, whose `calculatedAt` stamps the whole response, the `calculatedAt` at which the bond's price last changed. Set to 0 for every bound series when the poller starts, so a series that never publishes reads as old; a matured Etherfuse bond's series is removed. A row dated after now never sets it. `time() - <gauge>` is the NAV's age; `/v1/rwa/assets` refuses a NAV past five days. Alerted by `stellarindex_issuer_nav_stale` (4 days).
+
+### `stellarindex_issuer_nav_reported_supply`
+
+Gauge, labels `source`, `symbol`.
+
+Whole tokens the issuer reports outstanding on Stellar for a series (Etherfuse `blockchains[].totalSupply` for `stellar`). A cross-check beside our on-chain `circulating_supply`; never served as supply. Spiko's `/totals` is not split by network, so it has no series here.
+
 ### `stellarindex_external_fx_last_quote_unix`
 
 Gauge, label `source`.
@@ -485,9 +497,9 @@ CEX trades (streamed and polled) and polled price updates dropped for an implaus
 
 ### `stellarindex_external_poller_refused_entries_total`
 
-Counter, labels `source`, `reason` ∈ {ambiguous_symbol, id_mismatch}.
+Counter, labels `source`, `reason` ∈ {ambiguous_symbol, id_mismatch, nav_step, nav_malformed}.
 
-Poller response entries refused, so the ticker gets no reference price that poll. Emitted by CoinMarketCap. `ambiguous_symbol` is a `symbol=` lookup returning several coins (needs a `coinmarketcap_id`); `id_mismatch` is a payload fault.
+Poller response entries refused, so the ticker gets no reference price that poll. Emitted by CoinMarketCap and the issuer NAV pollers (spiko, etherfuse). `ambiguous_symbol` is a `symbol=` lookup returning several coins (needs a `coinmarketcap_id`); `id_mismatch` is a payload fault; `nav_step` is an issuer NAV more than 20% from the series' previous one; `nav_malformed` is an unusable issuer NAV, skipped while the other series are kept. Alerted by `stellarindex_issuer_nav_refused` for the two NAV reasons.
 
 ### `stellarindex_discovery_dropped_hits_total`
 

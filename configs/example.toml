@@ -965,3 +965,12 @@ log_format      = "json"          # json | text | console (text = console)
 # enabled = false
 # poll_interval = "1h"
 # api_key = ""
+
+# Issuer NAV APIs for the RWA reference surface (series come from internal/rwa's
+# issuer NAV bindings). Keyless, so ON by default; set enabled = false to stop.
+# [external.spiko]
+# enabled = true
+# poll_interval = "1h"
+# [external.etherfuse]
+# enabled = true
+# poll_interval = "1h"

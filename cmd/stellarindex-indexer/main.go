@@ -61,8 +61,10 @@ import (
 	externalcoinmarketcap "github.com/Stellar-Index/StellarIndex/internal/sources/external/coinmarketcap"
 	externalcryptocompare "github.com/Stellar-Index/StellarIndex/internal/sources/external/cryptocompare"
 	externalecb "github.com/Stellar-Index/StellarIndex/internal/sources/external/ecb"
+	externaletherfuse "github.com/Stellar-Index/StellarIndex/internal/sources/external/etherfuse"
 	externalexchangerates "github.com/Stellar-Index/StellarIndex/internal/sources/external/exchangeratesapi"
 	externalkraken "github.com/Stellar-Index/StellarIndex/internal/sources/external/kraken"
+	externalspiko "github.com/Stellar-Index/StellarIndex/internal/sources/external/spiko"
 	externaltiingo "github.com/Stellar-Index/StellarIndex/internal/sources/external/tiingo"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/sorobanevents"
 	soroswap_router "github.com/Stellar-Index/StellarIndex/internal/sources/soroswap_router"
@@ -979,6 +981,49 @@ func newTiingoPoller(cfg config.TiingoVenueConfig) (*externaltiingo.Poller, erro
 	return p, nil
 }
 
+// issuerNAVPollers builds the enabled issuer NAV pollers over the curated issuer NAV bindings.
+func issuerNAVPollers(cfg config.ExternalConfig, logger *slog.Logger) ([]external.PollerSpec, []string, error) {
+	var (
+		specs   []external.PollerSpec
+		enabled []string
+	)
+	if cfg.Spiko.Enabled {
+		classes := map[string]string{}
+		for _, b := range rwa.IssuerNAVBindings(rwa.IssuerNAVSourceSpiko) {
+			classes[b.Symbol] = b.Currency
+		}
+		p, err := externalspiko.NewPoller(classes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("spiko: %w", err)
+		}
+		if cfg.Spiko.PollInterval > 0 {
+			p.Interval = cfg.Spiko.PollInterval
+		}
+		p.Logger = logger
+		specs = append(specs, external.PollerSpec{Poller: p})
+		enabled = append(enabled, externalspiko.SourceName)
+		logger.Info("external poller enabled", "source", externalspiko.SourceName, "classes", len(classes), "poll_interval", p.PollInterval())
+	}
+	if cfg.Etherfuse.Enabled {
+		bonds := map[string]externaletherfuse.Bond{}
+		for _, b := range rwa.IssuerNAVBindings(rwa.IssuerNAVSourceEtherfuse) {
+			bonds[b.Symbol] = externaletherfuse.Bond{Identity: b.Code + "-" + b.Issuer, Currency: b.Currency}
+		}
+		p, err := externaletherfuse.NewPoller(bonds)
+		if err != nil {
+			return nil, nil, fmt.Errorf("etherfuse: %w", err)
+		}
+		if cfg.Etherfuse.PollInterval > 0 {
+			p.Interval = cfg.Etherfuse.PollInterval
+		}
+		p.Logger = logger
+		specs = append(specs, external.PollerSpec{Poller: p})
+		enabled = append(enabled, externaletherfuse.SourceName)
+		logger.Info("external poller enabled", "source", externaletherfuse.SourceName, "bonds", len(bonds), "poll_interval", p.PollInterval())
+	}
+	return specs, enabled, nil
+}
+
 // startExternalConnectors builds the enabled off-chain connectors and hands them to external.Run; the returned wait drains them
 // (a no-op when none are enabled, so shutdown stays unconditional).
 func startExternalConnectors( //nolint:gocognit,gocyclo,funlen // dispatch-heavy; splitting would reduce linearity
@@ -1199,6 +1244,13 @@ func startExternalConnectors( //nolint:gocognit,gocyclo,funlen // dispatch-heavy
 			"poll_interval", p.PollInterval())
 		enabled = append(enabled, externaltiingo.SourceName)
 	}
+
+	navPollers, navEnabled, err := issuerNAVPollers(cfg, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	pollers = append(pollers, navPollers...)
+	enabled = append(enabled, navEnabled...)
 
 	if len(streamers) == 0 && len(pollers) == 0 {
 		logger.Info("no external connectors enabled")

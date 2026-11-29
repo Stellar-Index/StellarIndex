@@ -107,6 +107,13 @@ var Registry = map[string]Metadata{
 	// Tiingo publishes funds' daily NAV as `raw:<TICKER>` rows, read only by the RWA reference
 	// surface; never a VWAP input or a pair leg, hence weight 0. One NAV per business day.
 	"tiingo": {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: true, Credit: "Tiingo", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 6, OracleResolution: 24 * time.Hour},
+
+	// Issuer NAV APIs (keyless): each issuer's own NAV per share as `raw:<symbol>` in the class
+	// currency; weight 0, never VWAP or a pair leg. Served, with the issuer credited, on
+	// /v1/oracle/latest, /v1/oracle/streams, the explorer's oracle board and the /v1/rwa reference
+	// surface. RedistributionBarred: true on a row withholds that source from all of them.
+	"spiko":     {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Spiko", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour},
+	"etherfuse": {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Etherfuse", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour},
 }
 
 // Lookup returns metadata for a source; unknown names fall back to class=exchange with included_in_vwap=false, so a typo cannot inject unvetted data into aggregation.
@@ -220,8 +227,9 @@ func IsOnChain(source string) bool {
 	case ClassAggregator, ClassAuthoritySanity:
 		return false
 	}
-	// The retired chainlink poller and Tiingo are off-chain ClassOracle sources; class alone can't separate them.
-	if source == "chainlink" || source == "tiingo" {
+	// The retired chainlink poller, Tiingo and the issuer NAV APIs are off-chain ClassOracle sources; class alone can't separate them.
+	switch source {
+	case "chainlink", "tiingo", "spiko", "etherfuse":
 		return false
 	}
 	return true
