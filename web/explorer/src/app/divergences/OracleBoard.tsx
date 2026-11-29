@@ -163,6 +163,13 @@ function EntryRows({ entry }: { entry: BoardEntry }) {
                   {chip && <Badge tone={chip.tone}>{chip.label}</Badge>}
                   {our.stale && <Badge tone="warn">Stale</Badge>}
                 </div>
+                {our.price_tier === 'stellar_issuance' &&
+                  our.issuance_asset_id && (
+                    <div className="text-ink-muted mt-1 text-xs">
+                      <Badge tone="neutral">On Stellar</Badge>{' '}
+                      <AssetText canonical={our.issuance_asset_id} />
+                    </div>
+                  )}
               </Td>
             </>
           )}

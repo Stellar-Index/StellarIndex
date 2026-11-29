@@ -316,6 +316,11 @@ type PriceSnapshot struct {
 	// declaration, served when the direct fiat:USD read AND the XLM cross both missed.
 	PriceType string `json:"price_type"`
 
+	// PriceTier is [PriceTierStellarIssuance] on a crypto ticker read from its vetted issuance's market, which
+	// IssuanceAssetID names; absent on every other price.
+	PriceTier       string `json:"price_tier,omitempty"`
+	IssuanceAssetID string `json:"issuance_asset_id,omitempty"`
+
 	// ObservedAt is when the underlying trade closed (last_trade) or the aggregation-window end
 	// (VWAP/TWAP). On a "peg" price nothing was observed, so it carries the declaration's
 	// adoption time ([Server.declaredPegSnapshot]), not the clock. That stamp is per process and
@@ -614,6 +619,10 @@ func (s *Server) handlePrice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ps, adm, market := s.resolvePriceServeQuoteAliases(r, reader, asset, quote)
+	requested, issuance := asset, canonical.Asset{}
+	if iss, ips, iadm, imarket, ok := s.issuanceStandIn(r, reader, asset, quote, ps); ok {
+		asset, issuance, ps, adm, market = iss, iss, ips, iadm, imarket
+	}
 	// Withheld beats every fallback, which would re-serve the same substanceless market (see
 	// ErrPriceWithheld).
 	if errors.Is(ps.err, ErrPriceWithheld) {
@@ -622,7 +631,7 @@ func (s *Server) handlePrice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ps.miss != nil {
-		s.writeFallbackMiss(w, r, asset, quote, *ps.miss, thinEvidenceFor(adm, ps.miss.withheld))
+		s.writePriceMiss(w, r, requested, asset, quote, *ps.miss, thinEvidenceFor(adm, ps.miss.withheld))
 		return
 	}
 	if err := ps.err; err != nil {
@@ -662,6 +671,9 @@ func (s *Server) handlePrice(w http.ResponseWriter, r *http.Request) {
 		served = held.pairBase
 	}
 	snapshot.Quote = quote.String()
+	if !issuance.IsZero() {
+		labelIssuance(&snapshot, requested, issuance)
+	}
 
 	s.handlePriceTail(w, r, asset, market, served, snapshot, sources, stale, triangulated, viaFallback, frozen, frozenChecked, adm)
 }

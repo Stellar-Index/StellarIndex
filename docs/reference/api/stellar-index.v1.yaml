@@ -1632,6 +1632,27 @@ paths:
         `confidence_factors` and the composite and divergence flags:
         they are keyed on the pair and describe the displaced book.
 
+        A `crypto:<TICKER>` the steps above leave unpriced, or price only
+        by declared peg, is answered from its one vetted Stellar issuance
+        in the verified-currency catalogue (issuer-bound: a same-code
+        token of any other issuer never stands in), through this same
+        route for that issuance, and at least as strict: the row echoes
+        the ticker (matched case-exactly) and carries
+        `price_tier: stellar_issuance` and `issuance_asset_id`. Before any
+        such answer is accepted the issuance's USD price is judged by the
+        substance gate over its own books (native, fiat:USD, the USD
+        pegs), since every off-chain quote and FX cross derives through
+        it, and `include_thin` cannot unlock that judgement: when none
+        clears the floor a ticker that was unpriced answers
+        `price-withheld` (`substance`), and when the books cannot be
+        measured it answers 503 `price-unavailable` (`unread` on
+        `/v1/price/batch`); a declared peg is kept unchanged in both
+        cases. A peg gives way only to an
+        observed price; a ticker the catalogue vets twice is not priced.
+        A pair an oracle prices that still has no price answers
+        `price-not-found` with a `reason` (`no_observable_market`,
+        `ambiguous_issuance`).
+
         Returns 404 only when every path above misses — with one
         deliberate exception: the **thin-market substance gate**. When
         the pair has an on-chain leg (native / classic / Soroban) and
@@ -18242,6 +18263,8 @@ paths:
                                   stale: { type: boolean }
                                   thin_market: { type: boolean }
                                   withheld_reason: { type: string, nullable: true, description: "/v1/price's withheld reason when status is thin_withheld or withheld." }
+                                  price_tier: { type: string, enum: [stellar_issuance], description: "/v1/price's `price_tier`: present only when our price is the ticker's vetted Stellar issuance trading on Stellar, not a global price." }
+                                  issuance_asset_id: { type: string, description: The issuance a `stellar_issuance` price was read from; present only with `price_tier`. }
                               max_abs_divergence_bps: { type: string, nullable: true, description: Widest absolute divergence among independent readings that have one; null when none does. }
                               readings:
                                 type: array
@@ -26362,7 +26385,8 @@ components:
           type: string
           enum: [vwap, twap, last_trade, peg]
           description: |
-            How the price was derived. `peg` is emitted on the
+            How the price was derived. A `stellar_issuance` answer keeps
+            its issuance's own `price_type`. `peg` is emitted on the
             stablecoin self-peg path (`/v1/price?asset=<USD-pegged
             classic>&quote=fiat:USD` returns `1.0` with
             `flags.triangulated=true`) — see price.go
@@ -26391,6 +26415,25 @@ components:
             on every deploy or restart; shortly after a restart the two
             timestamps sit close again, and `price_type: peg` is the
             durable signal that nothing was observed.
+        price_tier:
+          type: string
+          enum: [stellar_issuance]
+          description: |
+            Present only on a `crypto:<TICKER>` answer from `/v1/price` or
+            `/v1/price/batch` that was read from the on-chain market of the
+            ticker's one vetted Stellar issuance (the verified-currency
+            catalogue's `(code, issuer)`, named by `issuance_asset_id`):
+            the token as it trades on Stellar, not a global or aggregated
+            market price. It is served only when the ticker has no price
+            of its own or only a declared peg, and is the issuance's own
+            answer under a gate at least as strict: withheld whenever that
+            is, and also whenever none of the issuance's own USD books
+            (native, fiat:USD, the USD pegs) clears the substance floor,
+            which `include_thin` does not lift. Absent on
+            every other price.
+        issuance_asset_id:
+          type: string
+          description: The `CODE-ISSUER` asset id a `stellar_issuance` price was read from; present only with `price_tier`.
         window_seconds:    { type: integer, description: "Window size for vwap/twap; omitted for last_trade." }
         truncated:
           type: boolean
@@ -28297,8 +28340,15 @@ components:
             - { $ref: "#/components/schemas/SubstanceEvidence" }
         reason:
           type: string
-          enum: [substance, scam_issuer, upstream_leg, unattributed, manipulation_guard, fx_leg_unavailable, source_excluded]
+          enum: [substance, scam_issuer, upstream_leg, unattributed, manipulation_guard, fx_leg_unavailable, source_excluded, no_observable_market, ambiguous_issuance]
           description: >
+            On a `/v1/price` `price-not-found` 404 (the type is unchanged) it
+            names why a pair an oracle prices has no price of ours:
+            `no_observable_market` (an oracle published the pair in the
+            trailing 7 days, but no market we observe trades it), or
+            `ambiguous_issuance` (the catalogue vets more than one Stellar
+            issuance for the ticker, so none is chosen); the oracle's number
+            is never served as ours. Absent on a plain not-found.
             Extension member on every `price-withheld` 404: why the price was
             withheld (`source_excluded`: a source an operator excluded contributed
             to the served bucket or trade, which cannot be recomputed without it,
