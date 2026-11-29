@@ -19,6 +19,7 @@ var gatedRouteExclusionProof = map[string][]func(*testing.T){
 	"GET /v1/twap":                                   {TestVWAPAndTWAPDropExcludedTrades},
 	"GET /v1/ohlc":                                   {TestOHLCSeriesWithholdsExcludedBars},
 	"GET /v1/oracle/lastprice":                       {TestPriceSourceExclusion_SEP40FrozenHeldValue},
+	"GET /v1/oracle/board":                           {TestOracleBoard_SourceExclusionWithholdsOurPrice},
 	"GET /v1/oracle/prices":                          {TestPriceSourceExclusion_SEP40FrozenHeldValue},
 	"GET /v1/oracle/x_last_price":                    {TestPriceSourceExclusion_SEP40FrozenHeldValue},
 	"GET /v1/lending/pools/{pool}/liquidations":      {TestLendingPoolLiquidations_ExcludedSourceDoesNotValueFill},

@@ -159,6 +159,8 @@ func shortBandPolicy(path string, cdnEnabled bool) (string, bool) {
 		path == "/v1/oracle/lastprice",
 		path == "/v1/oracle/prices",
 		path == "/v1/oracle/x_last_price",
+		// Carries /v1/price's gated answer; must not ride the /v1/oracle/ 300 s band.
+		path == "/v1/oracle/board",
 		// Scam-gated like the routes above: on the 300 s band a CDN entry minted just before a
 		// flag flips would serve the pre-flip price while the origin's withheld 404 is no-store.
 		path == "/v1/price/at",
