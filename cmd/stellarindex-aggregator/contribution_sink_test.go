@@ -53,9 +53,6 @@ func TestContributionRows_CarryTheRecordsWindow(t *testing.T) {
 	}
 }
 
-// Weight and volume_usd land in NUMERIC columns and must reach them at
-// decimal precision, not float64's ~16 significant digits.
-// A USD volume above 2^53 cents and a 1/3 share both lose digits as float.
 // A truncated window's breakdown carries the mark and covered_from on every row; a complete one carries neither.
 func TestContributionRows_CarryTheWindowsTruncation(t *testing.T) {
 	from := time.Date(2026, 11, 29, 11, 58, 30, 0, time.UTC)
@@ -75,6 +72,9 @@ func TestContributionRows_CarryTheWindowsTruncation(t *testing.T) {
 	}
 }
 
+// Weight and volume_usd land in NUMERIC columns and must reach them at
+// decimal precision, not float64's ~16 significant digits.
+// A USD volume above 2^53 cents and a 1/3 share both lose digits as float.
 func TestContributionRows_RenderExactDecimals(t *testing.T) {
 	vol, ok := new(big.Rat).SetString("90071992547409.93") // 2^53+1 cents
 	if !ok {

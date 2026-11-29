@@ -2138,6 +2138,7 @@ func TestTick_CompositeRecordedOnlyOnPublish(t *testing.T) {
 	cache, mr := newTestRedis(t)
 	mr.Set(cachekeys.VWAP(xlmUSD.Base, xlmUSD.Quote, window).String(), "0.080000000000")
 	mr.Set(cachekeys.VWAP(usdEUR.Base, usdEUR.Quote, window).String(), "0.900000000000")
+	setLegCoverageComplete(t, cache, window, xlmUSD, usdEUR)
 
 	o := New(nil, cache, Config{
 		Windows: []time.Duration{window},
@@ -2193,6 +2194,7 @@ func TestTick_CompositeCorroborationReachesTheCachedConfidence(t *testing.T) {
 		cache, mr := newTestRedis(t)
 		mr.Set(cachekeys.VWAP(xlmUSD.Base, xlmUSD.Quote, window).String(), "1.000000000000")
 		mr.Set(cachekeys.VWAP(usdEUR.Base, usdEUR.Quote, window).String(), legUSDEUR)
+		setLegCoverageComplete(t, cache, window, xlmUSD, usdEUR)
 
 		o := New(store, cache, Config{
 			Pairs:    []canonical.Pair{xlmEUR},
@@ -2528,6 +2530,7 @@ func TestTick_Triangulation_FXStoreNil_LegsUseCachedVWAP(t *testing.T) {
 	cache, mr := newTestRedis(t)
 	mr.Set(cachekeys.VWAP(xlmUSD.Base, xlmUSD.Quote, window).String(), "0.080000000000")
 	mr.Set(cachekeys.VWAP(usdEUR.Base, usdEUR.Quote, window).String(), "0.900000000000")
+	setLegCoverageComplete(t, cache, window, xlmUSD, usdEUR)
 
 	o := New(nil, cache, Config{
 		Windows: []time.Duration{window},

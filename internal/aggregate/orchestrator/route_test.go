@@ -19,12 +19,27 @@ import (
 
 // setLegVWAP pre-writes a leg's VWAP into the test Redis so the router's
 // edge builder resolves it from cache (FXStore nil path). Value is
-// exact — big.Rat parses it back losslessly.
+// exact — big.Rat parses it back losslessly. It is stamped complete, as every direct writer stamps its value.
 func setLegVWAP(t *testing.T, cache Cache, leg canonical.Pair, window time.Duration, decimal string) {
 	t.Helper()
 	key := cachekeys.VWAP(leg.Base, leg.Quote, window)
 	if err := cache.Set(context.Background(), key.String(), decimal, window).Err(); err != nil {
 		t.Fatalf("seed leg VWAP %s: %v", key, err)
+	}
+	covKey := cachekeys.VWAPCoverage(leg.Base, leg.Quote, window)
+	if err := cache.Set(context.Background(), covKey.String(), cachekeys.FormatVWAPCoverage(cachekeys.WindowCoverage{}), window).Err(); err != nil {
+		t.Fatalf("seed leg coverage %s: %v", covKey, err)
+	}
+}
+
+// setLegCoverageComplete stamps a hand-seeded leg complete, as its direct writer would.
+func setLegCoverageComplete(t *testing.T, cache Cache, window time.Duration, legs ...canonical.Pair) {
+	t.Helper()
+	for _, leg := range legs {
+		key := cachekeys.VWAPCoverage(leg.Base, leg.Quote, window).String()
+		if err := cache.Set(context.Background(), key, "complete", time.Hour).Err(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

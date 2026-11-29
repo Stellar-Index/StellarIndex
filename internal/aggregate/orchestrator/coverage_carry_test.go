@@ -68,27 +68,30 @@ func TestTick_CompositeCarriesItsLegsCoverage(t *testing.T) {
 				t.Errorf("composite coverage = %q (%v), want %q", got, err, tc.want)
 			}
 			_, recorded := o.lastComposites[compositeKey(target, window)]
-			if truncated := tc.maxTrades > 0 && tc.want != ""; recorded == truncated {
-				t.Errorf("composite recorded as corroboration = %v, want %v", recorded, !truncated)
+			if want := tc.want == "complete"; recorded != want {
+				t.Errorf("composite recorded as corroboration = %v, want %v (only a known-complete composite corroborates)", recorded, want)
 			}
 		})
 	}
 }
 
-// Freeze and comparator regression pair on the production path. A complete window scores its jump against the prior bucket and
-// freezes, exactly as before. The same prints as a truncated slice with no whole minute are unscored: no freeze is taken from a
-// slice-vs-window comparison, the slice is served with its mark, and the full-window comparator is kept, not reseeded.
-func TestDecideBucket_TruncatedSliceNeitherFreezesNorSeedsTheComparator(t *testing.T) {
+// Freeze and comparator regression set on the production path. Truncation may only make a freeze more likely, never less, and never
+// releases one. A complete 5% single-venue jump freezes as before; the same prints as a truncated slice with no whole minute still
+// freeze (the slice is checked against the last published value). A small move in a truncated slice publishes marked, and the
+// slice never becomes the scoring baseline although it is the last published value.
+func TestDecideBucket_TruncatedSliceStillFreezesAndNeverSeedsTheScoringComparator(t *testing.T) {
 	pair := xlmUsdtPair(t)
 	stateKey := pair.String() + ":" + (5 * time.Minute).String()
 	ts := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute).Add(30 * time.Second)
-	jump := []canonical.Trade{
-		buildTrade(t, big.NewInt(100_000_000), big.NewInt(105_000_000), ts),
-		buildTrade(t, big.NewInt(100_000_000), big.NewInt(105_000_000), ts),
+	prints := func(quote int64) []canonical.Trade {
+		return []canonical.Trade{
+			buildTrade(t, big.NewInt(100_000_000), big.NewInt(quote), ts),
+			buildTrade(t, big.NewInt(100_000_000), big.NewInt(quote), ts),
+		}
 	}
-	run := func(t *testing.T, maxTrades int) (*Orchestrator, bool) {
+	run := func(t *testing.T, quote int64, maxTrades int) (*Orchestrator, bool) {
 		t.Helper()
-		o, mr := newOrch5m(t, &mockStore{trades: jump}, pair, Config{
+		o, mr := newOrch5m(t, &mockStore{trades: prints(quote)}, pair, Config{
 			MaxTradesPerWindow: maxTrades, Anomaly: newAnomalyChecker(t, pair),
 		})
 		o.prevVWAPs[stateKey] = big.NewRat(1, 1)
@@ -98,31 +101,82 @@ func TestDecideBucket_TruncatedSliceNeitherFreezesNorSeedsTheComparator(t *testi
 		return o, mr.Exists(vwapKey5m(pair))
 	}
 
-	t.Run("complete window freezes on the jump", func(t *testing.T) {
-		o, published := run(t, 0)
-		if published {
-			t.Fatal("a complete 5% jump on one source published; the Phase 1 freeze must hold it")
-		}
-		if o.prevVWAPs[stateKey].Cmp(big.NewRat(1, 1)) != 0 {
-			t.Errorf("comparator = %v, want the prior 1 kept on a refused bucket", o.prevVWAPs[stateKey])
-		}
-	})
-	t.Run("truncated slice is unscored and keeps the comparator", func(t *testing.T) {
-		o, published := run(t, 1)
+	for _, tc := range []struct {
+		name      string
+		maxTrades int
+	}{{"complete window", 0}, {"truncated slice", 1}} {
+		t.Run(tc.name+" freezes on the jump", func(t *testing.T) {
+			o, published := run(t, 105_000_000, tc.maxTrades)
+			if published {
+				t.Fatal("a 5% jump on one source published; the Phase 1 freeze must hold it")
+			}
+			if o.prevVWAPs[stateKey].Cmp(big.NewRat(1, 1)) != 0 || o.scoringPrev(stateKey).Cmp(big.NewRat(1, 1)) != 0 {
+				t.Errorf("comparator = %v / scoring %v, want the prior 1 kept on a refused bucket", o.prevVWAPs[stateKey], o.scoringPrev(stateKey))
+			}
+		})
+	}
+	t.Run("truncated small move publishes marked and does not seed the scoring comparator", func(t *testing.T) {
+		o, published := run(t, 100_500_000, 1)
 		if !published {
-			t.Fatal("a truncated slice with no whole minute froze: a freeze was taken from a slice-vs-window comparison")
+			t.Fatal("a 0.5% move froze")
 		}
-		if o.prevVWAPs[stateKey].Cmp(big.NewRat(1, 1)) != 0 {
-			t.Errorf("comparator = %v, want the full-window 1 kept (a slice must not seed it)", o.prevVWAPs[stateKey])
+		if got := o.scoringPrev(stateKey); got == nil || got.Cmp(big.NewRat(1, 1)) != 0 {
+			t.Errorf("scoring comparator = %v, want the full-window 1 (a slice must not seed it)", got)
 		}
-		if c := o.prevVWAPCoverage[stateKey]; c.Truncated {
-			t.Errorf("comparator coverage = %+v, want the kept comparator's own", c)
+		if o.prevVWAPs[stateKey].Cmp(big.NewRat(201, 200)) != 0 || !o.prevVWAPCoverage[stateKey].Truncated {
+			t.Errorf("last published = %v %+v, want the served slice 1.005 with its truncated mark", o.prevVWAPs[stateKey], o.prevVWAPCoverage[stateKey])
 		}
 		raw, err := o.cache.Get(context.Background(), cachekeys.VWAPCoverage(pair.Base, pair.Quote, 5*time.Minute).String()).Result()
 		if err != nil || raw != cachekeys.FormatVWAPCoverage(cachekeys.WindowCoverage{Truncated: true, CoveredFrom: ts}) {
 			t.Errorf("served coverage = %q (%v), want truncated from %s", raw, err, ts)
 		}
 	})
+}
+
+// After a truncated publish, a freeze records exactly the value it keeps serving (the slice), and the slice's coverage stays
+// alive beside it; the freezing bucket is scored against the last full-window value.
+func TestFreeze_AfterTruncatedPublishRecordsTheServedSlice(t *testing.T) {
+	pair := xlmUsdtPair(t)
+	window := 5 * time.Minute
+	stateKey := pair.String() + ":" + window.String()
+	ts := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute).Add(30 * time.Second)
+	store := &mockStore{trades: []canonical.Trade{
+		buildTrade(t, big.NewInt(100_000_000), big.NewInt(100_500_000), ts),
+		buildTrade(t, big.NewInt(100_000_000), big.NewInt(100_500_000), ts),
+	}}
+	marker := &recordingFreezeMarker{}
+	o, mr := newOrch5m(t, store, pair, Config{MaxTradesPerWindow: 1, Anomaly: newAnomalyChecker(t, pair), FreezeWriter: marker})
+	o.prevVWAPs[stateKey] = big.NewRat(1, 1)
+	ctx := context.Background()
+	if err := o.Tick(ctx); err != nil {
+		t.Fatalf("Tick 1: %v", err)
+	}
+	served, err := mr.Get(vwapKey5m(pair))
+	if err != nil || served != "1.005000000000" {
+		t.Fatalf("truncated publish served %q (%v), want 1.005000000000", served, err)
+	}
+	covKey := cachekeys.VWAPCoverage(pair.Base, pair.Quote, window).String()
+	wantCov, _ := mr.Get(covKey)
+
+	// A complete 5% jump from the last full-window value (1) on the next bucket.
+	store.trades = []canonical.Trade{buildTrade(t, big.NewInt(100_000_000), big.NewInt(105_000_000), ts.Add(time.Second))}
+	o.cfg.MaxTradesPerWindow = 0
+	delete(o.decidedBuckets, stateKey)
+	if err := o.Tick(ctx); err != nil {
+		t.Fatalf("Tick 2: %v", err)
+	}
+	if len(marker.marks) == 0 {
+		t.Fatal("the 5% jump against the full-window value did not freeze")
+	}
+	if got := marker.marks[len(marker.marks)-1].frozenValue; got != served {
+		t.Errorf("frozen_value = %q, want the served value %q", got, served)
+	}
+	if got, _ := mr.Get(vwapKey5m(pair)); got != served {
+		t.Errorf("served during the freeze = %q, want %q", got, served)
+	}
+	if got, err := mr.Get(covKey); err != nil || got != wantCov {
+		t.Errorf("served coverage during the freeze = %q (%v), want %q kept alive", got, err, wantCov)
+	}
 }
 
 // A complete window is scored exactly as scoreMinutes scores it.

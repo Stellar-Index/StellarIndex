@@ -342,7 +342,10 @@ func (o *Orchestrator) publishComposite(
 	// The VWAP key was just written, so stamp the pair write clock the staleness gauge reads. This is the key's second writer: a target served only via its chain never reaches refreshPairWindow's stamp and would read as dead. Only here, after the value landed, with the Tick's clock.
 	o.recordPairWrite(chain.Target, o.tickNow)
 
-	if coverage != nil && coverage.Truncated {
+	// Only a composite known to cover its whole window corroborates; dropping the stored sample keeps an older complete one from
+	// standing in for it.
+	if coverage == nil || coverage.Truncated {
+		delete(o.lastComposites, compositeKey(chain.Target, window))
 		return "ok"
 	}
 
