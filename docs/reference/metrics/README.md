@@ -922,7 +922,7 @@ Counter, labels `pair` (the configured target pair) and `window` (`5m` / `1h` / 
 
 ### `stellarindex_aggregator_window_wide_minutes_unresolved_total`
 
-Counter, labels `pair` and `window`, as `stellarindex_aggregator_window_truncated_total`, and `cause`: `row_budget` (the leg's over-spread minutes hold more than the fill's 150,000-row per-tick budget) or `read_error` (a raw re-read failed).
+Counter, labels `pair` and `window`, as `stellarindex_aggregator_window_truncated_total`, and `cause`: `row_budget` (the (pair, window)'s over-spread minutes, across its stablecoin-proxy legs, hold more than the fill's 150,000-row per-tick budget) or `read_error` (a raw re-read failed).
 
 The subset of those truncated fetches whose coverage ends at an over-spread minute the fill could not re-read raw. Where it tracks the truncated counter, the cause is a burst or a failing store, not unusable minute sums.
 

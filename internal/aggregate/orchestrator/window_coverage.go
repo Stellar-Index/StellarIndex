@@ -17,12 +17,21 @@ import (
 // fetchTradesDetectTruncation wraps the store fetch with the per-query cap. A capped leg's older minutes are filled from minute sums
 // ([Orchestrator.fillFromMinuteSums]); what stays uncovered is warned, counted and returned as coveredFrom (zero when whole).
 // `target` is the aggregation target, `fetch` the pair actually queried (a stablecoin-backer pair under proxy expansion). weights maps a
-// minute row's Trade.ID() to the trades it stands for.
+// minute row's Trade.ID() to the trades it stands for. This leg alone draws on a fresh [wideRowBudget].
 //
 // Invariant: a served window VWAP equals the VWAP of the uncapped read after class, unpriceable and outlier filtering. It is truncated
 // only if the per-tick row budget ([wideRowBudget]) is exhausted or a read fails, and then it carries covered_from.
 func (o *Orchestrator) fetchTradesDetectTruncation(
 	ctx context.Context, target, fetch canonical.Pair, window time.Duration, from, to time.Time,
+) ([]canonical.Trade, map[string]int64, time.Time, error) {
+	budget := wideRowBudget
+	return o.fetchLegDetectTruncation(ctx, target, fetch, window, from, to, &budget)
+}
+
+// fetchLegDetectTruncation is [Orchestrator.fetchTradesDetectTruncation] drawing the wide-minute re-reads from budget, which one
+// target's legs share for a window.
+func (o *Orchestrator) fetchLegDetectTruncation(
+	ctx context.Context, target, fetch canonical.Pair, window time.Duration, from, to time.Time, budget *int,
 ) (trades []canonical.Trade, weights map[string]int64, coveredFrom time.Time, err error) {
 	t, err := o.store.TradesInRange(ctx, fetch, from, to, o.cfg.MaxTradesPerWindow)
 	if err != nil {
@@ -37,7 +46,7 @@ func (o *Orchestrator) fetchTradesDetectTruncation(
 			coveredFrom = t[i].Timestamp
 		}
 	}
-	filled, w, cf, reason, wideCause := o.fillFromMinuteSums(ctx, fetch, from, to, t, coveredFrom)
+	filled, w, cf, reason, wideCause := o.fillFromMinuteSums(ctx, fetch, from, to, t, coveredFrom, budget)
 	if filled != nil {
 		t, weights, coveredFrom = filled, w, cf
 	}
@@ -73,9 +82,9 @@ type TradeSumsStore interface {
 // tradeSumsHorizon is the longest window minute sums stand in for: trade_sums_1m re-materialises late inserts 26 hours back (0217).
 const tradeSumsHorizon = 25 * time.Hour
 
-// wideRowBudget caps the raw rows one capped leg's wide minutes stand on per tick, memoised minutes included, so it bounds the rows
-// the leg holds and the outlier filter scores, and its re-reads at wideRowBudget/page queries. It is ~21 minutes at the ~7,000 rows a
-// minute of a CEX burst's peak, four times a ~37,000-row ten-minute burst.
+// wideRowBudget caps the raw rows the wide minutes of one (target, window) stand on per tick, shared by all its stablecoin-proxy
+// legs and memoised minutes included, so it bounds the rows the window holds and the outlier filter scores, and its re-reads at
+// wideRowBudget/page queries. It is ~21 minutes at the ~7,000 rows a minute of a CEX burst's peak, four times a ~37,000-row burst.
 const wideRowBudget = 150_000
 
 // Why a wide minute stayed unresolved: the cause label of [obs.AggregatorWindowWideMinutesUnresolvedTotal].
@@ -94,7 +103,7 @@ const minuteSumTxPrefix = "sum1m:"
 // nil trades leave the raw read as is; reason then names the refusal, or else why coverage still ends at newCoveredFrom. wideCause
 // is set when coverage ends at an unresolved wide minute.
 func (o *Orchestrator) fillFromMinuteSums(
-	ctx context.Context, fetch canonical.Pair, from, to time.Time, raw []canonical.Trade, coveredFrom time.Time,
+	ctx context.Context, fetch canonical.Pair, from, to time.Time, raw []canonical.Trade, coveredFrom time.Time, budget *int,
 ) (trades []canonical.Trade, weights map[string]int64, newCoveredFrom time.Time, reason, wideCause string) {
 	ss, isSums := o.store.(TradeSumsStore)
 	switch {
@@ -114,7 +123,7 @@ func (o *Orchestrator) fillFromMinuteSums(
 		return nil, nil, time.Time{}, reason, ""
 	}
 	rows := foldMinuteSums(sums)
-	cut, extra, wideCause, rerr := o.resolveWideMinutes(ctx, ss, fetch, rows)
+	cut, extra, wideCause, rerr := o.resolveWideMinutes(ctx, ss, fetch, rows, budget)
 	if cut.After(coveredFrom) {
 		// An unresolved seam minute would end coverage after the plain capped read does.
 		return nil, nil, time.Time{}, "wide seam minute left unresolved: " + wideDetail(wideCause, rerr), wideCause
@@ -208,7 +217,7 @@ func foldMinuteSums(sums []timescale.TradeMinuteSum) []*minuteRow {
 // of coverage: the zero time when every wide minute was resolved, else the end of the newest one that was not, with its cause and
 // the read error if any.
 func (o *Orchestrator) resolveWideMinutes(
-	ctx context.Context, ss TradeSumsStore, fetch canonical.Pair, rows []*minuteRow,
+	ctx context.Context, ss TradeSumsStore, fetch canonical.Pair, rows []*minuteRow, budget *int,
 ) (cut time.Time, extra []canonical.Trade, cause string, err error) {
 	buckets, counts := o.markWideMinutes(rows)
 	page := min(o.cfg.MaxTradesPerWindow, timescale.MaxTradesInRangeLimit)
@@ -217,19 +226,18 @@ func (o *Orchestrator) resolveWideMinutes(
 		memo = map[time.Time][]canonical.Trade{}
 		o.pairWideMinutes[fetch.String()] = memo
 	}
-	budget := wideRowBudget
 	for len(buckets) > 0 {
 		if hit, ok := memo[buckets[0]]; ok {
-			if len(hit) > budget {
+			if len(hit) > *budget {
 				return buckets[0].Add(time.Minute), extra, wideCauseRowBudget, nil
 			}
-			budget -= len(hit)
+			*budget -= len(hit)
 			extra = append(extra, hit...)
 			buckets = buckets[1:]
 			continue
 		}
 		n := packWideMinutes(buckets, counts, memo, page)
-		k, t, err := pageWideMinutes(ctx, ss, fetch, buckets[:n], page, &budget)
+		k, t, err := pageWideMinutes(ctx, ss, fetch, buckets[:n], page, budget)
 		extra = append(extra, t...)
 		if memo != nil {
 			memoiseMinutes(memo, buckets[:k], t)

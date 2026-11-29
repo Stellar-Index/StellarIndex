@@ -1252,8 +1252,10 @@ func (o *Orchestrator) fetchForTarget(
 	var fetchErrs []error
 	tradeUSD = map[string]*big.Rat{}
 	proxied = map[string]struct{}{}
+	// One wide-minute row budget for all legs: seven USD legs each holding their own would multiply the window's rows by seven.
+	budget := wideRowBudget
 	for _, src := range sources {
-		batch, w, coveredFrom, ferr := o.fetchTradesDetectTruncation(ctx, target, src, window, from, to)
+		batch, w, coveredFrom, ferr := o.fetchLegDetectTruncation(ctx, target, src, window, from, to, &budget)
 		if ferr != nil {
 			o.logger.Warn("stablecoin-expansion fetch failed",
 				"target", target.String(),

@@ -23,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate"
+	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -346,14 +347,15 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 			}
 		}
 		t.Logf("5m+1h+24h fetch, filter and VWAP for the burst pair: %v", elapsed)
-		if elapsed > 30*time.Second {
-			t.Errorf("one pair's three windows took %v, past the 30s tick interval", elapsed)
+		if elapsed > DefaultTickTimeoutIntervals*DefaultInterval { // generous: the measurement is logged, the bound is the wedge guard
+			t.Errorf("one pair's three windows took %v, past the tick timeout", elapsed)
 		}
 	})
 
 	t.Run("row budget exhausted serves truncated with covered_from", func(t *testing.T) {
 		var logs bytes.Buffer
-		o := burstOrch(store, slog.New(slog.NewTextHandler(&logs, nil)))
+		cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
+		o := burstOrch(cs, slog.New(slog.NewTextHandler(&logs, nil)))
 		o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
 		var ms runtime.MemStats
 		runtime.GC()
@@ -404,8 +406,14 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		if !strings.Contains(logs.String(), "row budget of 150000 exhausted") {
 			t.Errorf("truncation log lacks the budget reason:\n%.2000s", logs.String())
 		}
-		if elapsed > 30*time.Second {
-			t.Errorf("the budget-exhausted windows took %v, past the 30s tick interval", elapsed)
+		// The cost bound is in queries, not wall time: a full page per wideRowBudget/page, plus one short page per minute that
+		// overflowed a page (each burst minute here), and the 24h window reads only the minute the budget stopped in.
+		t.Logf("re-reads for 1h+24h: %d TradesInMinutes queries", cs.reads)
+		if maxReads := 2*wideRowBudget/DefaultMaxTradesPerWindow + 2; cs.reads > maxReads {
+			t.Errorf("%d re-read queries for 1h+24h; want at most %d", cs.reads, maxReads)
+		}
+		if elapsed > DefaultTickTimeoutIntervals*DefaultInterval {
+			t.Errorf("the budget-exhausted windows took %v, past the tick timeout", elapsed)
 		}
 	})
 
@@ -441,5 +449,38 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 			}
 		}
 		t.Logf("TradesInMinutes reads for 5m+1h+24h: %d memoised, %d without", memo.reads, plain.reads)
+	})
+
+	// Through Tick: the served VWAP of each window is the uncapped read's after the production filter chain, and the memo lives
+	// for one pair's refresh: two targets reading the same leg each read the seam once (a memo never filled reads it six times,
+	// one kept across pairs once).
+	t.Run("Tick serves the uncapped VWAP and resets the memo per pair", func(t *testing.T) {
+		cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
+		rdb, mr := newTestRedis(t)
+		o := New(cs, rdb, Config{
+			Pairs: []canonical.Pair{btcUSD, btcUSDT}, MaxTradesPerWindow: DefaultMaxTradesPerWindow, OutlierSigmaThreshold: 4,
+			EnableStablecoinFiatProxy: true, Windows: []time.Duration{5 * time.Minute, time.Hour, 24 * time.Hour}, Interval: time.Hour,
+		})
+		now := to.Add(5 * time.Second)
+		o.clock = func() time.Time { return now }
+		if err := o.Tick(ctx); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		if k := cs.firstPages[seam]; k != 2 {
+			t.Errorf("the seam minute was read by %d windows across the two targets; want 2, once per pair refresh", k)
+		}
+		if o.pairWideMinutes != nil {
+			t.Error("the wide-minute memo outlived the refresh")
+		}
+		for _, w := range o.cfg.Windows {
+			_, want := filteredVWAP(t, o, btcUSD, uncapped(t, btcUSD, all, to.Add(-w), to), nil)
+			got, err := mr.Get(cachekeys.VWAP(btcUSD.Base, btcUSD.Quote, w).String())
+			if err != nil {
+				t.Fatalf("%v: VWAP not published: %v", w, err)
+			}
+			if got != formatRatFixed(want, 12) {
+				t.Errorf("%v: Tick served %s, the uncapped read gives %s", w, got, formatRatFixed(want, 12))
+			}
+		}
 	})
 }

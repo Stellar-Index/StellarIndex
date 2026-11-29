@@ -416,6 +416,25 @@ func burstWindowOf(t *testing.T, pair canonical.Pair, from time.Time, burst int)
 	return raw
 }
 
+// A target's stablecoin legs draw on one budget for a window: a leg that fits alone is truncated once an earlier leg spent most of it.
+func TestFillFromMinuteSums_LegsShareOneRowBudget(t *testing.T) {
+	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
+	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	s := &sumsStore{raw: burstWindowOf(t, pair, from, 12), watermark: to} // 96,228 wide rows
+	o := coverageOrch(t, s, 10_000, 4)
+	budget := wideRowBudget
+	for i, wantWhole := range []bool{true, false} {
+		_, _, cf, err := o.fetchLegDetectTruncation(context.Background(), pair, pair, time.Hour, from, to, &budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cf.IsZero() != wantWhole {
+			t.Errorf("leg %d: coveredFrom = %v, want whole=%v with %d of the budget left", i, cf, wantWhole, budget)
+		}
+	}
+}
+
 // Wide minutes holding more raw rows than the per-tick row budget: the newest resolve until the budget runs out inside a minute,
 // coverage ends after that minute, and the served rows are exactly the raw ones from there.
 func TestFillFromMinuteSums_RowBudgetExhaustedEndsCoverage(t *testing.T) {
