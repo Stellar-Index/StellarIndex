@@ -286,6 +286,16 @@ Alert: `stellarindex_ingestion_oracle_unknown_symbols`, runbook [oracle-unknown-
 
 There is no log and no `symbol` label; find the symbol via `asset LIKE 'raw:%'` or `/v1/oracle/streams?include_unmapped=true`.
 
+### `stellarindex_source_unpersisted_events_total`
+
+Counter, labels `source`, `event`.
+
+Contract events a decoder recognises but stores in no table: today the `pyth-onchain` consumer's
+`entry_configured`, `alias_bound`, `push_skipped`, TWAP and admin events. The events stay in the
+lake; this counts them so a burst of reconfiguration is visible. The dispatcher and the projector
+each count their own decode, so in parallel mode a series can read up to twice the event count.
+Informational; no alert.
+
 ### `stellarindex_source_unrepresentable_symbols_total`
 
 Counter, label `source`.

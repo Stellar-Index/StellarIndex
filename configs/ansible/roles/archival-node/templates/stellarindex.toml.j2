@@ -77,7 +77,7 @@ clickhouse_projector_source = {{ stellarindex_clickhouse_projector_source | defa
 clickhouse_serving_user = "{{ stellarindex_clickhouse_serving_api_user }}"
 
 [ingestion]
-# The oracle sources (reflector-dex/cex/fx, redstone, chainlink-stellar, band) are consumed
+# The oracle sources (reflector-dex/cex/fx, redstone, chainlink-stellar, pyth-onchain, band) are consumed
 # only by the aggregator — same gate as [oracle.*] below and
 # status_services/aggregator_refresh_enabled further down. Filtered out
 # here rather than trusted to every inventory's stellarindex_enabled_sources
@@ -85,7 +85,7 @@ clickhouse_serving_user = "{{ stellarindex_clickhouse_serving_api_user }}"
 # override the source list would otherwise ship oracle contracts with no
 # aggregator to feed them.
 {# The oracle contracts are pubnet-only, so a test net drops these sources even with run_aggregator on. #}
-{% set stellarindex_oracle_sources = ['reflector-dex', 'reflector-cex', 'reflector-fx', 'redstone', 'chainlink-stellar', 'band'] %}
+{% set stellarindex_oracle_sources = ['reflector-dex', 'reflector-cex', 'reflector-fx', 'redstone', 'chainlink-stellar', 'pyth-onchain', 'band'] %}
 enabled_sources       = {{ (stellarindex_enabled_sources if (run_aggregator | default(true) | bool and stellar_network == "pubnet") else (stellarindex_enabled_sources | reject('in', stellarindex_oracle_sources) | list)) | to_json }}
 backfill_from_ledger  = {{ stellarindex_backfill_from_ledger | int }}
 

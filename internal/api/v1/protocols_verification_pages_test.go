@@ -15,12 +15,14 @@ const repoRootFromAPIV1 = "../../.."
 const protocolDocsDir = "docs/protocols"
 
 // nonProtocolDocs are the docs/protocols pages deliberately not a /v1/protocols row: the index, the two supply write-ups,
-// and the Blend Emitter. Any other doc must be linked by a protocol (TestProtocolVerificationPages/EveryDocIsLinked).
+// the Blend Emitter, and pyth-onchain (RedistributionBarred, and a row's bespoke oracle block would serve its prices).
+// Any other doc must be linked by a protocol (TestProtocolVerificationPages/EveryDocIsLinked).
 var nonProtocolDocs = map[string]bool{
 	"README.md":           true,
 	"sep41-supply.md":     true,
 	"supply-observers.md": true,
 	"blend_emitter.md":    true,
+	"pyth-onchain.md":     true,
 }
 
 // TestProtocolVerificationPages pins the registry to the docs/protocols tree in both directions: every link points at a

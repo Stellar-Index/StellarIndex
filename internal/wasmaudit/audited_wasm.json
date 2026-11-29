@@ -216,6 +216,14 @@
     "audited": "2026-10-06",
     "doc": "docs/operations/wasm-audits/spectra.md"
   },
+  "54eabcc15174841d9174bd995463690f906d53a4a148c6b9090dd99803693a44": {
+    "sources": [
+      "pyth-onchain"
+    ],
+    "role": "Pyth Lazer consumer store (first deploy)",
+    "audited": "2026-11-29",
+    "doc": "docs/operations/wasm-audits/pyth-onchain.md"
+  },
   "56638944de087f45f3c9fd441204747ab91cc95331d4bde92811bec61bd12722": {
     "sources": [
       "phoenix"

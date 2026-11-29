@@ -24,6 +24,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/sources/comet"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/defindex"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/phoenix"
+	pyth_onchain "github.com/Stellar-Index/StellarIndex/internal/sources/pyth_onchain"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/redstone"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/reflector"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/rozo"
@@ -268,6 +269,18 @@ var specs = []SourceSpec{
 		Projector: &ProjectorSpec{
 			ContractIDs: func(a BuildArgs) []string { return []string{a.Oracle.ChainlinkStellar.CacheContract} },
 			Genesis:     chainlink_stellar.GenesisLedger,
+		},
+	},
+	{
+		Name:       pyth_onchain.SourceName,
+		Events:     []consumer.Event{pyth_onchain.UpdateEvent{}},
+		NewDecoder: decoderOf(pyth_onchain.NewDecoder),
+		OnDispatch: func() {
+			obs.DeclareOracleResolution(pyth_onchain.SourceName, pyth_onchain.DefaultResolutionSeconds)
+		},
+		Projector: &ProjectorSpec{
+			ContractIDs: func(BuildArgs) []string { return pyth_onchain.MainnetContracts },
+			Genesis:     pyth_onchain.GenesisLedger,
 		},
 	},
 	{

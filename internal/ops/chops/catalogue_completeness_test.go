@@ -176,6 +176,7 @@ var projRoutes = []projRoute{
 	{typeName: "reflector.UpdateEvent", table: "oracle_updates", kind: "reflector.update", disp: reconciledByKind},
 	{typeName: "redstone.UpdateEvent", table: "oracle_updates", kind: "redstone.update", disp: reconciledByKind},
 	{typeName: "chainlink_stellar.UpdateEvent", table: "oracle_updates", kind: "chainlink_stellar.update", disp: reconciledByKind},
+	{typeName: "pyth_onchain.UpdateEvent", table: "oracle_updates", kind: "pyth_onchain.update", disp: reconciledByKind},
 	{typeName: "band.UpdateEvent", table: "oracle_updates", disp: reconciledByCensus},
 
 	// ── census / ContractCall census ──

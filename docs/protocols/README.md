@@ -109,6 +109,7 @@ tell us if a contract is missing or mis-attributed.
 | Reflector (DEX/CEX/FX) | ✅ Gated — 3 pinned contract IDs | [reflector.md](reflector.md) |
 | RedStone | ✅ Gated — 1 Adapter contract + 33-feed registry | [redstone.md](redstone.md) |
 | Band | ✅ Gated — 1 StandardReference contract (ContractCall, zero events) | [band.md](band.md) |
+| Pyth (one consumer's stored prices) | ✅ Gated — 1 consumer store contract; not served (`RedistributionBarred`) | [pyth-onchain.md](pyth-onchain.md) |
 
 ### Bridges (flow coverage, excluded from VWAP)
 
