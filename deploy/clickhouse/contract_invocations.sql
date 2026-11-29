@@ -1,7 +1,7 @@
 -- si-apply-scope: operator
 --
 -- NOT applied by any bootstrap. The indexer's live sink and ch-backfill
--- apply the same two statements themselves at sink open
+-- apply the same statements themselves at sink open
 -- (clickhouse.EnsureContractInvocationsSchema, idempotent), so there is no
 -- deploy-order hazard; this file is the operator copy for applying or
 -- inspecting them by hand. A FRESH host's deploy/clickhouse/tier1_schema.sql
@@ -57,11 +57,20 @@ CREATE TABLE IF NOT EXISTS stellar.contract_invocations
     meta_version           UInt8,
     trace_truncated        UInt8,
     root_return_verified   UInt8,
-    ingested_at            DateTime DEFAULT now()
+    ingested_at            DateTime DEFAULT now(),
+    PROJECTION by_tx (SELECT * ORDER BY ledger_seq, tx_index, op_index, call_index)
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY intDiv(ledger_seq, 1000000)
-ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index);
+ORDER BY (callee_contract, ledger_seq, tx_index, op_index, call_index)
+SETTINGS deduplicate_merge_projection_mode = 'rebuild';
+
+-- by_tx serves GET /v1/tx/{hash}/invocations; without it the callee-first key reads most of a partition per tx.
+-- A table created before it: the setting first (ReplacingMergeTree refuses ADD PROJECTION under 'throw'), then the
+-- projection. Parts written before it need `ALTER TABLE stellar.contract_invocations MATERIALIZE PROJECTION by_tx`.
+ALTER TABLE stellar.contract_invocations MODIFY SETTING deduplicate_merge_projection_mode = 'rebuild';
+ALTER TABLE stellar.contract_invocations
+    ADD PROJECTION IF NOT EXISTS by_tx (SELECT * ORDER BY ledger_seq, tx_index, op_index, call_index);
 
 ALTER TABLE stellar.ledgers
     ADD COLUMN IF NOT EXISTS invocation_count Nullable(UInt32),
@@ -69,7 +78,8 @@ ALTER TABLE stellar.ledgers
     ADD COLUMN IF NOT EXISTS invocation_missing_txs Nullable(UInt32),
     ADD COLUMN IF NOT EXISTS invocation_root_mismatch_txs Nullable(UInt32);
 
--- Verify: expect 1 row, then 4 rows.
+-- Verify: expect 1 row, 1 row, then 4 rows.
 -- SELECT name FROM system.tables WHERE database='stellar' AND name='contract_invocations';
+-- SELECT name FROM system.projections WHERE database='stellar' AND table='contract_invocations' AND name='by_tx';
 -- SELECT name, type FROM system.columns
 --  WHERE database='stellar' AND table='ledgers' AND name LIKE 'invocation_%';

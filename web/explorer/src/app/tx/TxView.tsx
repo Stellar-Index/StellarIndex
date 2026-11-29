@@ -43,6 +43,7 @@ import {
   shortHash,
   stroopsToXlm,
 } from '../explorer-shared';
+import { CallTreePanel } from './TxCallTree';
 
 // A 64-char hex tx hash is the canonical shape; anything else is treated as
 // a likely-bad-hash 400 hint before the request is made.
@@ -265,6 +266,7 @@ export function TxView({ hash: hashProp }: { hash?: string } = {}) {
         operations={ops}
         txFailed={tx.successful === false}
       />
+      <CallTreePanel hash={tx.hash ?? ''} />
       <EventsPanel
         hash={tx.hash ?? ''}
         events={tx.events ?? []}

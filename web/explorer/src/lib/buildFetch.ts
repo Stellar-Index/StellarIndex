@@ -251,7 +251,7 @@ const ROUTE_WORDS = new Set(
   deliveries diagnostics directory divergence earnings emissions entry-changes
   export external finish-login finish-register finish-signup flows graph health
   healthz history holders incidents incidents.atom ingestion interactions
-  issuers keys lake lastprice latest ledger ledgers lending liquidations
+  invocations issuers keys lake lastprice latest ledger ledgers lending liquidations
   liquidity-pools livez login logout lookup markets me metadata methodology mev
   movements network notices observations ohlc operations oracle orderbook pairs
   passkey pools positions premium price price-alerts prices protocols rates

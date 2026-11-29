@@ -132,6 +132,8 @@ var uncoveredOperations = map[string]string{
 	"GET /contracts/{contract_id}/wasm":         "explorer surface — SDK is pricing-first",
 	"GET /contracts/{contract_id}/interactions": "explorer surface — SDK is pricing-first",
 	"GET /contracts/{contract_id}/code-history": "explorer surface — SDK is pricing-first",
+	"GET /contracts/{contract_id}/invocations":  "explorer surface — SDK is pricing-first",
+	"GET /tx/{hash}/invocations":                "explorer surface — SDK is pricing-first",
 	"GET /contracts/{contract_id}/transfers":    "explorer surface — SDK is pricing-first",
 	"GET /accounts":                             "explorer surface — SDK is pricing-first",
 	"GET /directory":                            "explorer surface — SDK is pricing-first",
