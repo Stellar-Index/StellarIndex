@@ -214,4 +214,14 @@ func TestCurrencyNamesTable_CoversEveryPolicyTicker(t *testing.T) {
 	if names["KYD"] != "Cayman Islands Dollar" || names["USD"] != "US Dollar" || len(names) < 100 {
 		t.Errorf("names table = %d rows, KYD %q", len(names), names["KYD"])
 	}
+	seen := map[string]string{}
+	for code, name := range names {
+		if strings.TrimSpace(name) == "" {
+			t.Errorf("%s has an empty name", code)
+		}
+		if other, dup := seen[name]; dup {
+			t.Errorf("%s and %s share the name %q", code, other, name)
+		}
+		seen[name] = code
+	}
 }
