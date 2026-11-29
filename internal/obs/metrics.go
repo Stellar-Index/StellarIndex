@@ -2206,13 +2206,14 @@ var AggregatorWindowTruncatedTotal = prometheus.NewCounterVec(
 )
 
 // AggregatorWindowWideMinutesUnresolvedTotal counts the [AggregatorWindowTruncatedTotal] fetches whose coverage ends at an
-// over-spread minute the fill could not re-read raw, as opposed to minute sums being unusable for the leg.
+// over-spread minute the fill could not re-read raw, as opposed to minute sums being unusable for the leg. cause is row_budget
+// (the burst outgrew the per-tick row budget) or read_error (a re-read failed).
 var AggregatorWindowWideMinutesUnresolvedTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_aggregator_window_wide_minutes_unresolved_total",
-		Help: "Truncated aggregator (pair, window) leg fetches whose coverage ends at an over-spread minute left unresolved by the raw re-read.",
+		Help: "Truncated aggregator (pair, window) leg fetches whose coverage ends at an over-spread minute left unresolved by the raw re-read, by cause (row_budget, read_error).",
 	},
-	[]string{"pair", "window"},
+	[]string{"pair", "window", "cause"},
 )
 
 // AggregatorVWAPCacheWriteErrorsTotal counts failed Redis SETs in the VWAP cache write; sustained, cached pairs 404 on /v1/price while flags.stale stays off.

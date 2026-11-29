@@ -14,6 +14,8 @@ import (
 // Timescale exclude chunks. The pair reaches the probe as columns of the MATERIALIZED minute list, not as constants: against a
 // constant the planner prices the probe from that asset's own frequency, and for a heavily traded asset (XLM base, USDC quote) a
 // time-only index plus a filter costs the same, so it reads every market's rows in the minute.
+// $9..$13 are the keyset cursor (ts, ledger, tx_hash, op_index, source): only rows strictly before it in the ORDER BY are read, and
+// `ts <= $9` bounds the index probe so a later page does not re-scan the rows an earlier one returned.
 const TradesInMinutesQuery = `
         WITH m(b, x, y) AS MATERIALIZED (SELECT DISTINCT unnest($3::timestamptz[]), $1::text, $2::text)
         (SELECT t.* FROM m CROSS JOIN LATERAL (
@@ -31,6 +33,8 @@ const TradesInMinutesQuery = `
                AND ts          < m.b + INTERVAL '1 minute'
                AND ts         >= $4::timestamptz
                AND ts          < $5::timestamptz
+               AND ts         <= $9::timestamptz
+               AND (ts < $9::timestamptz OR (ledger, tx_hash, op_index, source) < ($10::integer, $11::bpchar, $12::integer, $13::text))
                AND NOT (source = ANY(string_to_array($7::text, ',')))
              ORDER BY ts DESC, ledger DESC, tx_hash DESC, op_index DESC, source DESC
              LIMIT $6::bigint) AS t
@@ -52,6 +56,8 @@ const TradesInMinutesQuery = `
                AND ts          < m.b + INTERVAL '1 minute'
                AND ts         >= $4::timestamptz
                AND ts          < $5::timestamptz
+               AND ts         <= $9::timestamptz
+               AND (ts < $9::timestamptz OR (ledger, tx_hash, op_index, source) < ($10::integer, $11::bpchar, $12::integer, $13::text))
                AND NOT (source = ANY(string_to_array($7::text, ',')))
              ORDER BY ts DESC, ledger DESC, tx_hash DESC, op_index DESC, source DESC
              LIMIT $6::bigint) AS t
@@ -61,9 +67,27 @@ const TradesInMinutesQuery = `
         LIMIT $6::bigint
     `
 
+// TradeKey is a stored trade's position in the read order (ts, ledger, tx_hash, op_index, source), the trades primary key; the
+// zero value is "from the newest".
+type TradeKey struct {
+	Ts      time.Time
+	Ledger  uint32
+	TxHash  string
+	OpIndex uint32
+	Source  string
+}
+
+// KeyOf is t's [TradeKey]; orientation does not change it.
+func KeyOf(t *canonical.Trade) TradeKey {
+	return TradeKey{Ts: t.Timestamp, Ledger: t.Ledger, TxHash: t.TxHash, OpIndex: t.OpIndex, Source: t.Source}
+}
+
 // TradesInMinutes is [Store.TradesInRange] over the given whole minutes only, in one query: the newest `limit` rows whose ts falls
-// in any of them, ordered ascending.
-func (s *Store) TradesInMinutes(ctx context.Context, p canonical.Pair, minutes []time.Time, limit int) ([]canonical.Trade, error) {
+// in any of them and that sort strictly before `before` (zero: no cursor), ordered ascending. Paging with before = KeyOf(the oldest
+// row returned) until a page comes back short reads every row of the minutes exactly once.
+func (s *Store) TradesInMinutes(
+	ctx context.Context, p canonical.Pair, minutes []time.Time, before TradeKey, limit int,
+) ([]canonical.Trade, error) {
 	if len(minutes) == 0 {
 		return nil, nil
 	}
@@ -88,8 +112,14 @@ func (s *Store) TradesInMinutes(ctx context.Context, p canonical.Pair, minutes [
 			hi = m.UTC()
 		}
 	}
+	end := hi.Add(time.Minute)
+	cursor := before
+	if cursor.Ts.IsZero() {
+		cursor = TradeKey{Ts: end} // every row of the minutes has ts < end
+	}
 	rows, err := s.db.QueryContext(ctx, TradesInMinutesQuery,
-		p.Base.String(), p.Quote.String(), ms, lo, hi.Add(time.Minute), limit, nonVWAPSourcesArg(), bridgeLegMinUSDVolume)
+		p.Base.String(), p.Quote.String(), ms, lo, end, limit, nonVWAPSourcesArg(), bridgeLegMinUSDVolume,
+		cursor.Ts.UTC(), int64(cursor.Ledger), cursor.TxHash, int64(cursor.OpIndex), cursor.Source)
 	if err != nil {
 		return nil, fmt.Errorf("timescale: TradesInMinutes: %w", err)
 	}

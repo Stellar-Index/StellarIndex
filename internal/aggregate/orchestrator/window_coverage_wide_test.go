@@ -11,6 +11,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
 // priceableCount counts the fills a served set stands for; zero-amount rows weigh in neither VWAP nor the minute sums.
@@ -129,29 +130,25 @@ func volatileWindow(t *testing.T, rng *rand.Rand, pair canonical.Pair, from time
 }
 
 // Generated volatile hours, row caps cutting inside minutes and inside the re-reads: whatever the fill serves stands for exactly the
-// raw fills from its coveredFrom, and a whole window matches the uncapped read. Most runs carry many times the re-read budget in wide
-// minutes and must still come out whole.
+// raw fills from its coveredFrom, and a whole window matches the uncapped read. Every run holds far fewer wide rows than the row
+// budget, so every run comes out whole.
 func TestFillFromMinuteSums_WideMinutesDifferential(t *testing.T) {
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
-	whole := 0
 	const runs = 60
 	for seed := int64(0); seed < runs; seed++ {
 		rng := rand.New(rand.NewSource(seed))
 		s := &sumsStore{raw: volatileWindow(t, rng, pair, from, 30+rng.Intn(25)), watermark: to}
 		o := coverageOrch(t, s, 40+rng.Intn(260), 4)
-		if assertServedIsRaw(t, o, s, pair, from, to).IsZero() {
-			whole++
+		if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
+			t.Errorf("seed %d: coveredFrom = %v; want the whole window", seed, cf)
 		}
-	}
-	if whole < runs/2 {
-		t.Errorf("%d of %d volatile windows came out whole; the fill must resolve far more than %d wide minutes", whole, runs, minuteRawBudget)
 	}
 }
 
-// Over 40 wide minutes resolve in at most the re-read budget, and coverage reaches the window start.
-func TestFillFromMinuteSums_ManyWideMinutesResolveWithinBudget(t *testing.T) {
+// Over 40 wide minutes resolve in one read per packed group, and coverage reaches the window start.
+func TestFillFromMinuteSums_ManyWideMinutesResolvePacked(t *testing.T) {
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
@@ -166,8 +163,9 @@ func TestFillFromMinuteSums_ManyWideMinutesResolveWithinBudget(t *testing.T) {
 	if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
 		t.Fatalf("coveredFrom = %v; want the whole window", cf)
 	}
-	if n := len(s.rawReads) - 2; n > minuteRawBudget { // less the capped read and the check's own
-		t.Errorf("%d raw re-reads; want at most %d", n, minuteRawBudget)
+	// 41 wide minutes of 19 rows each, five to a read under the cap of 100.
+	if n, want := len(s.rawReads)-2, (41+4)/5; n > want { // less the capped read and the check's own
+		t.Errorf("%d raw re-reads; want at most %d", n, want)
 	}
 }
 
@@ -192,23 +190,58 @@ func TestFillFromMinuteSums_LateInsertBetweenTicks(t *testing.T) {
 	}
 }
 
-// A non-positive row cap resolves nothing and reads nothing, rather than indexing an empty read.
-func TestReadWideMinutes_NonPositiveLimitResolvesNothing(t *testing.T) {
+// A non-positive page or an empty budget resolves nothing and reads nothing, rather than indexing an empty read.
+func TestPageWideMinutes_NoPageOrBudgetResolvesNothing(t *testing.T) {
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	m := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
-	s := &sumsStore{}
-	k, rows, err := readWideMinutes(context.Background(), s, pair, []time.Time{m}, map[time.Time]int64{m: 3}, 0)
-	if k != 0 || rows != nil || err != nil || len(s.rawReads) != 0 {
-		t.Errorf("k=%d rows=%d err=%v reads=%d; want nothing resolved and no read", k, len(rows), err, len(s.rawReads))
+	for _, tc := range []struct{ page, budget int }{{0, wideRowBudget}, {100, 0}} {
+		s := &sumsStore{}
+		budget := tc.budget
+		k, rows, err := pageWideMinutes(context.Background(), s, pair, []time.Time{m}, tc.page, &budget)
+		if k != 0 || rows != nil || err != nil || len(s.rawReads) != 0 {
+			t.Errorf("page %d budget %d: k=%d rows=%d err=%v reads=%d; want nothing resolved and no read",
+				tc.page, tc.budget, k, len(rows), err, len(s.rawReads))
+		}
 	}
 }
 
-// Only a fill ending at an unresolved wide minute counts as one; unusable minute sums do not.
+// Paging returns every row of a minute far busier than one page exactly once, in order, and charges each to the budget.
+func TestPageWideMinutes_PagesAMinutePastThePage(t *testing.T) {
+	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
+	m := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	var raw []canonical.Trade
+	for i := 0; i < 1003; i++ {
+		tr := makeTradeOn(t, pair, []string{"sdex", "binance"}[i%2], 1_000_0000+int64(i), 1_000_000+int64(i), m.Add(time.Duration(i%9)*time.Second))
+		tr.OpIndex = uint32(i / 2) // shared (ts, op) across sources: the page edge must split on the full key
+		raw = append(raw, tr)
+	}
+	s := &sumsStore{raw: raw}
+	budget := wideRowBudget
+	k, rows, err := pageWideMinutes(context.Background(), s, pair, []time.Time{m}, 100, &budget)
+	if err != nil || k != 1 {
+		t.Fatalf("k=%d err=%v; want the minute whole", k, err)
+	}
+	if len(rows) != len(raw) || budget != wideRowBudget-len(raw) || s.minuteReads != 11 {
+		t.Fatalf("rows=%d budget used=%d reads=%d; want %d rows, all charged, 11 pages", len(rows), wideRowBudget-budget, s.minuteReads, len(raw))
+	}
+	seen := map[string]bool{}
+	for i := range rows {
+		if seen[rows[i].ID()] {
+			t.Fatalf("row %s served twice", rows[i].ID())
+		}
+		seen[rows[i].ID()] = true
+		if i > 0 && keyBefore(timescale.KeyOf(&rows[i]), timescale.KeyOf(&rows[i-1])) {
+			t.Fatalf("rows out of order at %d", i)
+		}
+	}
+}
+
+// Only a fill ending at an unresolved wide minute counts as one, under its cause; unusable minute sums do not.
 func TestFillFromMinuteSums_WideUnresolvedCounterIsDistinct(t *testing.T) {
 	pair := mkPair(t, "crypto", "ETH", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
-	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h")
+	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h", wideCauseReadError)
 	truncCtr := obs.AggregatorWindowTruncatedTotal.WithLabelValues(pair.String(), "1h")
 
 	s := &sumsStore{raw: busyWindow(t, pair, from), watermark: from.Add(2 * time.Minute)}

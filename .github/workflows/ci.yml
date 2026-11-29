@@ -318,6 +318,8 @@ jobs:
               - 'internal/aggregate/collateraljump/**'
               # The oracle stream registry job, whose insert-returning path is tested on the suite's Timescale.
               - 'internal/aggregate/oraclestreams/**'
+              # The price aggregator, whose capped-window fill is tested end to end on Timescale.
+              - 'internal/aggregate/orchestrator/**'
               # The served API surface, handlers and subpackages.
               - 'internal/api/v1/**'
               - 'cmd/stellarindex-ops/**'
@@ -666,7 +668,7 @@ jobs:
     if: needs.preflight.outputs.integration == 'true'
     # §B: only when the diff touches the preflight `integration` class —
     # internal/storage, internal/ops/archive|chops, internal/lendinginterest,
-    # internal/aggregate/{collateraljump,oraclestreams}, cmd/stellarindex-ops, migrations/, scripts/ops/, test/integration/,
+    # internal/aggregate/{collateraljump,oraclestreams,orchestrator}, cmd/stellarindex-ops, migrations/, scripts/ops/, test/integration/,
     # test/harness/ or go.mod. The regressions this shard matrix exists to
     # catch live in the first group; the rest are the other INT_TEST_PKGS
     # directories, whose integration-tagged tests are otherwise compiled but

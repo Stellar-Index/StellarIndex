@@ -122,6 +122,9 @@ expect "internal/aggregate/collateraljump/** triggers integration (its end-to-en
 run integration "internal/aggregate/oraclestreams/registry.go"
 expect "internal/aggregate/oraclestreams/** triggers integration (its end-to-end test is in test/integration)" 0
 
+run integration "internal/aggregate/orchestrator/window_coverage.go"
+expect "internal/aggregate/orchestrator/** triggers integration (INT_TEST_PKGS member)" 0
+
 run integration "internal/ops/archive/reader.go"
 expect "internal/ops/archive/** triggers integration (INT_TEST_PKGS member)" 0
 

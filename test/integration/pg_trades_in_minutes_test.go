@@ -66,7 +66,7 @@ func TestTradesInMinutes_MatchesPerMinuteRangeReads(t *testing.T) {
 		t.Fatal("fixture: no rows in the listed minutes")
 	}
 	for _, limit := range []int{1000, 5} {
-		got, err := store.TradesInMinutes(ctx, pair, minutes, limit)
+		got, err := store.TradesInMinutes(ctx, pair, minutes, timescale.TradeKey{}, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,8 +86,124 @@ func TestTradesInMinutes_MatchesPerMinuteRangeReads(t *testing.T) {
 			}
 		}
 	}
-	if _, err := store.TradesInMinutes(ctx, pair, []time.Time{m0.Add(time.Second)}, 10); err == nil {
+	// Paged on the primary key, the minutes come back whole, each row once, in order.
+	var paged []string
+	var before timescale.TradeKey
+	for {
+		page, err := store.TradesInMinutes(ctx, pair, minutes, before, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := make([]string, 0, len(page))
+		for _, g := range page {
+			keys = append(keys, g.ID()+"|"+g.BaseAmount.String()+"|"+g.QuoteAmount.String())
+		}
+		paged = append(keys, paged...)
+		if len(page) < 4 {
+			break
+		}
+		before = timescale.KeyOf(&page[0])
+	}
+	if strings.Join(paged, "\n") != strings.Join(want, "\n") {
+		t.Errorf("paged read:\n%s\nwant:\n%s", strings.Join(paged, "\n"), strings.Join(want, "\n"))
+	}
+	if _, err := store.TradesInMinutes(ctx, pair, []time.Time{m0.Add(time.Second)}, timescale.TradeKey{}, 10); err == nil {
 		t.Error("a minute not on the minute: want an error")
+	}
+}
+
+// Rows sharing one ts (a burst's norm) in both stored directions, with equal ledgers and differing tx_hash, op_index and source,
+// straddle every page boundary: paging on the full key returns each exactly once, in the reader's order, at every page size.
+func TestTradesInMinutes_PagesThroughSharedTimestamps(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	usdt, err := c.NewCryptoAsset("USDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	btc, err := c.NewCryptoAsset("BTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := c.NewPair(btc, usdt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m0 := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	ts := m0.Add(20 * time.Second)
+	type row struct {
+		src     string
+		ledger  int
+		tx      int
+		op      int
+		at      time.Time
+		flipped bool
+	}
+	var rows []row
+	for i := 0; i < 24; i++ { // 24 rows on one ts and one ledger
+		rows = append(rows, row{[]string{"binance", "kraken", "sdex"}[i%3], 900, i / 6, i % 4, ts, i%2 == 1})
+	}
+	for i := 0; i < 5; i++ { // neighbours on both sides of the shared ts
+		rows = append(rows, row{"binance", 800 + i, 50 + i, 0, ts.Add(time.Duration(i-2) * time.Second), i%2 == 0})
+	}
+	for i, r := range rows {
+		base, quote := pair.Base.String(), pair.Quote.String()
+		if r.flipped {
+			base, quote = quote, base
+		}
+		if _, err := store.DB().ExecContext(ctx, `
+			INSERT INTO trades (source, ledger, tx_hash, op_index, ts, base_asset, quote_asset, base_amount, quote_amount)
+			VALUES ($1, $2, lpad(to_hex($3::int), 64, '0'), $4, $5, $6, $7, $8, $9)`,
+			r.src, r.ledger, r.tx, r.op, r.at, base, quote, 1000+i, 2000+i); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	whole, err := store.TradesInMinutes(ctx, pair, []time.Time{m0}, timescale.TradeKey{}, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(whole) != len(rows) {
+		t.Fatalf("unpaged read: %d rows, want %d", len(whole), len(rows))
+	}
+	key := func(g c.Trade) string { return g.ID() + "|" + g.BaseAmount.String() + "|" + g.QuoteAmount.String() }
+	var want []string
+	for _, g := range whole {
+		want = append(want, key(g))
+	}
+	for _, limit := range []int{1, 2, 3, 5, 7} {
+		var paged []string
+		var before timescale.TradeKey
+		for pages := 0; ; pages++ {
+			if pages > len(rows) {
+				t.Fatalf("limit %d: paging does not terminate", limit)
+			}
+			page, err := store.TradesInMinutes(ctx, pair, []time.Time{m0}, before, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := make([]string, 0, len(page))
+			for _, g := range page {
+				keys = append(keys, key(g))
+			}
+			paged = append(keys, paged...)
+			if len(page) < limit {
+				break
+			}
+			before = timescale.KeyOf(&page[0])
+		}
+		if strings.Join(paged, "\n") != strings.Join(want, "\n") {
+			t.Errorf("limit %d: paged read (%d rows) differs from the unpaged one (%d):\n%s\nwant:\n%s",
+				limit, len(paged), len(want), strings.Join(paged, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }
 
@@ -161,16 +277,26 @@ func TestTradesInMinutes_PlanProbesEachMinute(t *testing.T) {
 		return n
 	}
 
+	// A later page's cursor sits mid-minute: its probes must stay index range scans bounded by the cursor, not re-read the minute.
+	var probeAt func(stage string, n, step int, cut time.Duration)
 	probe := func(stage string, n, step int) {
+		t.Helper()
+		for _, cut := range []time.Duration{time.Minute, 30 * time.Second} {
+			probeAt(stage, n, step, cut)
+		}
+	}
+	probeAt = func(stage string, n, step int, cut time.Duration) {
 		t.Helper()
 		minutes := make([]time.Time, n)
 		for i := range minutes {
 			minutes[i] = d0.Add(time.Duration(i*step) * time.Minute)
 		}
+		cursor := minutes[n-1].Add(cut)
+		stage = fmt.Sprintf("%s, cursor at +%v", stage, cut)
 		var raw string
 		if err := db.QueryRowContext(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+timescale.TradesInMinutesQuery,
 			pair.Base.String(), pair.Quote.String(), minutes, minutes[0], minutes[n-1].Add(time.Minute), 10000, "upshift",
-			"0.01").Scan(&raw); err != nil {
+			"0.01", cursor, 0, "", 0, "").Scan(&raw); err != nil {
 			t.Fatalf("EXPLAIN: %v", err)
 		}
 		var doc []struct {
@@ -210,8 +336,9 @@ func TestTradesInMinutes_PlanProbesEachMinute(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `
 			SELECT count(*) FROM trades
 			 WHERE ((base_asset = $1 AND quote_asset = $2) OR (base_asset = $2 AND quote_asset = $1))
-			   AND date_trunc('minute', ts) = ANY($3::timestamptz[])`,
-			pair.Base.String(), pair.Quote.String(), minutes).Scan(&inMinutes); err != nil {
+			   AND date_trunc('minute', ts) = ANY($3::timestamptz[])
+			   AND ts < $4`,
+			pair.Base.String(), pair.Quote.String(), minutes, cursor).Scan(&inMinutes); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("%s, %d minutes: %.0f trades rows and %.0f compressed batches read, %.0f removed by join filter, %.0f in the listed "+
@@ -302,7 +429,7 @@ func TestTradesInMinutes_PlanProbesEachMinute(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = rows.Close()
-		got, err := store.TradesInMinutes(ctx, pair, minutes, limit)
+		got, err := store.TradesInMinutes(ctx, pair, minutes, timescale.TradeKey{}, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
