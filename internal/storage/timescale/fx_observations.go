@@ -44,40 +44,54 @@ func (s *Store) FXSourcePolicies(ctx context.Context) ([]domain.FXSourcePolicy, 
 }
 
 // RecordFXObservations appends one fetch to fx_observation_fetches and, under that fetch's id, every cell whose value differs from
-// the newest stored one for its (series, provider, ticker, value_date). It returns how many cells were new. One transaction, so the
+// the newest stored one for its (series, provider, ticker, base, value_date). It returns how many cells were new. One transaction, so the
 // fetch row's cells_changed always matches what it inserted.
 func (s *Store) RecordFXObservations(ctx context.Context, f domain.FXObservationFetch, cells []domain.FXObservation) (int, error) {
 	n := len(cells)
 	series, providers, tickers, rates, obsDates := make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]*string, n)
-	days := make([]time.Time, n)
+	days, bases := make([]time.Time, n), make([]string, n)
 	excluded := make([]*bool, n)
 	for i, c := range cells {
-		series[i], providers[i], tickers[i], rates[i], days[i] = c.Series, c.Provider, c.Ticker, c.Rate, c.ValueDate.UTC()
+		series[i], providers[i], tickers[i], rates[i], days[i], bases[i] = c.Series, c.Provider, c.Ticker, c.Rate, c.ValueDate.UTC(), c.Base
+		if bases[i] == "" {
+			bases[i] = "USD"
+		}
+		if c.ObsDate != "" {
+			obsDates[i] = &cells[i].ObsDate
+		}
 		if c.Series == domain.FXSeriesProvider {
-			obsDates[i], excluded[i] = &cells[i].ObsDate, &cells[i].Excluded
+			excluded[i] = &cells[i].Excluded
 		}
 	}
 	const stmt = `
 		WITH id AS (SELECT nextval(pg_get_serial_sequence('fx_observation_fetches', 'fetch_id')) AS fetch_id),
 		cand AS (
-			SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::date[], $5::numeric[], $6::date[], $7::boolean[])
-			       AS u(series, provider, ticker, value_date, rate, obs_date, excluded)
+			SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::date[], $5::numeric[], $6::date[], $7::boolean[], $14::text[])
+			       AS u(series, provider, ticker, value_date, rate, obs_date, excluded, base)
 		),
 		changed AS (
 			SELECT c.* FROM cand c
 			 WHERE NOT EXISTS (
 			       SELECT 1 FROM (
 			              SELECT o.rate, o.obs_date, o.excluded FROM fx_observations o
-			               WHERE o.series = c.series AND o.provider = c.provider
-			                 AND o.ticker = c.ticker AND o.value_date = c.value_date
+			               WHERE o.series = c.series AND o.provider = c.provider AND o.ticker = c.ticker
+			                 AND o.base = c.base AND o.value_date = c.value_date
 			               ORDER BY o.generation DESC LIMIT 1) newest
 			        WHERE newest.rate = c.rate
 			          AND newest.obs_date IS NOT DISTINCT FROM c.obs_date
 			          AND newest.excluded IS NOT DISTINCT FROM c.excluded)
+			   -- A blend day carried forward from an earlier one (same rate, same newest contributing date) is not a change.
+			   AND NOT (c.series = 'blend' AND c.obs_date IS NOT NULL AND c.obs_date < c.value_date AND EXISTS (
+			       SELECT 1 FROM (SELECT o.ticker, o.base, o.value_date, o.rate, o.obs_date FROM fx_observations o
+			                       WHERE o.series = 'blend' AND o.ticker = c.ticker AND o.obs_date = c.obs_date
+			                      UNION ALL
+			                      SELECT p.ticker, p.base, p.value_date, p.rate, p.obs_date FROM cand p WHERE p.series = 'blend') e
+			        WHERE e.ticker = c.ticker AND e.base = c.base AND e.obs_date = c.obs_date
+			          AND e.rate = c.rate AND e.value_date < c.value_date))
 		),
 		ins AS (
-			INSERT INTO fx_observations (series, provider, ticker, value_date, rate, obs_date, excluded, generation)
-			SELECT c.series, c.provider, c.ticker, c.value_date, c.rate, c.obs_date, c.excluded, id.fetch_id
+			INSERT INTO fx_observations (series, provider, ticker, base, value_date, rate, obs_date, excluded, generation)
+			SELECT c.series, c.provider, c.ticker, c.base, c.value_date, c.rate, c.obs_date, c.excluded, id.fetch_id
 			  FROM changed c CROSS JOIN id
 			RETURNING 1
 		)
@@ -89,7 +103,7 @@ func (s *Store) RecordFXObservations(ctx context.Context, f domain.FXObservation
 	var changed int
 	err := s.db.QueryRowContext(ctx, stmt, series, providers, tickers, days,
 		rates, obsDates, excluded, f.FetchedAt.UTC(), f.Endpoint, f.HTTPStatus, n,
-		f.Latency.Milliseconds(), f.Error).Scan(&changed)
+		f.Latency.Milliseconds(), f.Error, bases).Scan(&changed)
 	if err != nil {
 		return 0, fmt.Errorf("timescale: RecordFXObservations: %w", err)
 	}

@@ -46,6 +46,27 @@ func (m massiveProvider) FixingCandidates(ctx context.Context, ticker string, no
 	return accepted, refused, nil
 }
 
+// exactRater is a primary that kept the decimal text behind each float it returned, so fx_quotes stores the published value.
+type exactRater interface {
+	ExactUSDRate(ticker string, day time.Time, rate float64) (string, bool)
+}
+
+// withExactText sets RateUSDText on each primary row whose float is the parse of the text the primary published.
+func (w *Worker) withExactText(batch []FXQuote) {
+	x, ok := w.primary.(exactRater)
+	if !ok {
+		return
+	}
+	for i, q := range batch {
+		if q.Source != w.primaryName() {
+			continue
+		}
+		if t, ok := x.ExactUSDRate(q.Ticker, q.Bucket, q.RateUSD); ok {
+			batch[i].RateUSDText = t
+		}
+	}
+}
+
 // WithPrimary replaces the primary feed; the source label follows it.
 func (w *Worker) WithPrimary(p PrimaryProvider) *Worker {
 	w.primary = p

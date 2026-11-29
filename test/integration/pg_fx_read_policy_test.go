@@ -404,6 +404,49 @@ func fxRates(rows []timescale.FXQuoteText) []string {
 
 // TestRecordFXObservations_InsertsOnlyChanges: a re-fetch of the same cells appends a fetch row and nothing else; a revised
 // cell appends under the new fetch's generation, and the old value stays.
+// TestRecordFXObservations_BaseAndCarryForward: the same cell in two bases is two cells; a weekend blend day carrying Friday's
+// rate and contributor date forward is not a change, while one with a newer contributor date is.
+func TestRecordFXObservations_BaseAndCarryForward(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+	fri, sat, sun := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	fetch := forex.ObservationFetch{FetchedAt: sun, Endpoint: "/v2/rates", HTTPStatus: 200}
+	cells := []forex.Observation{
+		{Series: forex.SeriesProvider, Provider: "ECB", Ticker: "USD", Base: "EUR", ValueDate: fri, Rate: "1.0957", ObsDate: "2026-11-27"},
+		{Series: forex.SeriesProvider, Provider: "ECB", Ticker: "USD", ValueDate: fri, Rate: "1.0957", ObsDate: "2026-11-27"},
+		{Series: forex.SeriesBlend, Ticker: "GBP", ValueDate: fri, Rate: "0.76244", ObsDate: "2026-11-27"},
+		{Series: forex.SeriesBlend, Ticker: "GBP", ValueDate: sat, Rate: "0.76244", ObsDate: "2026-11-27"},
+		{Series: forex.SeriesBlend, Ticker: "GBP", ValueDate: sun, Rate: "0.76244", ObsDate: "2026-11-29"},
+	}
+	if n, err := store.RecordFXObservations(ctx, fetch, cells); err != nil || n != 4 {
+		t.Fatalf("changed=%d err=%v, want 4 (both bases, Friday, and Sunday's new contributor date)", n, err)
+	}
+	var eur int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM fx_observations WHERE base = 'EUR' AND provider = 'ECB'`).Scan(&eur); err != nil || eur != 1 {
+		t.Errorf("EUR-base ECB rows = %d err=%v, want 1", eur, err)
+	}
+	if n, err := store.RecordFXObservations(ctx, fetch, cells[3:4]); err != nil || n != 0 {
+		t.Errorf("Saturday carry-forward alone: changed=%d err=%v, want 0", n, err)
+	}
+}
+
+// TestInsertFXQuoteBatch_StoresTheExactText: a quote carrying its published decimal text stores that text, not the float.
+func TestInsertFXQuoteBatch_StoresTheExactText(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+	d := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	const text = "0.911161731207289293849658314350797266"
+	if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{{Bucket: d, Ticker: "EUR", RateUSD: 0.9111617312072893, RateUSDText: text, Source: "frankfurter"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := db.QueryRowContext(ctx, `SELECT rate_usd::text FROM fx_quotes WHERE ticker = 'EUR' AND bucket = $1`, d).Scan(&got); err != nil || got != text {
+		t.Errorf("rate_usd = %q err=%v, want %q", got, err, text)
+	}
+}
+
 func TestRecordFXObservations_InsertsOnlyChanges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

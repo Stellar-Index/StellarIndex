@@ -308,7 +308,7 @@ Grep API logs for `fx_fixings bar disagrees` (ticker, `bar_start`, close, guarde
 
 ## stellarindex_fx_peg_witness_departed
 
-`max by (ticker) (stellarindex_fx_peg_witness_departed) == 1`, `for: 1h`, ticket. The ticker's home central bank was more than 1% off its `fx_source_policy` peg on two value dates, or a median of three or more witnesses was more than 2% off. No peg row is written while it holds, so the ticker's fiat legs age out instead of serving a stale peg. A value of 0.5 is the early warning (a witness past 0.5%). If the peg really changed, append a new `fx_source_policy` row (new `effective_from`, cited) rather than editing the old one.
+`max by (ticker) (stellarindex_fx_peg_witness_departed) == 1`, `for: 1h`, ticket. The ticker's home central bank was more than 1% off its `fx_source_policy` peg on two value dates, or a median of three or more witnesses was more than 2% off. No peg row is written while it holds, so the ticker's fiat legs age out instead of serving a stale peg. A value of 0.5 is the early warning (a witness past 0.5%). A value of -1 means too few witnesses reported to refute the peg; `stellarindex-ops fx-flip-check` lists those tickers. If the peg really changed, append a new `fx_source_policy` row (new `effective_from`, cited) rather than editing the old one.
 
 ## stellarindex_fx_policy_unresolved
 

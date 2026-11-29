@@ -113,8 +113,41 @@ func (f *FrankfurterProvider) schedule(p SourcePolicy, d string) dailyBar {
 
 // pegDeparted runs [PegWitnessCheck] on the resolved rate for value date d and publishes the verdict.
 func (f *FrankfurterProvider) pegDeparted(p SourcePolicy, d string, r Resolved) bool {
+	homeObs, others := f.pegWitnesses(p, d)
+	departed, warn := PegWitnessCheck(r.Rate, homeObs, others)
+	gaugeValue := 0.0
+	switch {
+	case departed:
+		gaugeValue = 1
+		f.logger.Warn("forex: peg witnesses departed — no peg row written", "ticker", p.Ticker, "value_date", d)
+	case warn:
+		gaugeValue = 0.5
+	case !PegWitnessed(homeObs, others):
+		gaugeValue = -1
+	}
+	obs.FXPegWitnessDeparted.WithLabelValues(p.Ticker).Set(gaugeValue)
+	return departed
+}
+
+// UnwitnessedPegs lists, sorted, the peg tickers whose witnesses on the newest value date are too few for [PegWitnessCheck] to
+// refute the peg.
+func (f *FrankfurterProvider) UnwitnessedPegs() []string {
+	dates := sortedKeys(f.blend)
+	if len(dates) == 0 {
+		return nil
+	}
+	var out []string
+	for _, t := range sortedKeys(f.policies) {
+		if p := f.policies[t]; p.Kind == PolicyPeg && !PegWitnessed(f.pegWitnesses(p, dates[len(dates)-1])) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// pegWitnesses is the home central bank's last two observations on or before d (oldest first) and each other witness's.
+func (f *FrankfurterProvider) pegWitnesses(p SourcePolicy, d string) (homeObs, others []string) {
 	home := f.home[p.Ticker]
-	var homeObs, others []string
 	if home != "" {
 		dates := sortedKeys(f.prov[home])
 		for _, date := range dates {
@@ -130,19 +163,9 @@ func (f *FrankfurterProvider) pegDeparted(p SourcePolicy, d string, r Resolved) 
 		if w == home {
 			continue
 		}
-		if v := f.providerOn(w, d, true)[p.Ticker]; v != "" {
-			others = append(others, v)
+		if series, ok := f.providerOn(w, d, true); ok && series[p.Ticker] != "" {
+			others = append(others, series[p.Ticker])
 		}
 	}
-	departed, warn := PegWitnessCheck(r.Rate, homeObs, others)
-	gaugeValue := 0.0
-	switch {
-	case departed:
-		gaugeValue = 1
-		f.logger.Warn("forex: peg witnesses departed — no peg row written", "ticker", p.Ticker, "value_date", d)
-	case warn:
-		gaugeValue = 0.5
-	}
-	obs.FXPegWitnessDeparted.WithLabelValues(p.Ticker).Set(gaugeValue)
-	return departed
+	return homeObs, others
 }

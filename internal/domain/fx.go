@@ -21,6 +21,7 @@ type FXObservationFetch struct {
 // provider entry's own observation date and blend exclusion.
 type FXObservation struct {
 	Series, Provider, Ticker string
+	Base                     string // "" reads as USD
 	ValueDate                time.Time
 	Rate, ObsDate            string
 	Excluded                 bool

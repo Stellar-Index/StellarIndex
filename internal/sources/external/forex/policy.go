@@ -198,6 +198,21 @@ func PegWitnessCheck(peg *big.Rat, home []string, others []string) (departed, wa
 	return departed, warn
 }
 
+// PegWitnessed reports whether the witnesses are enough for [PegWitnessCheck] to refute a peg: two home observations, or three
+// others.
+func PegWitnessed(home, others []string) bool {
+	count := func(vs []string) int {
+		n := 0
+		for _, v := range vs {
+			if x, ok := new(big.Rat).SetString(v); ok && x.Sign() > 0 {
+				n++
+			}
+		}
+		return n
+	}
+	return count(home) >= 2 || count(others) >= 3
+}
+
 // relDev is |v − ref| ÷ ref, nil when v is not a positive decimal.
 func relDev(v string, ref *big.Rat) *big.Rat {
 	x, ok := new(big.Rat).SetString(v)

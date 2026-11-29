@@ -30,7 +30,9 @@ type FXQuote struct {
 	Ticker string
 	//floatmoney:ok known debt — ingest DTO feeding timescale.FXQuote.RateUSD (same debt); upstream ECB/fallback sources are JSON floats today
 	RateUSD float64
-	Source  string
+	// RateUSDText is the exact decimal the source published for RateUSD, when it published one; the write prefers it.
+	RateUSDText string
+	Source      string
 }
 
 // maxRateDeviation is the per-refresh sanity band: a rate further than this fraction from the ticker's last ACCEPTED rate is not
@@ -632,6 +634,7 @@ func (w *Worker) writeBatch(ctx context.Context, res guardResult) {
 		return
 	}
 	batch := res.batch
+	w.withExactText(batch)
 	if err := w.writer.InsertFXQuoteBatch(ctx, batch); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return

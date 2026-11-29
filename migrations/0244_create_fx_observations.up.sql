@@ -13,9 +13,10 @@
 --                            generation is the fetch_id that saw it.
 --
 -- series 'blend' is the provider's consensus rate (provider = ''); series
--- 'provider' is one contributor's observation, rebased to USD, with its own
--- observation date and whether the blend excluded it. Rates are units of
--- ticker per 1 USD, NUMERIC from the upstream decimal text.
+-- 'provider' is one contributor's observation, with its own observation
+-- date and whether the blend excluded it. Rates are units of ticker per 1
+-- base, NUMERIC from the upstream decimal text: base is USD for the blend
+-- request's rows and EUR for the ECB series read in its own base.
 --
 -- A writer inserts the fetch row and its changed cells in one transaction,
 -- taking generation from the fetch row's identity. Both tables refuse
@@ -50,6 +51,7 @@ CREATE TABLE fx_observations (
     series      text        NOT NULL CHECK (series IN ('blend', 'provider')),
     provider    text        NOT NULL DEFAULT '',
     ticker      text        NOT NULL CHECK (ticker ~ '^[A-Z]{3}$'),
+    base        text        NOT NULL DEFAULT 'USD' CHECK (base ~ '^[A-Z]{3}$'),
     value_date  date        NOT NULL,
     rate        numeric     NOT NULL CHECK (rate > 0),
     obs_date    date,
@@ -57,7 +59,7 @@ CREATE TABLE fx_observations (
     generation  bigint      NOT NULL,
     fetched_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
     CHECK ((series = 'blend') = (provider = '')),
-    PRIMARY KEY (series, provider, ticker, value_date, generation)
+    PRIMARY KEY (series, provider, ticker, base, value_date, generation)
 );
 
 SELECT create_hypertable(
@@ -68,8 +70,8 @@ SELECT create_hypertable(
 );
 
 COMMENT ON TABLE fx_observations IS
-    'FX reference-rate cells (units of ticker per 1 USD), one row per change '
-    'of a (series, provider, ticker, value_date) value; generation = the '
+    'FX reference-rate cells (units of ticker per 1 base), one row per change '
+    'of a (series, provider, ticker, base, value_date) value; generation = the '
     'fx_observation_fetches.fetch_id that first saw it. obs_date and '
     'excluded are set for series=provider only. Append-only. Migration 0244.';
 

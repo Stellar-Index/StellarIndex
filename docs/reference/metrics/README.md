@@ -443,7 +443,7 @@ Counter, no labels.
 
 Gauge, label `ticker`.
 
-1 when a pegged currency's witnesses refuted its `fx_source_policy` peg and no peg row was written; 0.5 when a witness is past 0.5%; else 0. `stellarindex_fx_peg_witness_departed` fires after 1 h at 1.
+1 when a pegged currency's witnesses refuted its `fx_source_policy` peg and no peg row was written; 0.5 when a witness is past 0.5%; -1 when too few witnesses reported to refute the peg (fewer than two home observations and three others); else 0. `stellarindex_fx_peg_witness_departed` fires after 1 h at 1.
 
 ### `stellarindex_fx_policy_unresolved`
 

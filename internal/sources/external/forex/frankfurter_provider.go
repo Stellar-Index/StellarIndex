@@ -73,6 +73,23 @@ type FrankfurterProvider struct {
 	blend     map[string]map[string]string            // value date → ticker → rate
 	prov      map[string]map[string]map[string]string // provider → its observation date → ticker → rate
 	home      map[string]string                       // ticker → its home central bank's provider key
+
+	exact       map[string]map[string]string // value date → ticker → the decimal text behind each float handed out
+	exactLatest map[string]string
+}
+
+// ExactUSDRate is the decimal text behind a rate this provider returned for ticker, from the value date day or the latest
+// answer; false unless the text parses to exactly rate, so a float the worker changed is never paired with a text.
+func (f *FrankfurterProvider) ExactUSDRate(ticker string, day time.Time, rate float64) (string, bool) {
+	ticker = strings.ToUpper(ticker)
+	for _, m := range []map[string]string{f.exact[day.UTC().Format(time.DateOnly)], f.exactLatest} {
+		if t, ok := m[ticker]; ok {
+			if v, err := strconv.ParseFloat(t, 64); err == nil && v == rate {
+				return t, true
+			}
+		}
+	}
+	return "", false
 }
 
 // FrankfurterOptions configures [NewFrankfurterProvider]. Writer may be nil (no observation log); a nil Logger discards.
@@ -136,7 +153,8 @@ func (f *FrankfurterProvider) LatestResolved(ctx context.Context) (map[string]Re
 	return out, unresolved, nil
 }
 
-// resolvedAt resolves every policy ticker at value date d; unresolved lists the non-withheld ones that got no rate.
+// resolvedAt resolves every policy ticker at value date d; unresolved lists the non-withheld ones that got no rate, each as
+// "TICKER: reason".
 func (f *FrankfurterProvider) resolvedAt(d string, latest bool) (map[string]Resolved, []string) {
 	out := map[string]Resolved{}
 	var unresolved []string
@@ -144,7 +162,7 @@ func (f *FrankfurterProvider) resolvedAt(d string, latest bool) (map[string]Reso
 		r, err := f.resolve(ticker, d, latest)
 		if err != nil {
 			if p.Kind != PolicyWithhold {
-				unresolved = append(unresolved, ticker)
+				unresolved = append(unresolved, ticker+": "+strings.TrimPrefix(err.Error(), ticker+": "))
 			}
 			continue
 		}
@@ -169,12 +187,18 @@ func (f *FrankfurterProvider) HistoricalUSDRates(ctx context.Context, date strin
 func (f *FrankfurterProvider) ratesAt(d string, latest bool) (map[string]float64, time.Time, error) {
 	out := map[string]float64{}
 	resolved, unresolved := f.resolvedAt(d, latest)
+	texts := map[string]string{}
 	for ticker, r := range resolved {
 		if v, err := strconv.ParseFloat(r.RateString(), 64); err == nil {
-			out[ticker] = v
+			out[ticker], texts[ticker] = v, r.RateString()
 		}
 	}
+	if f.exact == nil {
+		f.exact = map[string]map[string]string{}
+	}
+	f.exact[d] = texts
 	if latest {
+		f.exactLatest = texts
 		obs.FXPolicyUnresolved.Set(float64(len(unresolved)))
 		if len(unresolved) > 0 {
 			f.logger.Warn("forex: fx policy unresolved", "value_date", d, "tickers", unresolved)
@@ -193,15 +217,27 @@ func (f *FrankfurterProvider) resolve(ticker, d string, latest bool) (Resolved, 
 	}
 	cells := Cells{Blend: f.blend[d], Provider: map[string]map[string]string{}}
 	if p.Kind == PolicyProvider {
-		cells.Provider[p.ProviderKey] = f.providerOn(p.ProviderKey, d, latest)
+		series, ok := f.providerOn(p.ProviderKey, d, latest)
+		if !ok {
+			return Resolved{}, fmt.Errorf("%s: %w", ticker, errProviderStale)
+		}
+		cells.Provider[p.ProviderKey] = series
 	}
 	return Resolve(p, cells, func(anchor string) (Resolved, error) { return f.resolve(anchor, d, latest) })
 }
 
-func (f *FrankfurterProvider) providerOn(key, d string, latest bool) map[string]string {
+// providerStaleAfter bounds how far a provider series' newest observation may lag the value date it answers for.
+const providerStaleAfter = 5 * 24 * time.Hour
+
+// errProviderStale names why a provider-policy ticker is withheld when its series has gone quiet.
+var errProviderStale = errors.New("provider observation older than 5 days")
+
+// providerOn is key's cells for value date d; with latest, its newest observation on or before d, refused (false) when that
+// is more than [providerStaleAfter] older than d.
+func (f *FrankfurterProvider) providerOn(key, d string, latest bool) (map[string]string, bool) {
 	series := f.prov[key]
 	if !latest {
-		return series[d]
+		return series[d], true
 	}
 	var best string
 	for date := range series {
@@ -209,7 +245,12 @@ func (f *FrankfurterProvider) providerOn(key, d string, latest bool) map[string]
 			best = date
 		}
 	}
-	return series[best]
+	day, err1 := time.Parse(time.DateOnly, d)
+	obs, err2 := time.Parse(time.DateOnly, best)
+	if err1 != nil || err2 != nil || day.Sub(obs) > providerStaleAfter {
+		return nil, false
+	}
+	return series[best], true
 }
 
 // refresh re-fetches the window when it is older than [dailyRefetchEvery]; a failed fetch keeps the previous window.
@@ -220,13 +261,13 @@ func (f *FrankfurterProvider) refresh(ctx context.Context) error {
 	}
 	today := now.Truncate(24 * time.Hour)
 	q := frankfurter.RangeQuery{From: today.AddDate(0, 0, -dailyWindowDays), To: today, Providers: true, Quotes: f.servedTickers()}
-	recs, err := f.fetch(ctx, "/v2/rates?expand=providers", func(ctx context.Context) ([]frankfurter.Rate, error) { return f.v2.Rates(ctx, q) })
+	recs, err := f.fetch(ctx, "/v2/rates?expand=providers", "", func(ctx context.Context) ([]frankfurter.Rate, error) { return f.v2.Rates(ctx, q) })
 	if err != nil {
 		return err
 	}
 	blend, prov := splitRecords(recs)
 	q.Providers, q.Base, q.Quotes = false, "EUR", nil
-	ecbEUR, err := f.fetch(ctx, "/v2/providers/ECB/rates?base=EUR", func(ctx context.Context) ([]frankfurter.Rate, error) {
+	ecbEUR, err := f.fetch(ctx, "/v2/providers/ECB/rates?base=EUR", ecbKey, func(ctx context.Context) ([]frankfurter.Rate, error) {
 		return f.v2.ProviderRates(ctx, ecbKey, q)
 	})
 	if err != nil {
@@ -234,14 +275,14 @@ func (f *FrankfurterProvider) refresh(ctx context.Context) error {
 	}
 	prov[ecbKey] = crossFromEUR(ecbEUR)
 	if f.home == nil {
-		f.home = f.homeBanks(ctx)
+		f.home = f.homeBanks(ctx) // nil on failure, so the next refresh retries
 	}
-	f.blend, f.prov, f.fetchedAt = blend, prov, now
+	f.blend, f.prov, f.fetchedAt, f.exact = blend, prov, now, nil
 	return nil
 }
 
-// fetch runs one spaced request and logs it, with its cells, to the observation writer.
-func (f *FrankfurterProvider) fetch(ctx context.Context, endpoint string, call func(context.Context) ([]frankfurter.Rate, error)) ([]frankfurter.Rate, error) {
+// fetch runs one spaced request and logs it, with its cells, to the observation writer; provider names a one-provider request.
+func (f *FrankfurterProvider) fetch(ctx context.Context, endpoint, provider string, call func(context.Context) ([]frankfurter.Rate, error)) ([]frankfurter.Rate, error) {
 	if f.spacing > 0 {
 		t := time.NewTimer(f.spacing)
 		select {
@@ -268,7 +309,7 @@ func (f *FrankfurterProvider) fetch(ctx context.Context, endpoint string, call f
 	if err != nil {
 		log.Error = err.Error()
 	}
-	changed, werr := f.writer.RecordFXObservations(ctx, log, observations(recs))
+	changed, werr := f.writer.RecordFXObservations(ctx, log, observations(recs, provider))
 	if werr != nil {
 		f.logger.Warn("forex: fx_observations write failed", "endpoint", endpoint, "err", werr)
 	}
@@ -279,11 +320,11 @@ func (f *FrankfurterProvider) fetch(ctx context.Context, endpoint string, call f
 // homeBanks maps each pivot currency to the provider publishing in it, the peg witness that must hold on two days running.
 func (f *FrankfurterProvider) homeBanks(ctx context.Context) map[string]string {
 	provs, err := f.v2.Providers(ctx)
-	out := map[string]string{}
 	if err != nil {
 		f.logger.Warn("forex: frankfurter providers list failed; pegs checked without a home bank", "err", err)
-		return out
+		return nil
 	}
+	out := map[string]string{}
 	for _, p := range provs {
 		if p.PivotCurrency != "" && p.PublishCadence == "daily" {
 			out[p.PivotCurrency] = p.Key
@@ -338,17 +379,29 @@ func crossFromEUR(recs []frankfurter.Rate) map[string]map[string]string {
 	return out
 }
 
-func observations(recs []frankfurter.Rate) []Observation {
+// observations flattens a response into cells. provider names the series when the request was one provider's (its records carry
+// no provider entries); a blend cell's obs_date is its newest non-excluded contributor's.
+func observations(recs []frankfurter.Rate, provider string) []Observation {
 	var out []Observation
 	for _, r := range recs {
 		day, err := time.Parse(time.DateOnly, r.Date)
-		if err != nil || r.Base != "USD" {
+		if err != nil || r.Base == "" {
 			continue
 		}
-		out = append(out, Observation{Series: SeriesBlend, Ticker: r.Quote, ValueDate: day, Rate: r.Rate})
+		if provider != "" {
+			out = append(out, Observation{Series: SeriesProvider, Provider: provider, Ticker: r.Quote, Base: r.Base, ValueDate: day, Rate: r.Rate, ObsDate: r.Date})
+			continue
+		}
+		var newest string
+		for _, p := range r.Providers {
+			if !p.Excluded && p.ObsDate > newest {
+				newest = p.ObsDate
+			}
+		}
+		out = append(out, Observation{Series: SeriesBlend, Ticker: r.Quote, Base: r.Base, ValueDate: day, Rate: r.Rate, ObsDate: newest})
 		for _, p := range r.Providers {
 			out = append(out, Observation{
-				Series: SeriesProvider, Provider: p.Key, Ticker: r.Quote, ValueDate: day,
+				Series: SeriesProvider, Provider: p.Key, Ticker: r.Quote, Base: r.Base, ValueDate: day,
 				Rate: p.Rate, ObsDate: p.ObsDate, Excluded: p.Excluded,
 			})
 		}
