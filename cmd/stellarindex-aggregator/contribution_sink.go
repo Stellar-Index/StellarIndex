@@ -44,6 +44,11 @@ func contributionRows(rec orchestrator.ContributionRecord) []timescale.PriceSour
 			Source:     c.Source,
 			Weight:     c.Weight.FloatString(contributionScale),
 			TradeCount: c.TradeCount,
+			Truncated:  rec.Coverage.Truncated,
+		}
+		if rec.Coverage.Truncated {
+			from := rec.Coverage.CoveredFrom
+			row.CoveredFrom = &from
 		}
 		if v, ok := rec.SourceUSDVolume[c.Source]; ok && v.Sign() > 0 {
 			vol := v.FloatString(contributionScale)

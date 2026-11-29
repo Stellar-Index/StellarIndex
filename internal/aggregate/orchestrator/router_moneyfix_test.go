@@ -200,7 +200,7 @@ func TestPublishComposite_DivergedNeverOverwritesDirectWithoutMeta(t *testing.T)
 
 	// composite 0.072, DIVERGED — must not be served without its diverged flag.
 	outcome := o.publishComposite(context.Background(), chain, window,
-		big.NewRat(72, 1000), 2 /*servedRouteCount*/, 2 /*pathCount*/, 2 /*corroboration*/, 0.9 /*conf*/, true /*diverged*/, false)
+		big.NewRat(72, 1000), nil, 2 /*servedRouteCount*/, 2 /*pathCount*/, 2 /*corroboration*/, 0.9 /*conf*/, true /*diverged*/, false)
 
 	if outcome == "ok" {
 		t.Errorf("publishComposite returned %q — a diverged composite published despite its "+
@@ -248,7 +248,7 @@ func TestPublishComposite_DropsHeldDirectCoverage(t *testing.T) {
 
 	chain := TriangulationChain{Target: xlmEUR, Legs: []canonical.Pair{xlmUSD, usdEUR}}
 	if outcome := o.publishComposite(context.Background(), chain, window,
-		big.NewRat(72, 1000), 2, 2, 2, 0.9, false, false); outcome != "ok" {
+		big.NewRat(72, 1000), nil, 2, 2, 2, 0.9, false, false); outcome != "ok" {
 		t.Fatalf("publishComposite = %q, want ok", outcome)
 	}
 	if _, held := o.prevVWAPCoverage[stateKey]; held {

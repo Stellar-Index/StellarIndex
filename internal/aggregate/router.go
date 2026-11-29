@@ -11,6 +11,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/robuststat"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/confidence"
+	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
@@ -66,14 +67,17 @@ type RouteLeg struct {
 	Confidence float64
 	// Provenance names underlying data rows beyond the nominal pair (e.g. a shared fx_quotes row), folded into edge identity by [corroboratingRouteCount]; nil for an organic market edge.
 	Provenance []string
+	// Coverage is how much of its window the edge's price read; nil when unknown. It never affects routing, only [ServedCoverage].
+	Coverage *cachekeys.WindowCoverage
 }
 
-// Quote is a directed price observation (Pair.Base in Pair.Quote terms) with a Confidence in [0,1], the input to [BuildEdges]; Provenance carries to both directions.
+// Quote is a directed price observation (Pair.Base in Pair.Quote terms) with a Confidence in [0,1], the input to [BuildEdges]; Provenance and Coverage carry to both directions.
 type Quote struct {
 	Pair       canonical.Pair
 	Price      *big.Rat
 	Confidence float64
 	Provenance []string
+	Coverage   *cachekeys.WindowCoverage
 }
 
 // BuildEdges expands quotes into bidirectional edges (A to B at p, B to A at exact 1/p), deduped by undirected market, with non-finite confidence clamped to 0; a nil or non-positive price returns [ErrLegNonPositive].
@@ -103,8 +107,8 @@ func BuildEdges(quotes []Quote) ([]RouteLeg, error) {
 		inv := new(big.Rat).Inv(q.Price)
 		conf := sanitizeConfidence(q.Confidence)
 		edges = append(edges,
-			RouteLeg{From: q.Pair.Base, To: q.Pair.Quote, Price: fwd, Confidence: conf, Provenance: q.Provenance},
-			RouteLeg{From: q.Pair.Quote, To: q.Pair.Base, Price: inv, Confidence: conf, Provenance: q.Provenance},
+			RouteLeg{From: q.Pair.Base, To: q.Pair.Quote, Price: fwd, Confidence: conf, Provenance: q.Provenance, Coverage: q.Coverage},
+			RouteLeg{From: q.Pair.Quote, To: q.Pair.Base, Price: inv, Confidence: conf, Provenance: q.Provenance, Coverage: q.Coverage},
 		)
 	}
 	sort.SliceStable(edges, func(i, j int) bool {
@@ -330,6 +334,41 @@ func CombineRoutes(
 	}
 	corroborationCount = corroboratingRouteCount(survivors, diverged)
 	return composite, combinedConfidence, servedRouteCount, pathCount, corroborationCount, diverged, lowConf, nil
+}
+
+// ServedCoverage is the window coverage of the composite [CombineRoutes] served from the same arguments: merged over every leg of
+// each top-tier gated route whose exact price is composite. Truncated when any such leg is, with the latest covered_from; nil
+// (unknown) when any leg's coverage is unknown or no route priced composite, so a composite is complete only when every leg is.
+func ServedCoverage(
+	edges []RouteLeg, base, quote canonical.Asset, maxHops int, minConfidence float64, composite *big.Rat,
+) *cachekeys.WindowCoverage {
+	if composite == nil {
+		return nil
+	}
+	scored, err := scoreRoutes(keepShortest(FindRoutes(edges, base, quote, maxHops, false)))
+	if err != nil {
+		return nil
+	}
+	gated, _ := gateByConfidence(scored, minConfidence)
+	best := maxConfidence(gated)
+	var out *cachekeys.WindowCoverage
+	for _, s := range gated {
+		if s.confidence != best || s.price.Cmp(composite) != 0 {
+			continue
+		}
+		if out == nil {
+			out = &cachekeys.WindowCoverage{}
+		}
+		for _, leg := range s.legs {
+			if leg.Coverage == nil {
+				return nil
+			}
+			if leg.Coverage.Truncated && (!out.Truncated || leg.Coverage.CoveredFrom.After(out.CoveredFrom)) {
+				*out = *leg.Coverage
+			}
+		}
+	}
+	return out
 }
 
 // nextTierDisagrees reports whether the composite differs by more than routerDivergenceSpreadPct from the member median of the next-longer

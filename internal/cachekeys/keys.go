@@ -144,8 +144,9 @@ func ParseVWAPObservedAt(raw string) (time.Time, error) {
 // Wire shape: `vwap:<base>:<quote>:<window-seconds>:coverage`; TTL matches the value key. Value
 // ([FormatVWAPCoverage]): "complete", or the RFC 3339 covered_from of a window whose trade read
 // hit the per-query row cap. The direct refresh writes it in the value's MULTI/EXEC; the
-// triangulation pass deletes it (a composite does not track its legs' coverage). An absent or
-// unreadable key is "unknown", never "complete".
+// triangulation pass writes its served route's legs merged (truncated if any leg is, at the latest
+// covered_from) and deletes it when a leg's coverage is unknown. An absent or unreadable key is
+// "unknown", never "complete".
 
 // VWAPCoverageKey is the typed Redis key for the `vwap:<base>:<quote>:<window>:coverage` family.
 type VWAPCoverageKey string
