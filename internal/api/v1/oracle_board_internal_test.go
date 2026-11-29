@@ -319,6 +319,15 @@ func TestOracleBoard_CacheServesStaleAndRefusesAWhollyFailedFill(t *testing.T) {
 	}
 }
 
+// TestOracleBoard_RoutesAsALiteral: /v1/oracle/board reaches the board handler, not any parameterised /v1/oracle/ sibling.
+func TestOracleBoard_RoutesAsALiteral(t *testing.T) {
+	s := New(Options{})
+	_, pattern := s.mux.Handler(httptest.NewRequest(http.MethodGet, "/v1/oracle/board", nil))
+	if pattern != "GET /v1/oracle/board" {
+		t.Fatalf("/v1/oracle/board matched %q, want its own literal route", pattern)
+	}
+}
+
 type switchOracle struct {
 	boardStubOracle
 	rows []canonical.OracleUpdate

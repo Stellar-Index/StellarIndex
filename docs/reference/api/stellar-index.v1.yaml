@@ -17928,7 +17928,12 @@ paths:
                     - { source: band, asset_id: crypto:BTC, price: '100250.000000000', observed_at: '2026-11-29T11:59:30Z', age_seconds: 30, stale: false, independent: true, not_independent_reason: null, divergence_bps: '-24.93', reason: null }
                     - { source: redstone, asset_id: crypto:BTC, price: '99990.00000000', observed_at: '2026-11-29T11:58:00Z', age_seconds: 120, stale: false, independent: true, not_independent_reason: null, divergence_bps: '1.00', reason: null }
                 as_of: '2026-11-29T12:00:00Z'
-                flags: { stale: false }
+                flags:
+                  stale: false
+                  reduced_redundancy: false
+                  triangulated: false
+                  divergence_warning: false
+                  divergence_checked: false
               schema:
                 allOf:
                 - { $ref: "#/components/schemas/EnvelopeMeta" }
@@ -17979,9 +17984,9 @@ paths:
                                     age_seconds: { type: integer, format: int64, description: Age when the board was computed. }
                                     stale: { type: boolean, description: Older than the divergence worker's comparability ceiling at our price's time. }
                                     independent: { type: boolean }
-                                    not_independent_reason: { type: string, nullable: true, enum: [our_input, consumer_copy, same_book, null] }
+                                    not_independent_reason: { type: [string, "null"], enum: [our_input, consumer_copy, same_book, null] }
                                     divergence_bps: { type: string, nullable: true, description: "(ours − oracle) / oracle × 10000, the divergence worker's convention." }
-                                    reason: { type: string, nullable: true, enum: [unmapped, declared_peg, no_market_price, thin_withheld, withheld, unavailable, stale, null] }
+                                    reason: { type: [string, "null"], enum: [unmapped, declared_peg, no_market_price, thin_withheld, withheld, unavailable, stale, null] }
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/InternalError" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
