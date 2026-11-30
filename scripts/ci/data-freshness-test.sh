@@ -670,7 +670,7 @@ fi
 # Tiingo's NAV bars are daily and ingested_at only moves on a new bar, so
 # the 3 h oracle default fired every weekend and most of every trading day.
 ORACLE_THR="$(grep -E "CASE WHEN source (=|IN)" "$SRC")"
-for daily in ecb tiingo; do
+for daily in ecb tiingo spiko; do
   if [[ "$ORACLE_THR" == *"'$daily'"* && "$ORACLE_THR" == *"THEN 345600"* ]]; then
     ok "oracle '$daily' has the 4-day daily-feed threshold"
   else
