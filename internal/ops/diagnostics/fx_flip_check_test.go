@@ -61,7 +61,8 @@ func flipFixtureServer(t *testing.T) *frankfurter.V2 {
 }
 
 // TestFXFlipProblems_FlagsAnUncoveredTickerOnly: a deployment whose stored tickers all have a policy, resolve near their
-// stored rates and whose ECB entries match ECB's EUR base passes; one stored ticker without a policy fails it.
+// stored rates and whose ECB entries match ECB's EUR base passes; one stored ticker without a policy fails it, the USD base
+// does not (USDT, which only starts with it, still does).
 func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 	from := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
 	store := fakeFlipStore{
@@ -74,6 +75,8 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 			{Ticker: "EUR", RateUSDText: "0.9"},
 			{Ticker: "KYD", RateUSDText: "0.8333"},
 			{Ticker: "XAU", RateUSDText: "0.0004"},
+			{Ticker: "USD", RateUSDText: "1"}, // the worker's synthetic base row: needs no policy
+			{Ticker: "USDT", RateUSDText: "1"},
 		},
 	}
 	problems, err := fxFlipProblems(context.Background(), store, flipFixtureServer(t), io.Discard, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), nil)
@@ -84,8 +87,8 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 	if registry > 0 && !strings.Contains(problems[0], "registry") {
 		t.Fatalf("problems %q do not lead with the registry problem", problems)
 	}
-	if problems = problems[registry:]; len(problems) != 1 || !strings.Contains(problems[0], "XAU") {
-		t.Fatalf("problems %q, want only the uncovered XAU", problems)
+	if problems = problems[registry:]; len(problems) != 2 || !strings.Contains(problems[0], "XAU") || !strings.Contains(problems[1], "USDT") {
+		t.Fatalf("problems %q, want only the uncovered XAU and USDT", problems)
 	}
 
 	store.version = fxFlipMinSchema - 1

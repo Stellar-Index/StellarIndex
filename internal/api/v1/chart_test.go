@@ -2222,6 +2222,8 @@ func TestChart_Fiat_CreditNamesTheOneFeed(t *testing.T) {
 	}
 
 	fx.points[1].Source = "sdex"
+	// A fresh server: the first would replay its cached series until the next daily bucket closes.
+	ts = httpTestServer(t, v1.New(v1.Options{History: &stubHistoryReader{}, FXHistory: fx}))
 	resp = mustGet(t, ts.URL+"/v1/chart?asset=fiat:EUR&quote=fiat:USD&timeframe=24h")
 	var mixed struct {
 		Data v1.ChartSeries `json:"data"`

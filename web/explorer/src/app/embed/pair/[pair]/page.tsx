@@ -16,7 +16,7 @@ import {
 } from '@/lib/buildFetch';
 import { shortAssetText } from '@/lib/asset-label';
 import { CURRENT_NETWORK, USDC_ASSET_ID } from '@/lib/networks';
-import { BUILD_WARM_SET } from '@/lib/buildWarmSet';
+import { BUILD_WARM_SET, buildWarmPath } from '@/lib/buildWarmSet';
 
 const PAIR_SEPARATOR = '~';
 
@@ -89,7 +89,7 @@ async function fetchChart(
 ): Promise<ChartResp | null> {
   // Same URL as /markets/[pair]'s chart, so the memo serves both.
   return buildFetchOptional<ChartResp>(
-    `/v1/chart?asset=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&timeframe=24h&granularity=1h`,
+    buildWarmPath(BUILD_WARM_SET.pairChart, { base, quote }),
   );
 }
 

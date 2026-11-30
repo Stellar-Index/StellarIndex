@@ -152,32 +152,43 @@ func (f *FrankfurterProvider) UnwitnessedPegs() []string {
 	return out
 }
 
-// PegWitnessDeviation is the largest relative distance of any witness observation of ticker from rate on the newest value
-// date; false when no witness reported.
-func (f *FrankfurterProvider) PegWitnessDeviation(ticker string, rate *big.Rat) (*big.Rat, bool) {
+// PegWitnessVerdict is [PegWitnessCheck] of rate against ticker's witnesses on the newest value date, with the observations it
+// judged (home first); false, false and none when there is no window or no such peg.
+func (f *FrankfurterProvider) PegWitnessVerdict(ticker string, rate *big.Rat) (departed, warn bool, obs []PegWitnessObs) {
 	dates := sortedKeys(f.blend)
 	p, ok := f.policies[ticker]
 	if len(dates) == 0 || !ok || rate == nil || rate.Sign() <= 0 {
-		return nil, false
+		return false, false, nil
 	}
-	homeObs, others := f.pegWitnesses(p, dates[len(dates)-1])
-	var worst *big.Rat
-	for _, v := range append(homeObs, others...) {
-		if d := relDev(v, rate); d != nil && (worst == nil || d.Cmp(worst) > 0) {
-			worst = d
-		}
+	home, others := f.pegWitnessObs(p, dates[len(dates)-1])
+	departed, warn = PegWitnessCheck(rate, PegWitnessRates(home), PegWitnessRates(others))
+	return departed, warn, append(home, others...)
+}
+
+// PegWitnessObs is one witness observation of a peg: the provider, the value date it reported and its rate per USD.
+type PegWitnessObs struct{ Witness, AsOf, Rate string }
+
+// PegWitnessRates is the rates of obs, in order.
+func PegWitnessRates(obs []PegWitnessObs) []string {
+	out := make([]string, 0, len(obs))
+	for _, o := range obs {
+		out = append(out, o.Rate)
 	}
-	return worst, worst != nil
+	return out
 }
 
 // pegWitnesses is the home central bank's last two observations on or before d (oldest first) and each other witness's.
 func (f *FrankfurterProvider) pegWitnesses(p SourcePolicy, d string) (homeObs, others []string) {
+	home, rest := f.pegWitnessObs(p, d)
+	return PegWitnessRates(home), PegWitnessRates(rest)
+}
+
+func (f *FrankfurterProvider) pegWitnessObs(p SourcePolicy, d string) (homeObs, others []PegWitnessObs) {
 	home := f.home[p.Ticker]
 	if home != "" {
-		dates := sortedKeys(f.prov[home])
-		for _, date := range dates {
+		for _, date := range sortedKeys(f.prov[home]) {
 			if v := f.prov[home][date][p.Ticker]; date <= d && v != "" {
-				homeObs = append(homeObs, v)
+				homeObs = append(homeObs, PegWitnessObs{Witness: home, AsOf: date, Rate: v})
 			}
 		}
 		if len(homeObs) > 2 {
@@ -188,8 +199,8 @@ func (f *FrankfurterProvider) pegWitnesses(p SourcePolicy, d string) (homeObs, o
 		if w == home {
 			continue
 		}
-		if series, ok := f.providerOn(w, d, true); ok && series[p.Ticker] != "" {
-			others = append(others, series[p.Ticker])
+		if date, series, ok := f.providerLatest(w, d); ok && series[p.Ticker] != "" {
+			others = append(others, PegWitnessObs{Witness: w, AsOf: date, Rate: series[p.Ticker]})
 		}
 	}
 	return homeObs, others

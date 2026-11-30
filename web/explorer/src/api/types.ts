@@ -1454,6 +1454,12 @@ export interface paths {
          *     (`timeframe`, `granularity`) pair costs one token and
          *     `timeframe=1mo&granularity=1m` (43 200 buckets) costs nine.
          *
+         *     A `vwap` or `twap` series is replayed from cache until its next
+         *     bucket closes or its view refreshes, and for at most 15 minutes,
+         *     so a body, its `as_of` and its `thin_market` label included, can
+         *     be up to 15 minutes old. A replay carries
+         *     `X-Stellarindex-Cache: HIT`.
+         *
          *     `price_type=twap` returns a time-weighted series from the
          *     `twap_1h` / `twap_1d` continuous aggregates. TWAP is
          *     time-weighted at 1-minute resolution (each minute's mean price

@@ -344,6 +344,8 @@ type Server struct {
 	// chain, including the uncached DB calls in applyF2Fields, and cannot drift because the entry
 	// is what the handler produced. Nil or ttl=0 always misses.
 	assetDetailCache *assetDetailResponseCache
+	// chartCache holds /v1/chart bodies until their series could next change; see [chartResponseCache].
+	chartCache *chartResponseCache
 	// assetListCache is the response-level cache for the default
 	// /v1/assets listing; see [assetListResponseCache].
 	assetListCache *assetListResponseCache
@@ -966,6 +968,7 @@ func New(opts Options) *Server {
 		// 120s TTL on /v1/assets/{id}: MUST exceed the selfPrewarmAssetEndpoints cadence (60s) with margin, or probes pay
 		// the full cold rebuild between passes. Data moves per-minute at fastest, so 120s fits the closed-bucket contract.
 		assetDetailCache: newAssetDetailResponseCache(AssetDetailCacheTTL),
+		chartCache:       newChartResponseCache(),
 		assetListCache:   newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge),
 		mux:              http.NewServeMux(),
 		publicRoutes:     middleware.NewPublicRoutes(),
