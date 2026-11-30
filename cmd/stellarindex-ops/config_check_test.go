@@ -114,6 +114,8 @@ config_check_key_from_a_newer_release = "SEAL_VALUE_MUST_NOT_PRINT"
 			{"restart after the instant it adopted in time", past, past, true},
 			{"rollback to the hourly feed", forex("massive", ""), past, true},
 			{"a host with no live config yet", past, "", true},
+			{"a switched host given a new future instant", future, past, false},
+			{"a not-yet-switched host moving its future instant", future, forex("frankfurter", "2026-12-04T00:00:00Z"), true},
 		} {
 			livePath := absent
 			if tc.live != "" {
