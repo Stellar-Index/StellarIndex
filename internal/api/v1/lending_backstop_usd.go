@@ -164,8 +164,9 @@ func lpHeadlineReason(lv *LendingBackstopLPValue, usd *big.Rat) string {
 }
 
 // valueProtocolBackstop sets tokens_usd on each per-token backstop sum and the protocol's backstop_total_usd; the total is a lower
-// bound when a token is unvalued or a pool's backstop was left out. degraded reports a token left unvalued by a failed price read.
-func (s *Server) valueProtocolBackstop(ctx context.Context, st *LendingProtocolStats) (anyStale, degraded bool) {
+// bound when a token is unvalued, stale-priced (kept on its entry, named price_stale) or a pool's backstop was left out. degraded
+// reports a token left unvalued by a failed price read.
+func (s *Server) valueProtocolBackstop(ctx context.Context, st *LendingProtocolStats, prices *priceTally) (degraded bool) {
 	var vals []*big.Rat
 	for i := range st.Backstop {
 		b := &st.Backstop[i]
@@ -183,12 +184,16 @@ func (s *Server) valueProtocolBackstop(ctx context.Context, st *LendingProtocolS
 			continue
 		}
 		b.TokensUSD, b.PriceStale = strRef(usd.FloatString(2)), stale
-		anyStale = anyStale || stale
+		prices.add(stale)
+		if stale {
+			vals[len(vals)-1] = nil
+			st.Excluded = append(st.Excluded, LendingStatsExclusion{Kind: "backstop", Asset: strRef(b.BackstopToken), Reason: exclusionPriceStale})
+		}
 	}
 	sum, lower := reservesUSDSum(vals)
 	st.BackstopUSDLowerBound = sum != nil && (lower || st.BackstopLowerBound)
 	if sum != nil {
 		st.BackstopTotalUSD = strRef(usdCents(sum, st.BackstopUSDLowerBound))
 	}
-	return anyStale, degraded
+	return degraded
 }

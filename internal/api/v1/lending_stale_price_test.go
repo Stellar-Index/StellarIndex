@@ -179,13 +179,23 @@ func TestLendingProtocols_StalePriceIsExcludedNotEnvelopeStale(t *testing.T) {
 	}
 }
 
-// Every Blend reserve price stale: the totals are null lower bounds naming each reserve, and the envelope is stale.
+// Every price the response serves stale (each reserve and both protocol tokens): the totals are null lower bounds naming each
+// reserve, and the envelope is stale. One fresh token price alone keeps the envelope fresh: every stale price is on its object.
 func TestLendingProtocols_EveryPriceStaleIsStale(t *testing.T) {
 	ids := newRatesFixture(t) // the fixture's asset ids, to mark each reserve's price stale
-	f := newProtocolsServer(t, protocolsCase{clean: true, staleAssets: map[string]bool{"native": true, ids.otherToken: true, ids.usdc: true}})
+	reserves := map[string]bool{"native": true, ids.otherToken: true, ids.usdc: true, blntAssetID: true}
+	f := newProtocolsServer(t, protocolsCase{clean: true, staleAssets: reserves})
+	if _, flags := protocolsEnvelope(t, httpTestServer(t, f.srv).URL); flags.Stale {
+		t.Error("flags.stale = true with the BLND price fresh")
+	}
+	all := map[string]bool{blndAssetID: true}
+	for k := range reserves {
+		all[k] = true
+	}
+	f = newProtocolsServer(t, protocolsCase{clean: true, staleAssets: all})
 	stats, flags := protocolsEnvelope(t, httpTestServer(t, f.srv).URL)
 	if !flags.Stale {
-		t.Error("flags.stale = false with every reserve price stale")
+		t.Error("flags.stale = false with every price stale")
 	}
 	b := stats[0]
 	if b.TotalSuppliedUSD != nil || b.TotalBorrowedUSD != nil || b.AvailableUSD != nil || !b.LowerBound {

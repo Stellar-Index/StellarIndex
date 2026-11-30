@@ -159,8 +159,7 @@ func TestReadProtocolToken_CarriesCapWithheldReason(t *testing.T) {
 	s := capTestServer(withheldUSDReader{direct: {err: newPriceWithheld(PriceWithheldSubstance)}}, capTestSupply())
 	s.VerifiedCurrencies = cat
 	s.AssetsReader = &truthAssetsReader{byID: map[string]timescale.AssetRow{}}
-	var flags Flags
-	tok, why := s.readProtocolToken(context.Background(), "BLND", &flags)
+	tok, why := s.readProtocolToken(context.Background(), "BLND")
 	if tok == nil || why != "" {
 		t.Fatalf("token = %+v reason = %q, want a read", tok, why)
 	}

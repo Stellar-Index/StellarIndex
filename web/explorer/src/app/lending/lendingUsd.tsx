@@ -116,6 +116,22 @@ export function exclusionText(
   return `${what} (${reasonText(e.reason)})`;
 }
 
+/** Marks a USD figure derived from a stale price: shown where it is, left out of any total. */
+export function StalePriceMark({
+  stale,
+  title = 'Valued at a stale price; left out of the pool TVL',
+}: {
+  stale: boolean | undefined;
+  title?: string;
+}) {
+  if (!stale) return null;
+  return (
+    <span className="text-warn-500 ml-1 text-xs" title={title}>
+      stale price
+    </span>
+  );
+}
+
 /**
  * UsdFigure — a USD decimal string, compact with the exact value on hover. A
  * lower bound renders "≥"; an absent value renders "—" carrying its reason,

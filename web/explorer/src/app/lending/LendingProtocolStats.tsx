@@ -10,7 +10,12 @@ import { formatCompactTokenUnits } from '@/lib/format';
 import { capWithheldNote } from '@/app/assets/[slug]/headerNotes';
 
 import { poolDisplayName } from './poolMeta';
-import { UsdFigure, exclusionGroups, useAssetText } from './lendingUsd';
+import {
+  StalePriceMark,
+  UsdFigure,
+  exclusionGroups,
+  useAssetText,
+} from './lendingUsd';
 
 export type LendingProtocolRow = NonNullable<
   paths['/lending/protocols']['get']['responses'][200]['content']['application/json']['data']
@@ -137,18 +142,28 @@ export function LendingProtocolStats({
   );
 }
 
+const TOKEN_STALE_TITLE = 'Last price is stale; no total on this page uses it';
+
 function TokenCells({ t }: { t: LendingProtocolRow['token'] }) {
+  const stale = t?.price_stale === true;
   return (
     <>
       <StatCell>
         <Stat
           label={t?.code ? `${t.code} price` : 'Token price'}
           value={
-            <UsdFigure
-              value={t?.price_usd}
-              reason={t ? 'no reliable market price yet' : 'token not verified'}
-              showReason
-            />
+            <>
+              <UsdFigure
+                value={t?.price_usd}
+                reason={
+                  t ? 'no reliable market price yet' : 'token not verified'
+                }
+                showReason
+              />
+              {t?.price_usd != null && (
+                <StalePriceMark stale={stale} title={TOKEN_STALE_TITLE} />
+              )}
+            </>
           }
           sub={t?.code ? <span title={t.asset_id}>{t.code}</span> : undefined}
         />
@@ -157,16 +172,21 @@ function TokenCells({ t }: { t: LendingProtocolRow['token'] }) {
         <Stat
           label="Market cap"
           value={
-            <UsdFigure
-              value={t?.market_cap_usd}
-              reason={
-                t?.price_usd == null
-                  ? 'no reliable market price yet'
-                  : (capWithheldNote(t.market_cap_withheld_reason) ??
-                    'not served yet')
-              }
-              showReason
-            />
+            <>
+              <UsdFigure
+                value={t?.market_cap_usd}
+                reason={
+                  t?.price_usd == null
+                    ? 'no reliable market price yet'
+                    : (capWithheldNote(t.market_cap_withheld_reason) ??
+                      'not served yet')
+                }
+                showReason
+              />
+              {t?.market_cap_usd != null && (
+                <StalePriceMark stale={stale} title={TOKEN_STALE_TITLE} />
+              )}
+            </>
           }
         />
       </StatCell>

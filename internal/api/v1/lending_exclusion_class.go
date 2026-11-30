@@ -23,7 +23,7 @@ var lendingReasonReadFailed = map[string]bool{
 	exclusionNoUSDValue:            false,
 	exclusionPriceWithheld:         false,
 	exclusionPriceReadFailed:       true,
-	exclusionPriceStale:            false, // flags.stale carries it
+	exclusionPriceStale:            false, // the valued entry's price_stale carries it
 	// Backstops: a read error is a failure; a missing or undecodable entry in a complete read is not.
 	exclusionBackstopNoReader:   true,
 	exclusionBackstopReadFailed: true,
