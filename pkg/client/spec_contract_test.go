@@ -270,7 +270,10 @@ var uncoveredOperations = map[string]string{
 var schemaExceptions = map[string]map[string]string{
 	// Health is shared by Healthz and Readyz; `checks` is populated only on /readyz (omitempty hides it on /healthz), and
 	// the /healthz spec schema documents only the fields served on that route.
-	"GET /healthz": {"checks": "shared Health type; checks populates only on /readyz"},
+	"GET /healthz": {
+		"checks": "shared Health type; checks populates only on /readyz",
+		"warm":   "shared Health type; warm populates only on /readyz",
+	},
 }
 
 const specPath = "../../openapi/stellar-index.v1.yaml"

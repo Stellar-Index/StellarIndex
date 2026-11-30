@@ -367,7 +367,7 @@ func (s *Server) earningsJobLegs(ctx context.Context, sr lendingAccountStateRead
 }
 
 // poolEarningsLegs builds one pool's supply and borrow legs from its cached reserve state and the account's Positions entry,
-// and returns the reserve views that price them; stale reports a cached reserve state past its TTL or built from a stale lake.
+// and returns the reserve views that price them; stale reports a cached reserve state past its TTL, built from a stale lake, or valued at a stale price.
 func (s *Server) poolEarningsLegs(ctx context.Context, sr lendingAccountStateReader, job earningsJob, account string,
 ) (out []LendingEarningsLeg, views map[string]ReserveView, failed, stale bool) {
 	reserves, views, stale, degraded, err := s.earningsReserveStates(ctx, job.pool)
@@ -417,7 +417,7 @@ func (s *Server) earningsReserveStates(ctx context.Context, pool string,
 	for _, rv := range res.view.Reserves {
 		views[rv.Asset] = rv
 	}
-	return states, views, cacheStale || res.flags.Stale, res.flags.Degraded, nil
+	return states, views, cacheStale || res.valuesStale(), res.flags.Degraded, nil
 }
 
 // poolFoldLegs turns one (pool, asset) fold into its supply and borrow legs.

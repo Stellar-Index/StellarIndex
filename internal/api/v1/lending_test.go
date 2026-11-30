@@ -526,12 +526,13 @@ func TestLendingPoolsCommentDoesNotCiteUnrelatedIssueNumbers(t *testing.T) {
 // assetKeyedPriceReader prices only the base assets it names, in USD; every
 // other read is an honest miss.
 type assetKeyedPriceReader struct {
-	usd map[string]string
+	usd   map[string]string
+	stale map[string]bool // assets whose price the reader marks stale
 }
 
 func (r *assetKeyedPriceReader) LatestPrice(_ context.Context, base, _ canonical.Asset) (v1.PriceSnapshot, []string, bool, error) {
 	if p, ok := r.usd[base.String()]; ok {
-		return v1.PriceSnapshot{Price: p}, []string{"sdex"}, false, nil
+		return v1.PriceSnapshot{Price: p}, []string{"sdex"}, r.stale[base.String()], nil
 	}
 	return v1.PriceSnapshot{}, nil, false, v1.ErrPriceNotFound
 }

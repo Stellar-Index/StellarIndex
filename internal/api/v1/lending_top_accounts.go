@@ -216,7 +216,7 @@ func (s *Server) readPoolTopAccounts(ctx context.Context, pr lendingPoolPosition
 	}
 	return poolTopAccounts{
 		protocol: protocol, positions: pos, states: states, views: views, asOf: wm,
-		stale: lakeStale || res.flags.Stale, degraded: res.flags.Degraded, version: res.version, instance: res.instance,
+		stale: lakeStale || res.valuesStale(), degraded: res.flags.Degraded, version: res.version, instance: res.instance,
 	}, nil
 }
 

@@ -52,6 +52,7 @@ import { shortAssetText } from '@/lib/asset-label';
 import { assetHref } from '@/lib/fiat-slugs';
 import { AssetText } from '@/components/AssetLink';
 import { CURRENT_NETWORK, USDC_ASSET_ID } from '@/lib/networks';
+import { BUILD_WARM_SET, buildWarmPath } from '@/lib/buildWarmSet';
 import type { TradeRow } from '@/api/hooks';
 
 type Params = Promise<{ pair: string }>;
@@ -103,7 +104,7 @@ interface OhlcResp {
 
 const PAIR_SEPARATOR = '~';
 
-const MARKETS_LISTING = '/v1/markets?limit=500&order_by=volume_24h_usd_desc';
+const MARKETS_LISTING = BUILD_WARM_SET.marketListing;
 
 /**
  * Pair slug = `${base}${PAIR_SEPARATOR}${quote}`, URL-encoded once.
@@ -298,7 +299,7 @@ async function fetchSourceBreakdown(
   // to this exact pair. Naturally sorted by 24h USD volume (the
   // endpoint default), which is the right order for the panel.
   const rows = await buildFetchData<PoolRow[]>(
-    `/v1/pools?base=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&limit=50`,
+    buildWarmPath(BUILD_WARM_SET.pairPools, { base, quote }),
   );
   return rows ?? [];
 }
