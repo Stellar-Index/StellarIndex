@@ -81,7 +81,7 @@ type RWAReference struct {
 	// reading of it does.
 	Stale bool `json:"stale,omitempty"`
 	// Provenance names what kind of figure this is (oracle NAV, fund NAV, listing price, prospectus
-	// constant NAV, curator price). They are different claims, so it is mandatory.
+	// constant NAV). They are different claims, so it is mandatory.
 	Provenance string `json:"provenance"`
 	// DecimalsPublished is the publisher's stated precision when coarser than the wire scale
 	// suggests (a fund NAV to the cent cannot resolve less than half a cent).
@@ -248,9 +248,6 @@ const (
 	// RWAPremiumReferenceNotOracleCNAV — the reference is a prospectus constant NAV, not an oracle
 	// valuation, so no premium is computed. See [RWAReferenceProspectusCNAV].
 	RWAPremiumReferenceNotOracleCNAV = "reference_is_a_prospectus_nav"
-	// RWAPremiumReferenceNotOracleCurator — the reference is a curator's uploaded price; no premium.
-	// See [RWAReferenceCuratorPrice] in rwa_curated.go.
-	RWAPremiumReferenceNotOracleCurator = "reference_is_a_curator_price"
 	// RWAPremiumReferenceNotOracleFundNAV — a fund NAV rounded to the cent carries half a cent of
 	// error, which on a one-dollar share is a half-percent premium the market never paid.
 	RWAPremiumReferenceNotOracleFundNAV = "reference_is_a_fund_nav"

@@ -11946,21 +11946,6 @@ export interface components {
              *     `by_class` and `summary` still count them.
              */
             by_issuer: components["schemas"]["RWAIssuerTotal"][];
-            /**
-             * @description Rows a named third-party curator lists as tokenized real-world
-             *     assets, served APART from `assets`: never in `summary`,
-             *     `by_class` or `by_issuer`. Each carries `basis:
-             *     third_party_curated`, a `curator` block with the curator's own
-             *     labels, and a reference valuation at the curator's uploaded
-             *     price. The curator's company label is served on
-             *     `curator.company` only: it is never `issuer_directory_name`
-             *     (no directory label on an issuer G-address stands behind it)
-             *     nor `name` (a curated row has no SEP-1 entry), so `name` is
-             *     the in-repo bound instrument where one exists and absent
-             *     otherwise. Absent when no curated reader is wired.
-             */
-            curated_assets?: components["schemas"]["RWAAsset"][];
-            curated?: components["schemas"]["RWACuratedSummary"];
             face_value?: components["schemas"]["RWAFaceValue"];
             /**
              * @description How many candidate assets each requirement turned away, over
@@ -12311,9 +12296,7 @@ export interface components {
             /**
              * @description The distinct `reference.provenance` values CONTRIBUTING to
              *     the total, sorted. Served so the mixture is visible at
-             *     summary level without walking every row. Never
-             *     `curator_uploaded_price`: curated rows are served apart in
-             *     `curated_assets` and never enter this total.
+             *     summary level without walking every row.
              *
              *     `basis` is derived from exactly this list: an all-oracle
              *     total does not describe listing prices, and a total that
@@ -12461,7 +12444,7 @@ export interface components {
              *     WHETHER the address is vouched for.
              * @enum {string}
              */
-            basis: "sep1_anchor_declaration" | "sep1_isin_declaration" | "sep1_isin_vetted" | "oracle_rwa_feed" | "curated_contract_instrument" | "contract_oracle_rwa_feed" | "third_party_curated";
+            basis: "sep1_anchor_declaration" | "sep1_isin_declaration" | "sep1_isin_vetted" | "oracle_rwa_feed" | "curated_contract_instrument" | "contract_oracle_rwa_feed";
             /**
              * @description Which independent party's naming satisfied the recognition
              *     requirement — the contract arm's second, the classic arm's
@@ -12488,7 +12471,7 @@ export interface components {
              *     than reconstructing the rule.
              * @enum {string}
              */
-            recognition: "curated_account_directory" | "independent_listing_corroborating_curated_binding" | "curated_account_directory_via_domain_sibling" | "third_party_curator";
+            recognition: "curated_account_directory" | "independent_listing_corroborating_curated_binding" | "curated_account_directory_via_domain_sibling";
             /**
              * @description Declared class. Present under `sep1_anchor_declaration` and
              *     `curated_contract_instrument`. Absent under either oracle
@@ -12507,7 +12490,6 @@ export interface components {
             valuation: components["schemas"]["RWAValuation"];
             reference_valuation: components["schemas"]["RWAReferenceValuation"];
             reference?: components["schemas"]["RWAReference"];
-            curator?: components["schemas"]["RWACurator"];
             premium: components["schemas"]["RWAPremium"];
             /**
              * @description Raw chain fact in the smallest integer unit. Served even when
@@ -12949,13 +12931,9 @@ export interface components {
              *     row.
              *     Carries no premium, for the same reason a listing price
              *     does not.
-             *     `curator_uploaded_price` — a curator's own uploaded price
-             *     per token, weaker still than a listing price: a listing
-             *     platform at least aggregates venues, an uploaded price is
-             *     whatever the curator typed. Carries no premium.
              * @enum {string}
              */
-            provenance: "oracle_instrument_nav" | "issuer_nav_api" | "fund_nav" | "listing_platform_price" | "curator_uploaded_price" | "prospectus_constant_nav";
+            provenance: "oracle_instrument_nav" | "issuer_nav_api" | "fund_nav" | "listing_platform_price" | "prospectus_constant_nav";
             /**
              * @description True when the reference is older than 72h — the longest
              *     ordinary gap between two strikes of a real-world instrument's
@@ -13159,10 +13137,6 @@ export interface components {
              *     be computed against it. `reference_is_a_listing_price`
              *     applied here would misname the figure as a listing price,
              *     which it is not.
-             *     `reference_is_a_curator_price` — the row carries a
-             *     reference, and it is a curator's uploaded price rather than
-             *     an oracle's valuation of the instrument, so no premium may
-             *     be computed against it.
              *     `reference_is_a_fund_nav` — the row carries a fund's
              *     published NAV, rounded to the cent, so no premium may be
              *     computed against it: the rounding alone can be half a
@@ -13173,7 +13147,7 @@ export interface components {
              *     a market finding.
              * @enum {string}
              */
-            status: "published" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_not_bound" | "reference_contract_not_bound" | "reference_isin_mismatch" | "source_excluded" | "no_reference_feed" | "reference_unavailable" | "reference_expired" | "reference_outside_listing_bound" | "reference_uncorroborated" | "reference_not_instrument_scoped" | "reference_not_usd_denominated" | "no_market_price" | "market_price_not_observed" | "reference_not_positive" | "market_outside_band" | "reference_is_a_listing_price" | "reference_is_a_prospectus_nav" | "reference_is_a_curator_price" | "reference_is_a_fund_nav" | "reference_is_an_issuer_nav";
+            status: "published" | "withheld_issuer_flagged" | "withheld_issuer_unchecked" | "reference_not_bound" | "reference_contract_not_bound" | "reference_isin_mismatch" | "source_excluded" | "no_reference_feed" | "reference_unavailable" | "reference_expired" | "reference_outside_listing_bound" | "reference_uncorroborated" | "reference_not_instrument_scoped" | "reference_not_usd_denominated" | "no_market_price" | "market_price_not_observed" | "reference_not_positive" | "market_outside_band" | "reference_is_a_listing_price" | "reference_is_a_prospectus_nav" | "reference_is_a_fund_nav" | "reference_is_an_issuer_nav";
             /**
              * @description (market − reference) ÷ reference × 100 as a decimal string:
              *     POSITIVE when the token trades above the instrument's
@@ -13218,229 +13192,6 @@ export interface components {
              */
             note?: string;
         };
-        /** @description What a third-party curator said about a row, verbatim. Present only on rows served in `curated_assets`. */
-        RWACurator: {
-            /** @description Which curation the row came from, e.g. `dune:stellar`. */
-            curator: string;
-            /** @description The curator's issuing-entity label. The curator's word, not this index's. */
-            company?: string;
-            /** @description The curator's instrument class. Served verbatim beside this index's own vocabulary and never mapped onto it. */
-            subclass?: string;
-            /**
-             * @description True when the verified set above carries the same address. Such
-             *     a row is served here for reconciliation and is NOT counted in
-             *     `additional_value_usd`, or it would be counted twice in the
-             *     combined figure.
-             */
-            also_verified: boolean;
-        };
-        /** @description The storage layer's account of the curator cache, taken in the same read as the rows. */
-        RWACuratedCensus: {
-            /** @description Rows inside the recognition bound, of either address form. Always contracts + classic. */
-            entries: number;
-            /** @description Recognised rows whose address is a contract C-strkey — the only form the curated arm serves. */
-            contracts: number;
-            /** @description Recognised rows whose address is a classic `CODE-GISSUER` pair. The curated arm serves no row of this form, so this counts the part of the curator's list left out of `curated_assets`. */
-            classic: number;
-            /** @description Recognised CONTRACT rows whose price is inside its own bound. */
-            priced: number;
-            /** @description Recognised CLASSIC rows whose price is inside its own bound. */
-            priced_classic: number;
-            /** @description Rows present in the cache but past the recognition bound — the only evidence, from this side, that the sync has stopped. */
-            stale: number;
-            /** Format: date-time */
-            observed_at?: string;
-        };
-        /**
-         * @description The curated arm's own total, published BESIDE the verified
-         *     summary and never folded into it. What a named third-party
-         *     curator counts, beside what this index verifies, and the gap
-         *     between them — the number a reader gets by counting the way the
-         *     curator counts. Published so the comparison is one number on one
-         *     page, not because this index vouches for it.
-         *
-         *     The first curator's per-asset list and prices are PRIVATE
-         *     uploads on the curator's platform, refused to every outside
-         *     account, so no per-asset row is readable from it; what this
-         *     index reads is the totals the curator PUBLISHES from them, in
-         *     `published`.
-         */
-        RWACuratedSummary: {
-            curator: string;
-            /** @description The publisher to credit for the curated series (the Stellar Development Foundation, which curates the Stellar RWA series published on Dune). */
-            curator_credit?: string;
-            /**
-             * @description `served` — the curator's per-asset cache answered and the
-             *     rows are in `curated_assets`; `published_totals` — no
-             *     per-asset row is readable (the curator's list is private)
-             *     and `published` carries what the curator publishes;
-             *     `unavailable` — neither answered inside its bound, so
-             *     nothing is asserted either way; `unwired` — no curated
-             *     reader is configured on this deployment.
-             * @enum {string}
-             */
-            status: "served" | "published_totals" | "unavailable" | "unwired";
-            assets: number;
-            /** @description How many curated rows the verified set already carries. */
-            also_verified: number;
-            assets_valued: number;
-            /** @description Sum of the curator-priced valuations of rows the verified set does NOT carry. */
-            additional_value_usd?: string;
-            /** @description The verified reference total plus `additional_value_usd`. */
-            combined_value_usd?: string;
-            /** @description True when a curated row outside the verified set is unvalued or valued from a floor supply. */
-            additional_value_lower_bound?: boolean;
-            /** @description True when `additional_value_usd` or the verified reference total is a lower bound. */
-            combined_value_lower_bound?: boolean;
-            /** @description Repeats `summary.reference_valuation.value_usd` so the three figures read together. */
-            verified_value_usd?: string;
-            census: components["schemas"]["RWACuratedCensus"];
-            published?: components["schemas"]["RWACuratedPublished"];
-            basis: string;
-        };
-        /**
-         * @description What the curator PUBLISHES about its own list: the latest
-         *     monthly RWA market-cap total its public dashboard queries
-         *     computed, that month's split by the curator's own subclass
-         *     labels, and the full monthly series. Read from the curator's
-         *     public query results because the per-asset list and prices
-         *     behind them are private. The curator's arithmetic over inputs
-         *     this index cannot read: no per-asset breakdown, no price, no
-         *     market, nothing verified here. Absent when nothing published is
-         *     inside its recognition bound, or when `executed_at` is more than
-         *     7 days old: the curator's own query has not run in a week,
-         *     however recently this index read its result.
-         */
-        RWACuratedPublished: {
-            /** @description The latest month's total, a decimal string at 2dp. */
-            total_usd: string;
-            /**
-             * Format: date
-             * @description The month the total is for — its last day, `YYYY-MM-DD`.
-             */
-            as_of: string;
-            /**
-             * Format: date-time
-             * @description When the curator's query last ran (RFC 3339). The figure is
-             *     as fresh as this, not as fresh as this index's read of it.
-             */
-            executed_at: string;
-            /**
-             * @description True when `executed_at` is more than 48 hours old: the
-             *     figure is still served, but the curator's own query has not
-             *     run since. Absent (false) otherwise.
-             */
-            stale?: boolean;
-            /**
-             * @description The latest month's total split by the curator's own subclass
-             *     labels, largest first. Empty when the curator publishes no
-             *     split for that month, or when the split query has not run in
-             *     7 days (`by_subclass_executed_at` is then absent too).
-             */
-            by_subclass: components["schemas"]["RWACuratedPublishedSplit"][];
-            /**
-             * Format: date-time
-             * @description When the curator's split query last ran (RFC 3339). The split
-             *     is a separate query execution from `executed_at`'s total, so
-             *     the two can differ. Present iff `by_subclass` is non-empty.
-             */
-            by_subclass_executed_at?: string;
-            /** @description True when `by_subclass_executed_at` is more than 48 hours old. Absent (false) otherwise. */
-            by_subclass_stale?: boolean;
-            /**
-             * @description The latest month's total split by the curator's own company
-             *     labels, largest first, each beside this index's verified
-             *     figure for the same company where a reviewed table binds the
-             *     label to issuer accounts or contracts (never a code or a name
-             *     search). The curator's figures are never added to any verified
-             *     total, price or ordering. Empty, with `by_company_unavailable`
-             *     naming why, when no row is published for `as_of` or the query
-             *     has not run in 7 days.
-             */
-            by_company: components["schemas"]["RWACuratedPublishedCompany"][];
-            /**
-             * Format: date-time
-             * @description When the curator's per-company query last ran (RFC 3339). Present iff `by_company` is non-empty.
-             */
-            by_company_executed_at?: string;
-            /** @description True when `by_company_executed_at` is more than 48 hours old. Absent (false) otherwise. */
-            by_company_stale?: boolean;
-            /**
-             * @description Why `by_company` is empty. `duplicate_labels`: two stored
-             *     labels are equal after trimming and case-folding, so the
-             *     split is not at one row per company and neither row is
-             *     served. Absent when it is served.
-             * @enum {string}
-             */
-            by_company_unavailable?: "not_published_for_as_of" | "not_run_within_7d" | "duplicate_labels";
-            /** @description Each series' public query, with a URL to open its result. */
-            sources: components["schemas"]["RWACuratedSource"][];
-            /** @description The whole monthly total series, oldest month first; its last point is `as_of` / `total_usd`. */
-            series: components["schemas"]["RWACuratedPublishedPoint"][];
-            /** @description The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847 / 6961846`. */
-            source: string;
-            /**
-             * @description `total_usd` minus this index's verified total on the same day
-             *     (`as_of`, the /v1/rwa/history total for that day), signed, at
-             *     2dp: what the curator counts that this index does not verify
-             *     (negative when this index verifies more). Never measured
-             *     against today's total, which would count the set's growth since
-             *     the month-end as coverage. Absent when the history holds no
-             *     total for `as_of` or that day's total is a lower bound.
-             */
-            gap_vs_verified_usd?: string;
-        };
-        /** @description One line of the curator's subclass split, in the curator's vocabulary. */
-        RWACuratedPublishedSplit: {
-            subclass: string;
-            /** @description A decimal string at 2dp. */
-            value_usd: string;
-            /**
-             * @description Always `unmatched`; a subclass label has no stable identity binding it to verified assets.
-             * @enum {string}
-             */
-            match: "unmatched";
-            match_reason: string;
-        };
-        /** @description One company of the curator's split, in the curator's words, and the verified figure beside it. */
-        RWACuratedPublishedCompany: {
-            /** @description The curator's label, verbatim. */
-            company: string;
-            /** @description The curator's figure, a decimal string at 2dp. */
-            value_usd: string;
-            /**
-             * @description `matched` when a reviewed table row binds the label to issuer accounts or contracts.
-             * @enum {string}
-             */
-            match: "matched" | "unmatched";
-            /** @description The reviewed row's evidence, or why the label is unmatched. */
-            match_reason: string;
-            verified?: components["schemas"]["RWACuratedVerifiedFigure"];
-        };
-        /**
-         * @description This index's reference-basis total over the verified rows whose
-         *     issuer account or contract the reviewed binding names. Present
-         *     iff `match` is `matched`.
-         */
-        RWACuratedVerifiedFigure: {
-            assets: number;
-            assets_unvalued: number;
-            /** @description A decimal string at 2dp. Absent when no matched row carries a reference value, never "0.00". */
-            value_usd?: string;
-            /** @description True when a matched row is unvalued or valued from a floor supply, or a cap bound the verified set. */
-            lower_bound: boolean;
-        };
-        /** @description One public query a published series was read from. */
-        RWACuratedSource: {
-            /** @enum {string} */
-            series: "monthly_total" | "by_subclass" | "by_company";
-            /** Format: int64 */
-            query_id: number;
-            /** @description e.g. `dune query 6961846` */
-            label: string;
-            /** Format: uri */
-            url: string;
-        };
         /**
          * @description Members of the verified set valued on neither basis whose
          *     issuer-bound SEP-1 entry declares a currency as `anchor_asset`,
@@ -13484,16 +13235,6 @@ export interface components {
                 assets: number;
             }[];
             basis: string;
-        };
-        /** @description One month of the curator's published total series. */
-        RWACuratedPublishedPoint: {
-            /**
-             * Format: date
-             * @description The month's last day, `YYYY-MM-DD`.
-             */
-            month_end: string;
-            /** @description A decimal string at 2dp. */
-            value_usd: string;
         };
         /** @description One row of the per-issuer breakdown, keyed on the G-address rather than on a company name, on both valuation bases. */
         RWAIssuerTotal: {

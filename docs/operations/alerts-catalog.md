@@ -21,7 +21,7 @@ its first link must be the rule's `runbook_url` page
   | Severity | Rules | AlertManager route | Delivery |
   | --- | --- | --- | --- |
   | `page` | 74 | `receiver: chat-page` | Discord **#stellarindex-pages**, `repeat_interval` 12 h. There is **no** PagerDuty leg: nothing wakes anyone up. |
-  | `ticket` | 356 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
+  | `ticket` | 353 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
   | `informational` | 13 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
 
   **`informational` is not a low-priority ticket.** Nothing files a
@@ -283,9 +283,6 @@ its first link must be the rule's `runbook_url` page
 | ---- | ------ | --------- | -------- | ------- |
 | `stellarindex_api_smoke_failing` | `api_smoke_failures` | > 0 for 30 min | ticket | [api-smoke-failing](runbooks/sla-probe.md#stellarindex_api_smoke_failing) |
 | `stellarindex_api_smoke_stale` | `time() - api_smoke_last_run_unix`, or absent | > 30 min, 5 min | ticket | [api-smoke-stale](runbooks/sla-probe.md#stellarindex_api_smoke_stale) |
-| `stellarindex_curated_rwa_sync_stale` | `time() - curated_rwa_sync_last_run_unix`, or absent | > 30 h, 10 min | ticket | [curated-rwa-sync](runbooks/data-freshness.md#stellarindex_curated_rwa_sync_stale) |
-| `stellarindex_curated_rwa_sync_refused` | `curated_rwa_sync_refused == 1` (`DUNE_API_KEY` unset) | >= 2 h | ticket | [curated-rwa-sync](runbooks/data-freshness.md#stellarindex_curated_rwa_sync_refused) |
-| `stellarindex_curated_rwa_published_stale` | `time() - curated_rwa_sync_executed_at_unix` while non-zero | > 72 h, 1 h (public query stopped re-executing) | ticket | [curated-rwa-sync](runbooks/data-freshness.md#stellarindex_curated_rwa_published_stale) |
 
 ## Healthchecks.io ping delivery
 

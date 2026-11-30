@@ -99,23 +99,6 @@ func TestUsageBody(t *testing.T) {
 		}
 	})
 
-	// The handler writes curated_rwa_published_series (monthly market-cap total, subclass split) and refuses the WHOLE run on a bad row.
-	t.Run("curated_rwa_sync_matches_handler", func(t *testing.T) {
-		entry := usageEntry(t, "curated-rwa-sync")
-		if strings.Contains(entry, "rwa_curated_directory") {
-			t.Errorf("curated-rwa-sync help names rwa_curated_directory, which the handler never writes:\n%s", entry)
-		}
-		if !strings.Contains(entry, "curated_rwa_published_series") {
-			t.Errorf("curated-rwa-sync help does not name curated_rwa_published_series, the table it writes:\n%s", entry)
-		}
-		if strings.Contains(entry, "per-token") || strings.Contains(entry, "per token") {
-			t.Errorf("curated-rwa-sync help claims a per-token price; the handler reads a monthly market-cap total:\n%s", entry)
-		}
-		if strings.Contains(entry, "skipped and counted") {
-			t.Errorf("curated-rwa-sync help claims malformed rows are skipped; curatedRWAWholeResult refuses the whole run:\n%s", entry)
-		}
-	})
-
 	// The backfill example may name only sources backfill accepts: not projector-owned (invariant [7]) and BackfillSafe.
 	t.Run("backfill_example_is_admissible", func(t *testing.T) {
 		m := backfillExampleSourceRe.FindStringSubmatch(usageBody)

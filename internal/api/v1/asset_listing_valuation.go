@@ -162,9 +162,9 @@ type assetListingCache struct {
 	at   time.Time
 }
 
-// assetListingSnapshot returns the cached directory read, refreshed past [assetListingSnapshotTTL]. Fails CLOSED like
-// [Server.rwaCuratedSnapshot]: a failed read is cached as unavailable, since carrying the last good one forward would keep
-// publishing dollar figures from an unreadable directory. The read uses a detached context with its own deadline.
+// assetListingSnapshot returns the cached directory read, refreshed past [assetListingSnapshotTTL]. Fails CLOSED: a failed
+// read is cached as unavailable, since carrying the last good one forward would keep publishing dollar figures from an
+// unreadable directory. The read uses a detached context with its own deadline.
 func (s *Server) assetListingSnapshot(ctx context.Context) assetListing {
 	return s.assetListingSnapshotWithin(ctx, assetListingReadBudget)
 }

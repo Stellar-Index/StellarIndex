@@ -148,8 +148,7 @@ func (c closedBucketChecker) Ping(ctx context.Context) error {
 type Server struct {
 	// Options is the construction-time wiring; the fields below are state derived from it.
 	Options
-	logger         *slog.Logger
-	rwaCuratedSnap rwaCuratedCache
+	logger *slog.Logger
 	// assetListings memoises one read of the listing directory for the /v1/assets listing-priced
 	// valuation arm; not shared with rwaListings, which serves contract rows only.
 	assetListings assetListingCache
@@ -538,9 +537,6 @@ type Options struct {
 	// and refuses bindings as independent_listing_unavailable, never as a finding that no
 	// independent party names the addresses.
 	RWAListings RWAListingDirectoryReader
-	// RWACurated, when non-nil, backs the curated arm on GET /v1/rwa/assets: a named third
-	// party's asset list and its own prices, served apart from the verified set.
-	RWACurated RWACuratedDirectoryReader
 
 	// Listings, when non-nil, backs the listing-priced valuation arm on GET /v1/assets and
 	// /v1/assets/{asset_id} (the RWAListings directory, both address forms). Nil marks assets with

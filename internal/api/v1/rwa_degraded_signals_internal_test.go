@@ -8,7 +8,6 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
-	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
 // A price the substance gate could not measure is not a market that produced none; a row a later fill priced is not unmeasured.
@@ -34,21 +33,6 @@ func TestRWAValuationOf_UnmeasuredAndUncheckedAreTheirOwnStatuses(t *testing.T) 
 	}
 	if v := rwaValuationOf(AssetDetail{issuerDirectoryUnchecked: true, PriceUSD: &price}); v.PriceUSD != nil {
 		t.Errorf("an unchecked issuer's row kept a price: %s", *v.PriceUSD)
-	}
-}
-
-// The curator arm attaches a dollar reference too, so it refuses the same two issuer states the oracle arm does.
-func TestRWAApplyCuratorReference_RefusesAnUncheckedIssuer(t *testing.T) {
-	for valuation, want := range map[string]string{
-		RWAValuationIssuerFlagged:   RWAPremiumIssuerFlagged,
-		RWAValuationIssuerUnchecked: RWAPremiumIssuerUnchecked,
-	} {
-		supply := "10000000"
-		a := RWAAsset{Code: "FUND", CirculatingSupply: &supply, Valuation: RWAValuation{Status: valuation}}
-		rwaApplyCuratorReference(&a, timescale.CuratedRWAEntry{Address: "CFUND", AssetCode: "FUND"}, time.Now())
-		if a.Reference != nil || a.ReferenceValuation.ValueUSD != nil || a.ReferenceValuation.Status != want {
-			t.Errorf("%s: reference = %+v valuation = %+v, want refused as %q", valuation, a.Reference, a.ReferenceValuation, want)
-		}
 	}
 }
 
@@ -191,33 +175,6 @@ func TestRWAGroups_TruncationMakesAGroupALowerBound(t *testing.T) {
 		}
 		if issuer.MarketCapLowerBound != c.wantIssuer || issuer.ReferenceValueLowerBound != c.wantIssuer {
 			t.Errorf("%s: issuer bounds = %v/%v, want %v", c.name, issuer.MarketCapLowerBound, issuer.ReferenceValueLowerBound, c.wantIssuer)
-		}
-	}
-}
-
-// The curator-counted figures inherit a floor from their own rows, and the combined one from the verified total too.
-func TestRWACuratedTally_PartialSumIsALowerBound(t *testing.T) {
-	ref := "50.00"
-	row := func(valued, floor, alsoVerified bool) RWAAsset {
-		a := RWAAsset{CirculatingSupplyLowerBound: floor, Curator: &RWACurator{AlsoVerified: alsoVerified}}
-		if valued {
-			a.ReferenceValuation.ValueUSD = &ref
-		}
-		return a
-	}
-	cases := []struct {
-		name string
-		rows []RWAAsset
-		want bool
-	}{
-		{"all valued exactly", []RWAAsset{row(true, false, false), row(true, false, false)}, false},
-		{"one unvalued", []RWAAsset{row(true, false, false), row(false, false, false)}, true},
-		{"one from a floor supply", []RWAAsset{row(true, false, false), row(true, true, false)}, true},
-		{"only a verified row is unvalued", []RWAAsset{row(true, false, false), row(false, false, true)}, false},
-	}
-	for _, c := range cases {
-		if _, _, _, partial := rwaCuratedTally(c.rows, &RWACuratedSummary{}); partial != c.want {
-			t.Errorf("%s: partial = %v, want %v", c.name, partial, c.want)
 		}
 	}
 }

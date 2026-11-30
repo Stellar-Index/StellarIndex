@@ -78,7 +78,6 @@ var subcommandClasses = map[string]subcommandClass{
 	"directory-sync":          gate(),
 	"directory-override":      gate(),
 	"listing-sync":            gate(),
-	"curated-rwa-sync":        gate(),
 	"asset-registry-backfill": gate(),
 
 	"verify-archive":            exemptBecause("verifier; serves metrics and writes its -textfile-output and -state-file only"),

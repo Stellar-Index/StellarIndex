@@ -19,7 +19,7 @@
 # never scheduled) leaves the series absent — not old. `time() - x` over
 # an empty vector is itself empty, so the bare comparison can never fire,
 # exactly the scenario the page exists for (same absent-series pattern as
-# restore-drill.yml, curated-rwa-sync.yml, storage.yml's
+# restore-drill.yml, storage.yml's
 # ch-schema-snapshot alert). The "never written" cases below cover that.
 #
 # PROVEN-RED: delete the `or absent_over_time(...) == 1` arm from

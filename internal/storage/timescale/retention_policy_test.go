@@ -544,7 +544,6 @@ func TestGoAgePruners_AreExactlyTheDeclaredSet(t *testing.T) {
 		"protocol_events_24h":     snapshot,
 		"account_directory":       resync,
 		"asset_listing_directory": resync,
-		"rwa_curated_directory":   resync,
 		"ingestion_cursors":       "cursors of retired sources, never history",
 		"sessions":                "expired or revoked auth sessions",
 		"magic_link_tokens":       "expired single-use login tokens",

@@ -125,7 +125,7 @@ and the vault goes last so a failed step can still be rolled back. Which values 
 tracked in the private inventory.
 
 1. **Vendor API keys.** `vault_resend_api_key`, `vault_coingecko_api_key`,
-   `vault_coingecko_demo_api_key`, `vault_dune_api_key`, `vault_massive_api_key`,
+   `vault_coingecko_demo_api_key`, `vault_massive_api_key`,
    `vault_tiingo_api_key`, `vault_exchangeratesapi_key`, `vault_openexchangerates_app_id`,
    `alertmanager_pagerduty_key`, `alertmanager_discord_webhook_url_pages`,
    `alertmanager_discord_webhook_url_alerts`, `alertmanager_discord_webhook_url_informational`

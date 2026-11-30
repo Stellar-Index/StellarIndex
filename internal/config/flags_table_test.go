@@ -27,7 +27,7 @@ var overrideVars = []string{
 	"STELLARINDEX_CLICKHOUSE_SERVING_PASSWORD", "EXCHANGERATESAPI_KEY",
 	"COINMARKETCAP_API_KEY", "CRYPTOCOMPARE_API_KEY",
 	"COINGECKO_API_KEY", "COINGECKO_DEMO_API_KEY", "MASSIVE_API_KEY",
-	"DUNE_API_KEY", "OPENEXCHANGERATES_APP_ID", "TIINGO_API_KEY",
+	"OPENEXCHANGERATES_APP_ID", "TIINGO_API_KEY",
 }
 
 func describeField(t *testing.T, path string) cfg.SchemaField {
@@ -78,9 +78,6 @@ func TestDefault_Fields(t *testing.T) {
 		{"openexchangerates app id env name", func(t *testing.T) any {
 			return describeField(t, "external.openexchangerates.app_id").Env
 		}, "OPENEXCHANGERATES_APP_ID"},
-		{"dune api key env name", func(t *testing.T) any {
-			return describeField(t, "external.dune.api_key").Env
-		}, "DUNE_API_KEY"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
