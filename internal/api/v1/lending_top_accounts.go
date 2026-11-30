@@ -174,7 +174,8 @@ func (s *Server) handleLendingPoolTopAccounts(w http.ResponseWriter, r *http.Req
 	}
 	view := rankTopAccounts(pool, built, side, asset, limit)
 	view.AsOfLedger = built.asOf
-	flags := Flags{Stale: cacheStale || built.stale, Degraded: built.degraded || view.LowerBound}
+	// Unattributed tokens are a position the read missed; an unpriced position alone leaves only a lower bound.
+	flags := Flags{Stale: cacheStale || built.stale, Degraded: built.degraded || anyReadFailed(view.Excluded) || len(view.Unattributed) > 0}
 	writeEnvelope(w, Envelope{Data: view, AsOf: WireTime(at.UTC()), Flags: flags})
 }
 

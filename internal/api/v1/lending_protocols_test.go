@@ -87,6 +87,7 @@ type protocolsCase struct {
 	blntListFail      bool
 	blntListsBlendOne bool
 	thinBLNT          bool            // BLND 0.05 clears the substance floor, BLNT 0.01 trades below it
+	unpricedOther     bool            // with clean: otherToken has no USD price, so a complete read still leaves it out
 	staleAssets       map[string]bool // asset ids the price reader marks stale
 	revenue           v1.ProtocolStatsReader
 	completeness      v1.CompletenessReader // the writers' history verdicts; nil leaves every writer unverified
@@ -108,6 +109,9 @@ func newProtocolsServer(t *testing.T, c protocolsCase) protocolsFixture {
 		frozen.Reserves = append(frozen.Reserves, rateReserve(f.frozenPool, f.otherToken, 10_000_000, 0.20, 0.25, true))
 		f.explorer.pools[f.frozenPool] = frozen
 		prices[f.otherToken], prices[f.usdc], prices[blntAssetID] = "2", "1", "0.01"
+		if c.unpricedOther {
+			delete(prices, f.otherToken)
+		}
 	}
 	if c.blntListsBlendOne {
 		f.lending.blntPools = append(f.lending.blntPools, timescale.BlendPoolSummary{Pool: f.activePool})
