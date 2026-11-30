@@ -262,7 +262,7 @@ func (s *Store) fxQuotesSnapAtOrBefore(
 		return nil, time.Time{}, "", ErrNoFXQuote
 	}
 
-	got, err := s.fxQuotesRowsAtOrBefore(ctx, tickers, cutoff)
+	got, err := s.fxQuotesRowsAtOrBefore(ctx, s.FXReadPolicy(), tickers, cutoff)
 	if err != nil {
 		return nil, time.Time{}, "", err
 	}
@@ -271,7 +271,7 @@ func (s *Store) fxQuotesSnapAtOrBefore(
 
 // fxQuotesRowsAtOrBefore returns each ticker's newest fx_quotes row with
 // bucket ≤ cutoff within [fxQuotesSnapLookback]; a ticker with none is absent.
-func (s *Store) fxQuotesRowsAtOrBefore(ctx context.Context, tickers []string, cutoff time.Time) (map[string]fxSnapRow, error) {
+func (s *Store) fxQuotesRowsAtOrBefore(ctx context.Context, p FXReadPolicy, tickers []string, cutoff time.Time) (map[string]fxSnapRow, error) {
 	const q = `
         SELECT DISTINCT ON (ticker)
                ticker, bucket, rate_usd::text, COALESCE(source, '')
@@ -283,7 +283,7 @@ func (s *Store) fxQuotesRowsAtOrBefore(ctx context.Context, tickers []string, cu
          ORDER BY ticker, bucket DESC
     `
 	rows, err := s.db.QueryContext(ctx, q,
-		tickers, cutoff.UTC(), cutoff.UTC().Add(-fxQuotesSnapLookback), s.FXReadPolicy().quotesExcluded(),
+		tickers, cutoff.UTC(), cutoff.UTC().Add(-fxQuotesSnapLookback), p.quotesExcluded(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fxQuotesSnapAtOrBefore: %w", err)

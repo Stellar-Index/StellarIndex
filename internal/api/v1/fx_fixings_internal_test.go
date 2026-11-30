@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/domain"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -113,7 +114,7 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 	e := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 
 	// Cold: the store answers and one full load starts.
-	if _, err := c.bind(ctx, []string{"BRL"}, e); err != nil {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, e); err != nil {
 		t.Fatal(err)
 	}
 	waitLoaded(t, c)
@@ -122,7 +123,7 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 	}
 
 	// E ≤ L inside the horizon: memory answers, equal to the store's.
-	got, err := c.bind(ctx, []string{"BRL"}, e)
+	got, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, e)
 	if err != nil || got["BRL"].RateUSD != "5.1" || got["BRL"].Resolution != timescale.FXResolutionHourly {
 		t.Fatalf("warm: %+v %v", got, err)
 	}
@@ -131,7 +132,7 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 	}
 
 	// E > L: the store answers and one delta load re-reads from L − slack.
-	if _, err := c.bind(ctx, []string{"BRL"}, loadAt.Add(time.Minute)); err != nil {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, loadAt.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	waitLoaded(t, c)
@@ -142,7 +143,7 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 
 	// E whose lookback reaches below the held floor: the store answers.
 	old := loadAt.Add(-c.horizon()).Add(maxAge + timescale.FXFixingLag - time.Second)
-	if _, err := c.bind(ctx, []string{"BRL"}, old); err != nil {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, old); err != nil {
 		t.Fatal(err)
 	}
 	if db, _ := reader.reads(); db != 3 {
@@ -150,7 +151,7 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 	}
 
 	// A ticker the window does not hold reads the store, which may miss.
-	if _, err := c.bind(ctx, []string{"BRL", "JPY"}, e); !errors.Is(err, errFXLegMissing) {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL", "JPY"}, e); !errors.Is(err, errFXLegMissing) {
 		t.Errorf("unheld ticker: err = %v, want errFXLegMissing", err)
 	}
 }
@@ -182,11 +183,11 @@ func TestFXFixingCache_DropsRowsWhenThePolicySwitches(t *testing.T) {
 	c := newFXFixingCache(reader, slog.New(slog.NewTextHandler(io.Discard, nil)), 76*time.Hour)
 	ctx := context.Background()
 	e := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
-	if _, err := c.bind(ctx, []string{"BRL"}, e); err != nil {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, e); err != nil {
 		t.Fatal(err)
 	}
 	waitLoaded(t, c)
-	if _, err := c.bind(ctx, []string{"BRL"}, e); err != nil {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, e); err != nil {
 		t.Fatal(err)
 	}
 	if db, loads := reader.reads(); db != 1 || loads != 1 {
@@ -196,12 +197,69 @@ func TestFXFixingCache_DropsRowsWhenThePolicySwitches(t *testing.T) {
 	reader.mu.Lock()
 	reader.switched, reader.dbBinding = true, map[string]timescale.FXFixingBinding{}
 	reader.mu.Unlock()
-	if _, err := c.bind(ctx, []string{"BRL"}, e); !errors.Is(err, errFXLegMissing) {
+	if _, err := c.bind(ctx, c.currentPolicy(), []string{"BRL"}, e); !errors.Is(err, errFXLegMissing) {
 		t.Fatalf("after the switch: err = %v, want the store's miss, not the held vendor row", err)
 	}
 	waitLoaded(t, c)
 	if db, loads := reader.reads(); db != 2 || loads != 2 || !reader.loads[1].IsZero() {
 		t.Errorf("after the switch: db=%d loads=%d after=%v, want 2/2 and a full reload", db, loads, reader.loads)
+	}
+}
+
+// straddlingFixings switches policy after the first time it is asked, so a request that reads the policy more than once sees
+// both sides of switch_at. Binding honours the policy it is given, as the store's does.
+type straddlingFixings struct {
+	countingFixings
+	asked int
+	under []timescale.FXReadPolicy
+}
+
+func (f *straddlingFixings) FXReadPolicy() timescale.FXReadPolicy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	if f.asked > 2 { // the cache's construction reads it once, the request's first read is the second
+		return timescale.FXReadPolicyFor("frankfurter")
+	}
+	return timescale.FXReadPolicy{}
+}
+
+func (f *straddlingFixings) FXFixingAtOrBeforeUnder(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time, maxAge time.Duration) (map[string]timescale.FXFixingBinding, error) {
+	f.mu.Lock()
+	f.under = append(f.under, p)
+	f.mu.Unlock()
+	if p.Active() {
+		return map[string]timescale.FXFixingBinding{}, nil
+	}
+	return f.FXFixingAtOrBefore(ctx, tickers, e, maxAge)
+}
+
+func (*straddlingFixings) FXSourcePolicies(context.Context) ([]domain.FXSourcePolicy, error) {
+	return []domain.FXSourcePolicy{{
+		Ticker: "EUR", EffectiveFrom: time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC), Kind: "provider",
+		RateKind: fxRateKindReference, Confidence: "normal",
+	}}, nil
+}
+
+// TestBindFXFixings_OnePolicyPerRequest: a request that starts before switch_at binds and labels its legs under the policy it
+// read first. The hourly vendor's row it bound is served under the hourly rule, never labelled with a daily value date.
+func TestBindFXFixings_OnePolicyPerRequest(t *testing.T) {
+	row := fixingRow("EUR", timescale.FXGrainHour, time.Date(2026, 12, 6, 20, 0, 0, 0, time.UTC), "0.95", 0)
+	reader := &straddlingFixings{countingFixings: countingFixings{
+		dbBinding: map[string]timescale.FXFixingBinding{"EUR": {FXFixing: row, Resolution: timescale.FXResolutionHourly}},
+	}}
+	s := &Server{fxFixings: newFXFixingCache(reader, slog.New(slog.NewTextHandler(io.Discard, nil)), 76*time.Hour)}
+	legs, err := s.bindFXFixings(context.Background(), []string{"EUR"}, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("bindFXFixings: %v", err)
+	}
+	if leg := legs["EUR"]; leg.Source != "massive" || leg.basis != nil {
+		t.Errorf("EUR leg = %+v basis %+v, want the vendor row under the hourly rule with no daily label", leg.FXFixingBinding, leg.basis)
+	}
+	for _, p := range reader.under {
+		if p.Active() {
+			t.Errorf("bound under the daily policy %+v, want only the request's first-read policy", p)
+		}
 	}
 }
 

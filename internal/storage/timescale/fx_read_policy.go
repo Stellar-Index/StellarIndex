@@ -92,6 +92,21 @@ func (p FXReadPolicy) excluded() []string {
 	return p.Excluded
 }
 
+// fxDailyFixingSources are the labels the daily primary writes to fx_fixings, pegs on its anchors included.
+var fxDailyFixingSources = []string{
+	"frankfurter", "frankfurter-historical", "fx-peg", "frankfurter+fx-peg", "frankfurter-historical+fx-peg",
+}
+
+// fixingsExcluded is [FXReadPolicy.excluded] for fx_fixings. The hourly rule also excludes the daily primary's rows, so rows
+// staged before forex.switch_at, or left behind by a rollback, never bind under it; before the switch no such row could bind
+// anyway, so its answers are unchanged.
+func (p FXReadPolicy) fixingsExcluded() []string {
+	if p.Active() {
+		return p.excluded()
+	}
+	return fxDailyFixingSources
+}
+
 // quotesExcluded is [FXReadPolicy.excluded] for fx_quotes, matched against the source with NULL read as the empty string: an
 // unattributed row is excluded with the label it reads as.
 func (p FXReadPolicy) quotesExcluded() []string {
@@ -148,7 +163,7 @@ func (p FXReadPolicy) SelectFXFixing(rows []FXFixing, cutoff time.Time, maxAge t
 	found := false
 	for _, r := range rows {
 		eff := r.Effective()
-		if eff.After(cutoff) || !eff.After(cutoff.Add(-p.MaxAgeFor(r.Grain, maxAge))) || p.IsExcluded(r.Source) {
+		if eff.After(cutoff) || !eff.After(cutoff.Add(-p.MaxAgeFor(r.Grain, maxAge))) || slices.Contains(p.fixingsExcluded(), r.Source) {
 			continue
 		}
 		if !found || fixingOutranks(r, best) {

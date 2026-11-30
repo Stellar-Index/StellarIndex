@@ -87,10 +87,10 @@ func (b *fxBasis) stamp(out *PriceSnapshot) {
 	out.FXValueDate, out.FXRateKind, out.FXConfidence = b.valueDate.Format(time.DateOnly), b.kind, b.confidence
 }
 
-// legPolicies reports whether the daily primary's read policy is in force and, when it is, the fx_source_policy rows. The rows
-// are read once and kept: policy changes only by migration, which a restart follows.
-func (c *fxFixingCache) legPolicies(ctx context.Context) (bool, []domain.FXSourcePolicy, error) {
-	if c.policyOf == nil || !c.policyOf().Active() {
+// legPolicies reports whether p, the request's read policy, is the daily primary's and, when it is, the fx_source_policy rows.
+// The rows are read once and kept: policy changes only by migration, which a restart follows.
+func (c *fxFixingCache) legPolicies(ctx context.Context, p timescale.FXReadPolicy) (bool, []domain.FXSourcePolicy, error) {
+	if !p.Active() {
 		return false, nil, nil
 	}
 	c.mu.Lock()

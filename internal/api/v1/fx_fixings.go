@@ -59,15 +59,28 @@ func newFXFixingCache(reader FXFixingReader, logger *slog.Logger, maxAge time.Du
 	return c
 }
 
-// followPolicyLocked drops every held row when the reader's policy has changed since they were loaded, so no row the new
-// policy excludes is answered from memory.
-func (c *fxFixingCache) followPolicyLocked() {
+// currentPolicy is the reader's policy now; a request reads it once and binds and labels every leg under it.
+func (c *fxFixingCache) currentPolicy() timescale.FXReadPolicy {
 	if c.policyOf == nil {
-		return
+		return timescale.FXReadPolicy{}
 	}
-	if p := c.policyOf(); !p.Equal(c.policy) {
-		c.policy, c.rows, c.loadedAt, c.floor = p, nil, time.Time{}, time.Time{}
+	return c.policyOf()
+}
+
+// followPolicyLocked drops every held row when p differs from the policy they were loaded under, so no row the new policy
+// excludes is answered from memory. A request still holding the policy from before a switch reads the store instead.
+func (c *fxFixingCache) followPolicyLocked(p timescale.FXReadPolicy) bool {
+	if c.policyOf != nil {
+		if cur := c.policyOf(); !cur.Equal(c.policy) {
+			c.policy, c.rows, c.loadedAt, c.floor = cur, nil, time.Time{}, time.Time{}
+		}
 	}
+	return p.Equal(c.policy)
+}
+
+// policyBinder is the store's binding under a caller's policy; *timescale.Store satisfies it.
+type policyBinder interface {
+	FXFixingAtOrBeforeUnder(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time, maxAge time.Duration) (map[string]timescale.FXFixingBinding, error)
 }
 
 // lookback is the oldest effective time any binding may have: the longer of the two grain limits.
@@ -81,11 +94,17 @@ func (c *fxFixingCache) horizon() time.Duration {
 
 // bind returns every ticker's binding at bucket end e, or errFXLegMissing
 // when any one has none.
-func (c *fxFixingCache) bind(ctx context.Context, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, error) {
-	if out, ok := c.fromMemory(tickers, e); ok { //nolint:contextcheck // the refresh it may start must outlive this request
+func (c *fxFixingCache) bind(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, error) {
+	if out, ok := c.fromMemory(p, tickers, e); ok { //nolint:contextcheck // the refresh it may start must outlive this request
 		return out, nil
 	}
-	out, err := c.reader.FXFixingAtOrBefore(ctx, tickers, e, c.maxAge)
+	var out map[string]timescale.FXFixingBinding
+	var err error
+	if pb, ok := c.reader.(policyBinder); ok {
+		out, err = pb.FXFixingAtOrBeforeUnder(ctx, p, tickers, e, c.maxAge)
+	} else {
+		out, err = c.reader.FXFixingAtOrBefore(ctx, tickers, e, c.maxAge)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -99,10 +118,12 @@ func (c *fxFixingCache) bind(ctx context.Context, tickers []string, e time.Time)
 
 // fromMemory answers only when E <= L and E's whole lookback lies above the held floor; a ticker with no held row reads the
 // store (it owns the daily arm and the era-gap decision).
-func (c *fxFixingCache) fromMemory(tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, bool) {
+func (c *fxFixingCache) fromMemory(p timescale.FXReadPolicy, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.followPolicyLocked()
+	if !c.followPolicyLocked(p) {
+		return nil, false
+	}
 	if c.loadedAt.IsZero() || e.After(c.loadedAt) {
 		c.refreshLocked()
 		return nil, false
@@ -205,11 +226,16 @@ func (s *Server) bindFXFixings(ctx context.Context, tickers []string, e time.Tim
 	if s.fxFixings == nil {
 		return nil, errFXLegMissing
 	}
-	bound, err := s.fxFixings.bind(ctx, tickers, e)
+	return s.bindFXFixingsUnder(ctx, s.fxFixings.currentPolicy(), tickers, e)
+}
+
+// bindFXFixingsUnder is [Server.bindFXFixings] under p, the policy the request read once.
+func (s *Server) bindFXFixingsUnder(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time) (map[string]fxLeg, error) {
+	bound, err := s.fxFixings.bind(ctx, p, tickers, e)
 	if err != nil {
 		return nil, err
 	}
-	daily, policies, err := s.fxFixings.legPolicies(ctx)
+	daily, policies, err := s.fxFixings.legPolicies(ctx, p)
 	if err != nil {
 		return nil, err
 	}

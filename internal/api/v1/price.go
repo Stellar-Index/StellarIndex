@@ -1386,6 +1386,12 @@ func (s *Server) tryUSDAnchoredFiatCross(
 	if quote.Code == "USD" {
 		return PriceSnapshot{}, nil, false, false, nil
 	}
+	if legs, daily, err := s.tipDailyLegs(ctx, []string{quote.Code}); daily {
+		if err != nil {
+			return PriceSnapshot{}, nil, false, false, err
+		}
+		return s.tipDailyUSDAnchored(ctx, asset, quote, legs[quote.Code])
+	}
 	if s.Currencies == nil {
 		return PriceSnapshot{}, nil, false, false, nil
 	}
@@ -1926,6 +1932,19 @@ func (s *Server) declaredPegSnapshot(asset, quote canonical.Asset) PriceSnapshot
 func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.Asset) (PriceSnapshot, []string, bool, error) {
 	if asset.Type != canonical.AssetFiat || quote.Type != canonical.AssetFiat {
 		return PriceSnapshot{}, nil, false, nil
+	}
+	tickers := make([]string, 0, 2)
+	for _, code := range []string{asset.Code, quote.Code} {
+		if code != "USD" {
+			tickers = append(tickers, code)
+		}
+	}
+	if legs, daily, err := s.tipDailyLegs(ctx, tickers); daily {
+		if err != nil {
+			return PriceSnapshot{}, nil, false, err
+		}
+		out, sources, ok := tipDailyFiatCross(asset, quote, legs)
+		return out, sources, ok, nil
 	}
 	if s.Currencies == nil {
 		return PriceSnapshot{}, nil, false, nil

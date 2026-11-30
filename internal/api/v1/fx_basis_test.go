@@ -116,6 +116,25 @@ func TestPriceClosedFX_DailyRatesCarryTheirBasis(t *testing.T) {
 		}
 	}
 
+	// The tip under the daily primary converts at the newest committed reference rate and carries the same label; a withheld
+	// currency is withheld there too, and the live snapshot (panickingCurrencies) is never read.
+	tipWant := func(path, date, kind, confidence string) {
+		t.Helper()
+		row := read(path)
+		if row.FXValueDate == nil || *row.FXValueDate != date || row.FXRateKind == nil || *row.FXRateKind != kind ||
+			row.FXConfidence == nil || *row.FXConfidence != confidence {
+			t.Errorf("%s: basis %+v, want %s/%s/%s", path, row, date, kind, confidence)
+		}
+	}
+	tipWant("/v1/price/tip?asset=fiat:EUR&quote=fiat:USD", d, "reference", "normal")
+	tipWant("/v1/price/tip?asset=native&quote=fiat:EUR", d, "reference", "normal")
+	tipWant("/v1/price/tip?asset=fiat:EUR&quote=fiat:CDF", older, "reference", "disputed")
+	for _, path := range []string{"/v1/price/tip?asset=fiat:JMD&quote=fiat:USD", "/v1/price/tip?asset=native&quote=fiat:JMD"} {
+		if status, body := getBody(t, ts.URL+path); status != http.StatusNotFound {
+			t.Errorf("%s: want JMD withheld on the tip, got %d: %s", path, status, body)
+		}
+	}
+
 	fixings.active = false
 	hourly := v1.New(v1.Options{
 		Prices:     closedLegReader("0.3", time.Now().UTC().Truncate(time.Minute)),
