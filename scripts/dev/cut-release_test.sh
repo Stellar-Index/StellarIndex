@@ -399,6 +399,36 @@ test_sla_proof_override_with_reason_passes() {
   echo "PASS: cut-release.sh proceeds past NOT PROVEN with an echoed override reason"
 }
 
+# test_sla_proof_tolerated_miss_passes: a NOT PROVEN proof whose record shows a
+# single small latency miss clears the gate (rc 3) with a WARN naming it.
+test_sla_proof_tolerated_miss_passes() {
+  local TMP out status today
+  TMP="$(mktemp -d)"
+  TMP="$(cd "$TMP" && pwd -P)"
+  trap 'rm -rf "$TMP"' RETURN
+  _sla_fixture_setup "$TMP"
+  today="$(_sla_days_ago 0)"
+  cp "$REPO_ROOT/docs/operations/sla-proof-2026-11-29.md" "$TMP/repo/docs/operations/sla-proof-${today}.md"
+  python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); r["document"] = sys.argv[3]; json.dump(r, open(sys.argv[2], "w"))' \
+    "$REPO_ROOT/docs/operations/sla-proof-2026-11-29.json" \
+    "$TMP/repo/docs/operations/sla-proof-${today}.json" "sla-proof-${today}.md"
+  git -C "$TMP/repo" add docs/operations
+  git -C "$TMP/repo" commit --quiet -m "tolerable proof"
+  git -C "$TMP/repo" push --quiet origin main
+
+  out="$(cd "$TMP/repo" && env -u SLA_PROOF_OVERRIDE_REASON PATH="$TMP/bin:$PATH" GIT_TERMINAL_PROMPT=0 \
+    bash "$SCRIPT" v0.0.1 --dry-run </dev/null 2>&1)"
+  status=$?
+  if [[ "$status" -ne 0 ]] || ! grep -q '\[--dry-run\] would run:' <<<"$out" \
+    || ! grep -q 'WARN: .*diagnostics-cursors p95 worst-run 204.8 ms > 200 ms bound' <<<"$out"; then
+    echo "FAIL: a tolerable NOT PROVEN proof did not pass with a WARN (status=$status)" >&2
+    echo "--- output ---" >&2
+    echo "$out" >&2
+    return 1
+  fi
+  echo "PASS: cut-release.sh proceeds past a tolerable latency miss with a WARN"
+}
+
 # test_full_ci_dispatched_beside_prepush: a real cut starts the full ci.yml run
 # release.yml needs before prepush; --dry-run starts nothing.
 test_full_ci_dispatched_beside_prepush() {
@@ -444,6 +474,7 @@ test_sla_proof_fail_verdict_blocks_cut || overall_fail=1
 test_sla_proof_not_proven_blocks_cut || overall_fail=1
 test_sla_proof_blank_override_blocks_cut || overall_fail=1
 test_sla_proof_override_with_reason_passes || overall_fail=1
+test_sla_proof_tolerated_miss_passes || overall_fail=1
 test_mktemp_template_is_portable || overall_fail=1
 test_full_ci_dispatched_beside_prepush || overall_fail=1
 exit "$overall_fail"

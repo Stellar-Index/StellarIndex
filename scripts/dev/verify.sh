@@ -300,6 +300,7 @@ echo "=== Main-CI-health decision-core self-test ===" && ./scripts/ci/check-main
 echo "=== SLA-evidence decision-core + k6-weekly wiring self-test ===" && ./scripts/ci/check-sla-evidence-test.sh
 echo "=== SLA proof renderer self-test ===" && ./scripts/ci/render-sla-proof-test.sh
 echo "=== SLA proof from probe-aggregate self-test ===" && bash scripts/ops/sla-proof-from-probe-test.sh
+echo "=== SLA proof release gate self-test ===" && ./scripts/ci/sla-proof-release-gate-test.sh
 echo "=== deploy/systemd authority ===" && bash ./scripts/ci/lint-deploy-systemd-authority.sh
 echo "=== systemd flag-hatch word-split ===" && ./scripts/ci/lint-systemd-flag-hatch.sh
 echo "=== systemd flag-hatch word-split self-test ===" && ./scripts/ci/lint-systemd-flag-hatch-test.sh

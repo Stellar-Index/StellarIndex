@@ -18,9 +18,14 @@
 #   4. Tag exists neither locally nor on origin.
 #   5. CHANGELOG.md has a non-empty `## [vX.Y.Z] - YYYY-MM-DD` section
 #      (release.yml's auto-notes read it; empty means an empty release page).
-#   5b. Newest docs/operations/sla-proof-YYYY-MM-DD.md exists, is within
-#      SLA_PROOF_MAX_AGE_DAYS (default 45) and records `Verdict: PROVEN`, unless
-#      SLA_PROOF_OVERRIDE_REASON gives a non-empty reason (echoed to the output).
+#   5b. Newest docs/operations/sla-proof-YYYY-MM-DD.md exists and is within
+#      SLA_PROOF_MAX_AGE_DAYS (default 45), and either records `Verdict: PROVEN`
+#      or is NOT PROVEN only through latency misses its JSON record shows to be
+#      tolerable: every availability row held, each missed p95/p99 row was over
+#      target for at most 1.0 % of the window, no missed endpoint also missed in
+#      the preceding proof, and the window is clean (printed as a WARN). Any
+#      other verdict refuses unless SLA_PROOF_OVERRIDE_REASON gives a non-empty
+#      reason (echoed). Rule: scripts/ci/sla-proof-release-gate.py.
 #   5c. Dispatch the full ci.yml run release.yml requires on this commit, so it
 #      runs beside prepush rather than after the tag push (skipped by --dry-run).
 #   6. `make prepush` (the push clearance; container profile with Docker,
@@ -67,6 +72,9 @@ if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$
   echo "ERR: '$TAG' does not match SemVer vX.Y.Z[-prerelease][+build]" >&2
   exit 1
 fi
+
+# Resolved before the cd: the gate travels with this script, not with the tree.
+SLA_GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ci" && pwd)/sla-proof-release-gate.py"
 
 cd "$(git rev-parse --show-toplevel)"
 
@@ -161,57 +169,17 @@ if [[ -z "$(printf '%s' "$changelog_section" | tr -d '[:space:]')" ]]; then
   exit 1
 fi
 
-# Step 5b — SLA-proof freshness and verdict. Refuses the cut if the newest
-# dated report (not sla-proof-procedure.md, the recipe) is missing, older than
-# the window, or records any verdict but PROVEN: the probe generator never
-# writes FAIL, so its breach reads NOT PROVEN. Same glob
-# and date idiom as scripts/ci/check-sla-evidence.sh, deliberately not called:
-# its K6/prom readiness gating is a CI-scheduling question, not a cut-safety one.
-sla_proof_max_age_days="${SLA_PROOF_MAX_AGE_DAYS:-45}"
-newest_sla_proof=""
-newest_sla_date=""
-for f in docs/operations/sla-proof-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
-  [[ -e "$f" ]] || continue
-  d="$(basename "$f")"
-  d="${d#sla-proof-}"
-  d="${d%.md}"
-  # ISO-8601 dates sort lexicographically, so > is a date comparison here.
-  if [[ -z "$newest_sla_date" || "$d" > "$newest_sla_date" ]]; then
-    newest_sla_date="$d"
-    newest_sla_proof="$f"
-  fi
-done
-
-if [[ -z "$newest_sla_proof" ]]; then
-  echo "ERR: no docs/operations/sla-proof-<YYYY-MM-DD>.md report found — cut one first (docs/operations/sla-proof-procedure.md)." >&2
+# Step 5b — the newest dated SLA proof. The rule (header of
+# scripts/ci/sla-proof-release-gate.py, unit-tested by its -test.sh) lives in
+# one program; its rc is 0 pass, 3 pass with a printed warning, anything else
+# refuses. Not check-sla-evidence.sh: its K6/prom readiness gating is a
+# CI-scheduling question, not a cut-safety one.
+sla_gate_rc=0
+python3 "$SLA_GATE" --dir docs/operations \
+  --max-age-days "${SLA_PROOF_MAX_AGE_DAYS:-45}" || sla_gate_rc=$?
+if [[ "$sla_gate_rc" -ne 0 && "$sla_gate_rc" -ne 3 ]]; then
   exit 1
 fi
-
-# Portable ISO date -> epoch (GNU and BSD date differ).
-sla_to_epoch() {
-  date -u -d "$1" +%s 2>/dev/null || date -u -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null || echo 0
-}
-sla_proof_epoch="$(sla_to_epoch "$newest_sla_date")"
-if [[ "$sla_proof_epoch" -eq 0 ]]; then
-  echo "ERR: ${newest_sla_proof} has an unparseable date '${newest_sla_date}'." >&2
-  exit 1
-fi
-sla_proof_age_days=$(( ($(date -u +%s) - sla_proof_epoch) / 86400 ))
-if (( sla_proof_age_days > sla_proof_max_age_days )); then
-  echo "ERR: newest SLA proof ${newest_sla_proof} is ${sla_proof_age_days} day(s) old (max ${sla_proof_max_age_days}) — cut a fresh one first." >&2
-  exit 1
-fi
-sla_verdict="$(sed -n 's/^\*\*Verdict: \(.*\)\.\*\*$/\1/p' "$newest_sla_proof")"
-sla_verdict="${sla_verdict%%$'\n'*}"
-if [[ "$sla_verdict" != "PROVEN" ]]; then
-  sla_override="${SLA_PROOF_OVERRIDE_REASON:-}"
-  if [[ -z "${sla_override//[[:space:]]/}" ]]; then
-    echo "ERR: newest SLA proof ${newest_sla_proof} records Verdict: ${sla_verdict:-<none>}, not PROVEN — the SLA was not shown to hold (the weekly probe writes NOT PROVEN for a breach too). Fix it and cut a fresh proof, or set SLA_PROOF_OVERRIDE_REASON='<why this release ships anyway>'." >&2
-    exit 1
-  fi
-  echo "WARN: newest SLA proof ${newest_sla_proof} records Verdict: ${sla_verdict:-<none>}; cutting anyway under SLA_PROOF_OVERRIDE_REASON: ${sla_override}" >&2
-fi
-echo "  OK (${newest_sla_proof}, ${sla_proof_age_days}d old)"
 
 # Step 5c — release.yml waits for a full ci.yml run on the tagged commit and
 # starts one if none exists; starting it here overlaps it with prepush. Best
