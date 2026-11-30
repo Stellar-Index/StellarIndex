@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const configCheckValid = `
@@ -92,6 +93,39 @@ config_check_key_from_a_newer_release = "SEAL_VALUE_MUST_NOT_PRINT"
 	t.Run("missing -config is a failure", func(t *testing.T) {
 		if code, _, _ := runConfigCheck(t); code == 0 {
 			t.Fatal("exit 0 with no -config")
+		}
+	})
+
+	t.Run("forex switch_at adoption", func(t *testing.T) {
+		configCheckNow = func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+		t.Cleanup(func() { configCheckNow = time.Now })
+		forex := func(primary, at string) string {
+			return configCheckValid + "\n[forex]\nprimary = \"" + primary + "\"\nswitch_at = \"" + at + "\"\n"
+		}
+		past, future := forex("frankfurter", "2026-12-01T00:00:00Z"), forex("frankfurter", "2026-12-07T00:00:00Z")
+		absent := filepath.Join(t.TempDir(), "absent.toml")
+		for _, tc := range []struct {
+			name, next, live string
+			ok               bool
+		}{
+			{"first adoption of a future instant", future, forex("massive", ""), true},
+			{"first adoption of a past instant", past, forex("massive", ""), false},
+			{"another host's past instant on a host that set a different one", past, forex("frankfurter", "2026-12-07T00:00:00Z"), false},
+			{"restart after the instant it adopted in time", past, past, true},
+			{"rollback to the hourly feed", forex("massive", ""), past, true},
+			{"a host with no live config yet", past, "", true},
+		} {
+			livePath := absent
+			if tc.live != "" {
+				livePath = writeConfigCheckFile(t, tc.live)
+			}
+			code, _, stderr := runConfigCheck(t, "-config", writeConfigCheckFile(t, tc.next), "-live", livePath)
+			if (code == 0) != tc.ok {
+				t.Errorf("%s: exit %d (%s), want ok=%v", tc.name, code, stderr, tc.ok)
+			}
+		}
+		if code, _, _ := runConfigCheck(t, "-config", writeConfigCheckFile(t, past)); code != 0 {
+			t.Error("without -live a past instant is refused; the daemons accept it on restart")
 		}
 	})
 

@@ -221,10 +221,10 @@ func TestAnsibleEnablesTiingoOnlyWithKey(t *testing.T) {
 	}
 }
 
-// TestAnsibleForexStanza_RefusesTheDailyPrimaryWithoutASwitch: the role renders the daily primary by default, and the rendered
-// file loads only once a switch instant is set, so config-check keeps the live file on a host that has not set one. The
-// rollback value loads without one.
-func TestAnsibleForexStanza_RefusesTheDailyPrimaryWithoutASwitch(t *testing.T) {
+// TestAnsibleForexStanza_OptsInWithTheSwitch: a host without stellarindex_forex_switch_at renders the hourly primary and
+// loads, so the template task passes and nothing changes; setting the switch renders the daily primary at that instant; an
+// explicit primary (the rollback) wins.
+func TestAnsibleForexStanza_OptsInWithTheSwitch(t *testing.T) {
 	root := filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node")
 	raw, err := os.ReadFile(filepath.Join(root, "templates", "stellarindex.toml.j2"))
 	if err != nil {
@@ -234,33 +234,42 @@ func TestAnsibleForexStanza_RefusesTheDailyPrimaryWithoutASwitch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read defaults: %v", err)
 	}
-	if !regexp.MustCompile(`(?m)^stellarindex_forex_primary: frankfurter$`).Match(defaults) ||
-		regexp.MustCompile(`(?m)^stellarindex_forex_switch_at:`).Match(defaults) {
-		t.Fatal("role defaults: want stellarindex_forex_primary: frankfurter and no stellarindex_forex_switch_at value")
+	if regexp.MustCompile(`(?m)^stellarindex_forex_(primary|switch_at):`).Match(defaults) {
+		t.Fatal("role defaults: want neither stellarindex_forex_primary nor stellarindex_forex_switch_at set, so the switch is opt-in")
 	}
+	const primaryExpr = "{{ stellarindex_forex_primary | default('frankfurter' if stellarindex_forex_switch_at is defined else 'massive') }}"
 	stanza := tomlStanza(string(raw), "[forex]")
+	if !strings.Contains(stanza, primaryExpr) {
+		t.Fatalf("[forex] stanza does not render the primary as this test expects:\n%s", stanza)
+	}
 	cases := []struct {
-		primary, switchAt string
-		ok                bool
+		name, primaryVar, switchAt, wantPrimary string
 	}{
-		{"frankfurter", "", false},
-		{"frankfurter", "2026-12-07T00:00:00Z", true},
-		{"massive", "", true},
+		{"no inventory vars", "", "", "massive"},
+		{"switch set", "", "2026-12-07T00:00:00Z", "frankfurter"},
+		{"rollback with the switch still set", "massive", "2026-12-07T00:00:00Z", "massive"},
 	}
 	for _, c := range cases {
+		primary := c.primaryVar
+		if primary == "" {
+			primary = "massive"
+			if c.switchAt != "" {
+				primary = "frankfurter"
+			}
+		}
 		rendered := strings.NewReplacer(
-			"{{ stellarindex_forex_primary }}", c.primary,
+			primaryExpr, primary,
 			"{{ stellarindex_forex_switch_at | default('') }}", c.switchAt,
 		).Replace(stanza)
 		if strings.Contains(rendered, "{{") {
 			t.Fatalf("[forex] stanza has an expression this test does not render:\n%s", rendered)
 		}
 		cfg, err := config.LoadReader(strings.NewReader(rendered), "stellarindex.toml.j2:forex")
-		if (err == nil) != c.ok {
-			t.Fatalf("primary %q switch_at %q: load err = %v, want ok=%v", c.primary, c.switchAt, err, c.ok)
+		if err != nil {
+			t.Fatalf("%s: load err = %v", c.name, err)
 		}
-		if c.ok && (cfg.Forex.Primary != c.primary || cfg.Forex.SwitchAt != c.switchAt) {
-			t.Errorf("rendered %+v, want primary %q switch_at %q", cfg.Forex, c.primary, c.switchAt)
+		if cfg.Forex.Primary != c.wantPrimary || cfg.Forex.SwitchAt != c.switchAt {
+			t.Errorf("%s: rendered %+v, want primary %q switch_at %q", c.name, cfg.Forex, c.wantPrimary, c.switchAt)
 		}
 	}
 }

@@ -568,12 +568,12 @@ enabled = {{ 'true' if stellarindex_lending_emissions_rollup_enabled | default(f
 [lending_health]
 enabled = {{ 'true' if stellarindex_lending_health_enabled | default(false) | bool else 'false' }}
 
-# Forex primary (role defaults: stellarindex_forex_primary, stellarindex_forex_switch_at).
-# The daily reference rates take effect at switch_at, a UTC midnight that is in the future
-# at deploy time and the same on every host. While it is unset, config-check refuses this
-# render and the live file is kept. Rollback: stellarindex_forex_primary: massive, restart.
+# Forex primary (role defaults: stellarindex_forex_switch_at, stellarindex_forex_primary).
+# Opt-in: without stellarindex_forex_switch_at the primary is massive. With it, the daily
+# reference rates take effect at switch_at, a UTC midnight set on every host before it
+# passes. Rollback: stellarindex_forex_primary: massive, restart.
 [forex]
-primary   = "{{ stellarindex_forex_primary }}"
+primary   = "{{ stellarindex_forex_primary | default('frankfurter' if stellarindex_forex_switch_at is defined else 'massive') }}"
 switch_at = "{{ stellarindex_forex_switch_at | default('') }}"
 
 # Phase 2 freeze threshold (ADR-0019).

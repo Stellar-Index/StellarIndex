@@ -52,7 +52,8 @@
     owner: root
     group: root
     mode: "0644"
-    validate: "{{ (stellarindex_toml_bin_dir ~ '/stellarindex-ops config-check -config %s') if stellarindex_toml_gate.stdout == 'validate' else omit }}"
+    # -live: a forex.switch_at already past is accepted only when the live file carries it (config.ForexConfig.CheckAdoption).
+    validate: "{{ (stellarindex_toml_bin_dir ~ '/stellarindex-ops config-check -config %s -live ' ~ (stellarindex_toml_dest | quote)) if stellarindex_toml_gate.stdout == 'validate' else omit }}"
   diff: false
   notify:
     - Restart stellarindex-indexer
