@@ -185,6 +185,24 @@ func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	build := func(w http.ResponseWriter) { s.buildChart(w, r, pair, tfRaw, tf, gran, priceType, from) }
+	// market_cap judges the asset's liquidity and the catalogue's supply as they stand now, so it is built every time. The
+	// cache sits after the scam gate and the rate-limit charge, so a replay is gated and charged as a build is.
+	if priceType == "market_cap" {
+		build(w)
+		return
+	}
+	expiry := func(at time.Time, servedGran string) time.Time {
+		return chartBodyExpiry(at, pair, servedGran, tf.Duration, priceType == "twap")
+	}
+	s.serveChartCached(w, r, s.chartCache, chartCacheKey(pair, tfRaw, gran, priceType), expiry, build)
+}
+
+// buildChart builds and writes one /v1/chart series once handleChart has parsed, gated and charged the request.
+func (s *Server) buildChart(
+	w http.ResponseWriter, r *http.Request, pair canonical.Pair,
+	tfRaw string, tf chartTimeframeSpec, gran, priceType string, from time.Time,
+) {
 	// Dispatch to specialised handlers when the request shape calls
 	// for it; fall through to the default vwap-on-prices_1m path
 	// when no specialisation matches.
