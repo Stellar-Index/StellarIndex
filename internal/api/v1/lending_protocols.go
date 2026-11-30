@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
@@ -141,7 +142,16 @@ func (s *Server) handleLendingProtocols(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), maxHandlerBudget)
 	defer cancel()
-	b, _, cacheStale, err := s.lendingProtocolsCache.get(ctx, "lending_protocols", "all", s.buildLendingProtocols)
+	get, build := s.lendingProtocolsCache.get, s.buildLendingProtocols
+	if isPrewarmRequest(r) {
+		// Rebuilt every prewarm pass, and the rebuild awaits any expired pool entry it reads, so a reader between passes on
+		// this little-read route gets a value inside its fresh window built from inputs inside theirs.
+		get = s.lendingProtocolsCache.refresh
+		build = func(ctx context.Context) (lendingProtocolsBuild, error) {
+			return s.buildLendingProtocols(withAwaitRefresh(ctx))
+		}
+	}
+	b, _, cacheStale, err := get(ctx, "lending_protocols", "all", build)
 	var partial *lendingProtocolsPartial
 	if errors.As(err, &partial) {
 		b, err = partial.build, nil
@@ -152,7 +162,22 @@ func (s *Server) handleLendingProtocols(w http.ResponseWriter, r *http.Request) 
 	}
 	flags := b.flags
 	flags.Stale = flags.Stale || cacheStale
+	noteLendingProtocolsCause(ctx, flags, s.lendingProtocolsCache.lastGood("all", cacheFillBudget))
 	writeEnvelope(w, Envelope{Data: b.stats, AsOf: b.asOf, Flags: flags})
+}
+
+// noteLendingProtocolsCause names why a protocols body is degraded: a build is degraded only by a failed read or a lower-bound
+// total (partial_read), and lastGood names a last-good copy's cause; a stale input is source_stale.
+func noteLendingProtocolsCause(ctx context.Context, flags Flags, lastGood string) {
+	if flags.Degraded {
+		obs.NoteDegradedCause(ctx, obs.DegradedPartialRead)
+	}
+	if lastGood != "" {
+		obs.NoteDegradedCause(ctx, lastGood)
+	}
+	if flags.Stale {
+		obs.NoteDegradedCause(ctx, obs.DegradedSourceStale)
+	}
 }
 
 // buildLendingProtocols reads every listed pool and both tokens; a failed read returns the build as a lendingProtocolsPartial.

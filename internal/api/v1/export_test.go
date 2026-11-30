@@ -23,6 +23,11 @@ func (s *Server) SetStreamTimingForTest(second, divergenceBudget time.Duration) 
 	s.streamSecondFor, s.tipDivergenceBudgetFor = second, divergenceBudget
 }
 
+// SetLendingClockForTest puts the protocols cache and the per-pool reserves cache it reads on now. Call before serving.
+func (s *Server) SetLendingClockForTest(now func() time.Time) {
+	s.lendingProtocolsCache.now, s.lendingReserves.now = now, now
+}
+
 // ValueBespokeKPIsForTest runs the serve-time USD valuation of a bespoke block's token KPIs.
 func (s *Server) ValueBespokeKPIsForTest(ctx context.Context, blk *timescale.BespokeBlock, out *ProtocolBespoke) {
 	s.valueBespokeKPIs(ctx, blk, out)

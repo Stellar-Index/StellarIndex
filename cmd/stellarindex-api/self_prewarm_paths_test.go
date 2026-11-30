@@ -13,6 +13,9 @@ import (
 // a price batch over the same assets, and each listing path is a /v1/assets query the listing handler keys on.
 func TestSelfPrewarmPaths_CoversDetailAndExplorerListings(t *testing.T) {
 	got := selfPrewarmPaths([]string{"USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"})
+	if got[0] != "/v1/lending/protocols" {
+		t.Errorf("pass starts with %q, want the lending protocols totals first", got[0])
+	}
 	for _, want := range []string{
 		"/v1/assets/native",
 		"/v1/assets/native?include_thin=true",

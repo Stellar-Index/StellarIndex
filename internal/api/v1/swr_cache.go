@@ -121,6 +121,25 @@ func (c *swrCache[V]) awaitRefresh(ctx context.Context, r lookupResult[V]) (V, t
 	return e.val, e.at, swrverdict.Stale(c.now().Sub(e.at), c.entryTTL(e.val), cacheFillBudget, e.refreshFailed), nil
 }
 
+// refresh is get for the self-prewarm: a filled key is rebuilt now, fresh or not, and waited for, so the prewarm's cadence
+// rather than reader traffic bounds the value's age. A key not yet filled is filled as get fills it.
+func (c *swrCache[V]) refresh(ctx context.Context, op, key string, upstream func(context.Context) (V, error)) (V, time.Time, bool, error) {
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	if !ok || e.at.IsZero() {
+		c.mu.Unlock()
+		return c.get(ctx, op, key, upstream)
+	}
+	if e.flight == nil {
+		e.flight, e.flightAt = make(chan struct{}), c.now()
+		//nolint:gosec,contextcheck // G118 / contextcheck: intentional detached fill — see runDetachedFill.
+		go runDetachedFill(c.logger, c.fillName, cacheFillBudget, e.flight, upstream, c.settle(op, key, e))
+	}
+	r := lookupResult[V]{refresh: e, flight: e.flight}
+	c.mu.Unlock()
+	return c.awaitRefresh(ctx, r)
+}
+
 // peek is get without the wait: where get would block on a first fill (starting it if none is in flight), peek reports a miss.
 func (c *swrCache[V]) peek(op, key string, upstream func(context.Context) (V, error)) (V, time.Time, bool, bool) {
 	r := c.lookup(op, key, upstream)
