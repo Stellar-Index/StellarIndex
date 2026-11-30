@@ -20,6 +20,41 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.149.0] - 2026-11-30
+
+Tested against Stellar protocol 27. Migration 0243 adds two columns to `price_source_contributions`, `truncated` (boolean, NOT NULL, default false) and `covered_from` (timestamptz, NULL unless truncated), taking the schema version from 242 to 243; existing rows read as not truncated. Migrations 0244–0248 add the daily-FX tables (`fx_observation_fetches`, `fx_observations`, `fx_source_policy` with its seed, `fx_quotes_archive`) and two nullable columns plus NOT VALID checks on `fx_fixings` (`binds_at`, `provider`), taking the schema version to 248; nothing reads them while `forex.primary` keeps its default. The new ClickHouse table `stellar.contract_invocations` is created by the lake sink when it opens, so no manual DDL is needed. No `pkg/*` break: every API change below is additive.
+
+### Added
+
+- **api:** `GET /v1/contracts/{id}/invocations` lists the calls whose callee is the contract, newest first, keyset-paged, with an optional `?function=` filter and `limit` 1-200 (default 50). `GET /v1/tx/{hash}/invocations` returns every call in one transaction as a flat pre-order list with `depth` and `call_path`. Both state their coverage, and the explorer renders each (#4494)
+- **storage:** the lake sink now rebuilds each Soroban operation's executed call tree from diagnostic events into the new `stellar.contract_invocations` table, failed transactions included, and counts transactions whose trace was cut short or missing (#4492)
+- **api:** `GET /v1/oracle/board` lists every market a public oracle published in the trailing 7 days, ordered by how many oracle sources cover it, each beside our `/v1/price` answer and the divergence in basis points. `/divergences` in the explorer renders it. The divergence worker, its alerts and its pair set are unchanged (#4495)
+- **api:** `GET /v1/protocol-incidents` and `GET /v1/protocol-incidents/{id}` serve a versioned registry of protocol incident records, filterable by `?protocol=` and `?contract=`. It opens with the YieldBlox pool oracle exploit and the Comet pool exploit, and the explorer renders both. `/v1/incidents` (our own outages) is unchanged (#4497)
+- **api:** `/v1/price` prices a `crypto:<TICKER>` that was unpriced, or priced only by a declared peg, from the ticker's one vetted Stellar issuance. The row echoes the ticker and carries `price_tier: stellar_issuance` and `issuance_asset_id`. A pair with no price keeps the price-not-found type and gains a `reason` of `no_observable_market` or `ambiguous_issuance` (#4502)
+- **api:** `GET /v1/oracle/streams` rows carry `first_seen_at` (omitted when the registry has no row, and a lower bound for a stream that predates it), plus `oracle_only: true` and `published_name` on `raw:<symbol>` rows we do not price. Existing fields and ordering are unchanged (#4505)
+- **api:** `/v1/rwa` takes a reference NAV directly from two issuers' public APIs (Spiko share classes, Etherfuse bonds), bound by exact contract or (code, issuer), converted to USD at a dated FX rate and credited to the issuer. An issuer NAV more than 20% from the series' previous value, dated in the future, or older than five days is refused; new statuses `reference_outside_listing_bound` and alert `stellarindex_issuer_nav_refused` (#4507).
+- **api:** three contract-identified RWA tokens (XAUm, deJTRSY, deJAAA) take their reference value from an on-chain oracle feed bound by contract address and pinned to one oracle source, and appear in `/v1/rwa/history`. A feed outside 3x of the listing price is refused; new statuses `reference_uncorroborated` and history reason `decimals_unavailable`. `/v1/rwa/history` now honours operator source exclusions for every member (#4508).
+- **api, storage, ops:** groundwork for daily central-bank FX reference rates behind `[forex] primary` (default unchanged, so served answers are the same): a daily rates client that keeps exact decimal text, per-currency source policy with dated pegs, binding-time selection on every fiat read path, a 124-hour age limit for daily rows, and the ops commands `fx-flip-check` and `fx-history-backfill -source frankfurter-v2` (dry run, resumable, archives each row before overwriting it) (#4509).
+
+### Changed
+
+- **api:** `/v1/price`, `/v1/price/batch` and SEP-40 `lastprice` now withhold a thin on-chain asset on the cached off-chain-quoted path (a Redis VWAP or a cross over it), the same verdict the asset listing applies. No default pair is affected; `include_thin=true` admits it with the thin-market fields (#4503)
+- **aggregator:** wide minutes are now read to the end in pages under a 150,000-row budget per target and window, shared by the target's stablecoin-proxy legs, instead of ten reads of at most 10,000 rows. The unresolved wide-minutes counter carries a `cause` label (#4496)
+- **aggregator:** a truncated window's coverage mark now reaches composites such as BTC/GBP and ETH/GBP, which no longer serve truncation as unknown, and `price_source_contributions` stores it in `truncated` and `covered_from` (#4498)
+- **ci:** `lint-lake-dedup` watches `stellar.contract_invocations` (#4493)
+- **deps:** the explorer npm minor/patch group, 16 updates, including next 16.4.6, eslint 10.15, vitest 5.1 and tailwindcss 4.3.5 (#4499)
+- **deps:** the pinned workflow actions minor/patch group, 5 updates, SHA pins kept (#4318)
+
+### Fixed
+
+- **ops:** `ch-backfill` stops at the first ledger that fails to extract and exits non-zero naming it, instead of printing a line and writing every later ledger. `ch-full-backfill.sh` resumes by re-running the window (#4504)
+- **explorer:** test-net pages no longer preload `/v1/price`, which returned 404 there on every load, and the archival-node preflight refuses an API bound off loopback while the trusted proxy CIDRs are loopback-only (#4501)
+- **api:** fiat/fiat crosses carry `price_type: reference_rate`; a cross whose tip FX leg is stale is withheld as `price-withheld` with reason `fx_leg_unavailable` instead of served (#4506).
+
+### Security
+
+- **deps:** the Go minor/patch group, 17 updates (pgx 5.13, go-redis 9.24, grpc 1.85, clickhouse-go and others), moves `golang.org/x/net` to v0.63.0 and `go-jose/v4` to v4.1.6, past the versions the vulnerability scan flags (#4500)
+
 ## [v0.148.0] - 2026-11-29
 
 Tested against Stellar protocol 27. Migration 0242 adds one new empty table, `oracle_stream_registry` (schema version 241 to 242; no existing table is touched, and an older binary ignores it). No `pkg/*` break (additive: `pkg/client` gains a `name` field on lending pools). No ClickHouse DDL change (`deploy/clickhouse/lending_state.sql` changes comments only). Operator step after deploy, on each host: stop `lending-state.timer` and run the scoped lending-state walk from each Comet pool's creation under `run-heavy-job.sh`: `ch-entry-history -lending-only -write -from 51499546 -lending-contract <Blend Comet pool>`, then `-from 65134030 -lending-contract <both BLNT Comet pools>` (runbook in `deploy/clickhouse/lending_state.sql`). A stopped run is re-run with the same command and resumes from its walk progress. Start the timer, then `-prove` must show a walked marker for all three pools. No interest step: no Comet pool feeds `lending_interest_hourly`. The Blend v2.1 and Pyth entries below each carry their own replay: `projector-replay -config PATH -source comet -from 64698888 -wait-timeout 12h -write`, then `-source blend -from 64698890 -wait-timeout 12h -write`, then `-source blend_backstop -from 64698891 -wait-timeout 12h -write` (each re-walks about 1M ledgers; a replay that still times out is recovered with `-refresh-only -from <its -from> -refresh-to <tip> -write`, never re-run; only if the `blend_backstop` reconcile still reports missing rows, `projector-replay -config PATH -source blend_backstop -from 51499546 -wait=false -write`, which rewinds the live cursor and re-projects about 15M ledgers); with `lending-state.timer` stopped, `ch-entry-history -lending-only -from 64698888 -lending-contract CASYAKK3… -write`, then `-from 64698888 -lending-contract CBAKAZUE…,CCS4AZ5O… -write`, then `-from 51499546 -lending-contract CAQQR5SW… -write`, then `-prove -from 51499546`, then the armed redo `-interest-only -from 64698888 -write`, then start the timer; once after this release, walk each earlier Comet pool alone from creation with `-from <creation> -lending-contract <pool> -write`: 51499546 `CAS3FL6T…`, 65134030 `CDQMIKIH…`, 65134032 `CA5HX3D4…` (full ids in `docs/protocols/blend.md`); and for Pyth `stellarindex-ops projector-replay -config /etc/stellarindex.toml -source pyth-onchain -from 65527036 -write`.
@@ -98,27 +133,4 @@ Tested against Stellar protocol 27. Migration 0240 (schema version 240): two new
 ### Fixed
 
 - **api:** a token-decimals read that fails is no longer served or stored as `decimals_unknown`. It now reads `price_read_failed`, the response is degraded and not cached, and the lending revenue rollup leaves the day unstored and retries it. Affects `/v1/lending/pools/{pool}/revenue`, `/reserves`, reserve and pool history, backstop and auction USD, `/emissions`, and the TVL exclusion on `/v1/lending/protocols`. Reserve history reads the scale once, so a null `decimals` can no longer sit beside an exact USD value. Revenue rows already stored with a false `decimals_unknown` are rewritten by the daily sweep within a day; `stellarindex_lending_revenue_rollup_sweep_mismatch` may raise its ticket during that period, where it means a stored row was corrected (#4457).
-
-## [v0.144.0] - 2026-11-27
-
-Tested against Stellar protocol 27. No migration (schema version stays 239). No `pkg/*` break. No ClickHouse DDL change. No API contract change: several responses now carry the correct UTC day or month where a non-UTC ClickHouse server zone shifted it.
-
-### Added
-
-- **ci:** `scripts/ci/lint-ch-day-zone.sh` fails a ClickHouse read that takes its calendar day from the server's time zone (zone-less `today()`, `yesterday()`, a calendar function of `now()`, `toDateTime()` of a Date); `chzone:ok <reason>` exempts a line and is watched by the baseline-growth guard (#4451).
-- **ci:** the shared integration ClickHouse container runs in `Europe/Berlin` and the harness refuses any other server zone, so every lake-reading integration test meets the condition production runs under (#4451).
-
-### Changed
-
-- **monitoring:** `stellarindex_zfs_pool_fill_90pct_within_7d` is a ticket, not a page; `stellarindex_zfs_pool_free_critical` and `stellarindex_zfs_pool_critical_space` remain the pages. With no page left in it, the `zfs_pool_fill_trend` inhibit family is removed (#4448).
-- **ops:** pgBackRest `repo1` (local) keeps one full backup set, down from two; the off-site `repo2` is unchanged. Local restore depth is one chain, about 8 days (#4448).
-- **api:** the lending revenue rollup contains a failing pool: other pools store their rows and coverage, the failed pool's days wait in a capped retry queue, planning state still commits, and the cycle still reports failure so `stellarindex_lending_revenue_rollup_stalled` fires. Cycle logs carry `queued`, `empty`, `reserve_days` and `retry_dropped` (#4450).
-
-### Fixed
-
-- **api:** the lending revenue rollup stored no rows while advancing coverage on a host whose ClickHouse server zone is not UTC: a `Date` decodes at server-zone midnight, so no interest day matched the worker's UTC days. Days are now read as UTC-tagged instants; coverage cannot move past a day that has interest hours and no stored row; coverage written at an older valuation or derive revision is not trusted by `/v1/lending/protocols` and is re-proved by the fill. `lendingRevenueValuationRev` is 2 (#4450).
-- **storage:** eight ClickHouse readers returned a day or month early on a non-UTC server zone: contract deployment months and `active_90d_through`, account cohort months, the first-supply-event lookup (missed a first mint in the last UTC hours of a day), protocol daily series, breakdown and roster ("complete days" were cut at server-zone midnight), protocol `last_seen`, the contract daily series, asset trustline history and the contracts census rollup start. Stored lake days were already UTC; only reads changed (#4451).
-- **aggregator:** the wide-minute re-read (`TradesInMinutes`) no longer depends on table statistics to use the pair index: the pair travels as columns of a materialised minute list, so the planner cannot price the probe from each asset's own frequency and fall back to a time-only scan reading every pair's rows (#4452).
-- **ops:** on a network whose history archive is empty by design (first ledger at or below 2 and an archive listing that succeeds with zero objects), the archive tip-lag and Tier-A verification units no longer fail, and data-freshness reports an empty source stale only when the chain itself is older than the threshold (`stellarindex_data_freshness_empty` gauge) (#4449).
-- **api:** an explorer cache whose background refresh the refresh gate turned away no longer records that as a failed refresh. The entry keeps its real last outcome, that one response carries `degraded_reason=refresh_refused`, and the next request tries again; before, the entry stayed marked failed until a later refresh succeeded and every serve in between read `refresh_failed`. Six caches: contract detail, holders, contracts directory, operations directory, network throughput and contract stats. The `stellarindex_api_degraded_responses_sustained` description now names the counters that explain a refusal (#4454).
 
