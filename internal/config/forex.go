@@ -44,7 +44,7 @@ func (c ForexConfig) SwitchTime() (time.Time, error) {
 // rolling back everywhere, then setting one new future instant. live is nil on a host with no config yet: it has served
 // nothing, and from its first boot answers as every switched host does.
 func (c ForexConfig) CheckAdoption(live *ForexConfig, now time.Time) error {
-	if c.Primary != ForexPrimaryFrankfurter || live == nil || (live.Primary == c.Primary && live.SwitchAt == c.SwitchAt) {
+	if c.Primary != ForexPrimaryFrankfurter || live == nil || (live.Primary == c.Primary && c.sameSwitchAt(*live)) {
 		return nil
 	}
 	if live.Primary == ForexPrimaryFrankfurter {
@@ -63,6 +63,16 @@ func (c ForexConfig) CheckAdoption(live *ForexConfig, now time.Time) error {
 			c.SwitchAt, ForexPrimaryMassive)
 	}
 	return nil
+}
+
+// sameSwitchAt reports whether both switch_at values name one instant, however each is written.
+func (c ForexConfig) sameSwitchAt(o ForexConfig) bool {
+	if c.SwitchAt == o.SwitchAt {
+		return true
+	}
+	a, errA := c.SwitchTime()
+	b, errB := o.SwitchTime()
+	return errA == nil && errB == nil && a.Equal(b)
 }
 
 func (c ForexConfig) validate() error {

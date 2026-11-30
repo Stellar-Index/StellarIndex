@@ -112,6 +112,8 @@ config_check_key_from_a_newer_release = "SEAL_VALUE_MUST_NOT_PRINT"
 			{"first adoption of a past instant", past, forex("massive", ""), false},
 			{"another host's past instant on a host that set a different one", past, forex("frankfurter", "2026-12-07T00:00:00Z"), false},
 			{"restart after the instant it adopted in time", past, past, true},
+			{"restart with that instant written with milliseconds", forex("frankfurter", "2026-12-01T00:00:00.000Z"), past, true},
+			{"a switched host given its own instant written with milliseconds", past, forex("frankfurter", "2026-12-01T00:00:00.000Z"), true},
 			{"rollback to the hourly feed", forex("massive", ""), past, true},
 			{"a host with no live config yet", past, "", true},
 			{"a switched host given a new future instant", future, past, false},
