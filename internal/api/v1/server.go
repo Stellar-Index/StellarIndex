@@ -286,6 +286,7 @@ type Server struct {
 	readyzCode   int
 	readyzBody   []byte
 	readyzFlight chan struct{}
+	buildWarm    atomic.Pointer[string] // readyz `warm`; see [Server.SetBuildWarm]
 
 	// livez/lake single-flight cache — see handleLivezLake.
 	// livezLakeFlight mirrors readyzFlight.
@@ -1625,16 +1626,13 @@ func (s *Server) mountRoutes() { //nolint:funlen // route registration is intent
 
 // healthResponse is the shape for /healthz + /readyz.
 type healthResponse struct {
-	Status string `json:"status"` // ok | degraded
-	// Uptime is a human-readable duration. Precise-to-the-second is
-	// fine for monitoring.
-	Uptime string `json:"uptime"`
-	// Checks is populated on /readyz with per-dependency results.
-	// Absent on /healthz.
-	Checks []checkResult `json:"checks,omitempty"`
+	Status string        `json:"status"`           // ok | degraded
+	Uptime string        `json:"uptime"`           // human-readable, to the second
+	Checks []checkResult `json:"checks,omitempty"` // /readyz only
 	// StatusRoot points probe consumers at /v1/status, the rollup covering ingest lag, supply,
 	// oracle freshness and per-pair SLA latency.
 	StatusRoot string `json:"status_root,omitempty"`
+	Warm       string `json:"warm,omitempty"` // /readyz only, never part of Status; see [Server.SetBuildWarm]
 }
 
 type checkResult struct {
@@ -1801,6 +1799,7 @@ func (s *Server) computeReadyz() (int, []byte) {
 		Uptime:     s.Uptime().Truncate(time.Second).String(),
 		Checks:     results,
 		StatusRoot: "/v1/status",
+		Warm:       s.buildWarmState(),
 	}
 	render := func(status int, flags Flags) (int, []byte) {
 		env := Envelope{Data: resp, AsOf: WireTime(time.Now().UTC()), Flags: flags}

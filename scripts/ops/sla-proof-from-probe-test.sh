@@ -102,6 +102,61 @@ render() { # render <extract> <out-dir> [extra args...]
   RC=$?
 }
 
+report() { # report <out-dir> — the rendered document (its record sits beside it)
+  ls "$1"/sla-proof-*.md
+}
+
+# record_agrees <name> <report.md> — the JSON record beside a rendered report
+# carries the document's verdict, digest and every headline cell.
+cat >"$TMP/record-agrees.py" <<'PY'
+import json
+import re
+import sys
+
+md_path = sys.argv[1]
+md = open(md_path, encoding="utf-8").read()
+rec = json.load(open(md_path[:-3] + ".json"))
+bad = []
+if rec.get("schema_version") != 1:
+    bad.append("schema_version %r" % rec.get("schema_version"))
+if rec["document"] != md_path.rsplit("/", 1)[-1]:
+    bad.append("document %r" % rec["document"])
+if rec["verdict"] != re.search(r"^\*\*Verdict: (.*)\.\*\*$", md, re.M).group(1):
+    bad.append("verdict %r disagrees with the document" % rec["verdict"])
+if rec["document_digest"] != re.search(r"^digest: (\S+)$", md, re.M).group(1):
+    bad.append("document_digest disagrees with the document")
+if rec["window"]["clean"] != ("**This window is not clean.**" not in md):
+    bad.append("window.clean disagrees with the document")
+
+
+def ms(v):
+    return "n/a" if v is None else "%.1f ms" % v
+
+
+def ok(b):
+    return "PROVEN" if b else "NOT PROVEN"
+
+
+for ep, r in rec["endpoints"].items():
+    cells = [l for l in md.splitlines() if l.startswith("| `%s` |" % ep)][0].split(" | ")
+    want = [ms(r["p95"]["worst_run_ms"]), ok(r["p95"]["pass"]),
+            ms(r["p99"]["worst_run_ms"]), ok(r["p99"]["pass"])]
+    if cells[2:6] != want or cells[7] != ok(r["availability"]["pass"]):
+        bad.append("%s: %s vs %s" % (ep, cells[2:8], want))
+print("; ".join(bad))
+sys.exit(1 if bad else 0)
+PY
+record_agrees() {
+  local got
+  if got="$(python3 "$TMP/record-agrees.py" "$2" 2>&1)"; then
+    echo "ok: $1"
+    pass=$((pass + 1))
+  else
+    echo "FAIL: $1 — $got" >&2
+    fail=$((fail + 1))
+  fi
+}
+
 fetch() { # fetch <prom-url> <out-dir> [extra args...]
   local url="$1" out="$2"; shift 2
   mkdir -p "$out"
@@ -435,7 +490,7 @@ expect 'a NaN passing_runs scalar does not crash the generator' 0 'PROVEN — wr
 # rather than raising out of `int()`/`sum()`.
 render "$TMP/samples_avg_nan.json" "$TMP/out-samplesnan"
 expect 'a NaN samples_avg cell does not crash the generator' 0 'wrote'
-SAMPLESNAN="$TMP/out-samplesnan/$(ls "$TMP/out-samplesnan")"
+SAMPLESNAN="$(report "$TMP/out-samplesnan")"
 assert_contains 'the NaN samples/run cell reads n/a, not a raised error' \
   "$SAMPLESNAN" "| \`healthz\` | n/a |"
 
@@ -444,7 +499,7 @@ assert_contains 'the NaN samples/run cell reads n/a, not a raised error' \
 # not a masked 0.000 %.
 render "$TMP/descriptive_over_missing.json" "$TMP/out-descrmissing"
 expect 'a missing descriptive breach-fraction cell still renders' 0 'wrote'
-DESCRMISSING="$TMP/out-descrmissing/$(ls "$TMP/out-descrmissing")"
+DESCRMISSING="$(report "$TMP/out-descrmissing")"
 assert_absent 'the missing cell is not reported as a 0.000 % breach rate' \
   "$DESCRMISSING" "| \`assets\` | 8.0 ms | 12.0 ms | 20.0 ms | 1.0 ms | 0.000 % |"
 
@@ -457,7 +512,7 @@ render "$TMP/twohosts.json" "$TMP/out-hosts"
 expect 'two hosts merged into one table → rc 2 REFUSED' 2 'span 2 hosts'
 render "$TMP/twohosts.json" "$TMP/out-hosts-ok" --host r1
 expect 'the same two-host extract renders once a host is named' 0 'wrote'
-HOSTED="$TMP/out-hosts-ok/$(ls "$TMP/out-hosts-ok")"
+HOSTED="$(report "$TMP/out-hosts-ok")"
 assert_contains 'the named host is the one recorded' "$HOSTED" "| Probe host | \`r1\` |"
 # The report embeds the extract's mktemp path, which can itself contain "r2".
 assert_absent 'the other deployment is not silently folded in' "$HOSTED" "\`r2\`"
@@ -487,7 +542,11 @@ expect 'a non-promql --window → rc 2 REFUSED' 2 'not a promql duration'
 # ── The PASS path, and the only fixture allowed to reach it ─────────────
 render "$TMP/clean.json" "$TMP/out-clean"
 expect 'a clean window inside every bound → rc 0 PROVEN' 0 'PROVEN — wrote'
-CLEAN="$TMP/out-clean/$(ls "$TMP/out-clean")"
+CLEAN="$(report "$TMP/out-clean")"
+record_agrees 'the PASS record agrees with its document' "$CLEAN"
+OUT="$(python3 scripts/ci/sla-proof-release-gate.py --dir "$TMP/out-clean" \
+  --today "$(basename "$CLEAN" .md | sed 's/^sla-proof-//')" 2>&1)"; RC=$?
+expect 'the release gate reads the rendered PASS record' 0 'OK ('
 assert_contains 'the PASS report states its verdict' "$CLEAN" '**Verdict: PROVEN.**'
 assert_contains 'the PASS report names the clean window' "$CLEAN" \
   'The window is continuous at the configured floor'
@@ -538,14 +597,15 @@ for shape in cell_p95_missing cell_p99_nonnumeric cell_p99_nan \
     'NOT PROVEN — wrote'
   expect "${shape}: the log names the unevaluable cell" 1 \
     'unevaluable headline cell(s)'
-  CELLRPT="$TMP/out-${shape}/$(ls "$TMP/out-${shape}")"
+  CELLRPT="$(report "$TMP/out-${shape}")"
+  record_agrees "${shape}: the record agrees with its document" "$CELLRPT"
   assert_contains "${shape}: the report refuses the PASS" "$CELLRPT" \
     '**Verdict: NOT PROVEN.**'
   assert_contains "${shape}: the report says why in the document" "$CELLRPT" \
     'could not be evaluated'
 done
 
-MISSING95="$TMP/out-cell_p95_missing/$(ls "$TMP/out-cell_p95_missing")"
+MISSING95="$(report "$TMP/out-cell_p95_missing")"
 assert_contains 'the n/a cell carries NOT PROVEN beside it, not a blank verdict' \
   "$MISSING95" "| \`assets\` | 814 | n/a | NOT PROVEN | 120.0 ms | PROVEN |"
 assert_contains 'the unevaluated cell is named as endpoint + family' \
@@ -558,27 +618,27 @@ else
   fail=$((fail + 1))
 fi
 
-INFAVAIL="$TMP/out-cell_avail_inf/$(ls "$TMP/out-cell_avail_inf")"
+INFAVAIL="$(report "$TMP/out-cell_avail_inf")"
 assert_absent 'an infinite availability is not printed as a number' \
   "$INFAVAIL" 'inf %'
 assert_contains 'an infinite availability reads n/a and NOT PROVEN' \
   "$INFAVAIL" '| n/a | NOT PROVEN | 100.000 % |'
 
-UNMEASURED="$TMP/out-cell_endpoint_unmeasured/$(ls "$TMP/out-cell_endpoint_unmeasured")"
+UNMEASURED="$(report "$TMP/out-cell_endpoint_unmeasured")"
 assert_contains 'an endpoint with samples but no bound stays in the table' \
   "$UNMEASURED" "| \`markets\` | 814 | n/a | NOT PROVEN | n/a | NOT PROVEN | n/a | NOT PROVEN | n/a |"
 
 render "$TMP/zero_sample_run.json" "$TMP/out-zero_sample_run"
 expect 'a zero-sample outage run weighs its wall-clock time → rc 1, NOT PROVEN' 1 \
   'NOT PROVEN — wrote'
-ZSR="$TMP/out-zero_sample_run/$(ls "$TMP/out-zero_sample_run")"
+ZSR="$(report "$TMP/out-zero_sample_run")"
 assert_contains 'the outage run lowers the window availability it was part of' \
   "$ZSR" '| 120.0 ms | PROVEN | 75.000 % | NOT PROVEN |'
 
 render "$TMP/legacy_weighting.json" "$TMP/out-legacy_weighting"
 expect 'a sample-count-weighted extract is not re-certified → rc 1' 1 \
   'NOT PROVEN — wrote'
-LEGACY="$TMP/out-legacy_weighting/$(ls "$TMP/out-legacy_weighting")"
+LEGACY="$(report "$TMP/out-legacy_weighting")"
 assert_contains 'a version-1 availability cell reads n/a and NOT PROVEN' \
   "$LEGACY" '| 120.0 ms | PROVEN | n/a | NOT PROVEN |'
 
@@ -587,7 +647,11 @@ assert_contains 'a version-1 availability cell reads n/a and NOT PROVEN' \
 # differs, and it must be the difference between PROVEN and not.
 render "$TMP/gapped.json" "$TMP/out-gapped"
 expect 'identical numbers + one 4h hole → rc 1, NOT PROVEN' 1 'window not clean'
-GAPPED="$TMP/out-gapped/$(ls "$TMP/out-gapped")"
+GAPPED="$(report "$TMP/out-gapped")"
+record_agrees 'the gapped record agrees with its document' "$GAPPED"
+OUT="$(python3 scripts/ci/sla-proof-release-gate.py --dir "$TMP/out-gapped" \
+  --today "$(basename "$GAPPED" .md | sed 's/^sla-proof-//')" 2>&1)"; RC=$?
+expect 'the release gate blocks on the rendered gapped record' 1 'window is not clean'
 assert_contains 'the gapped report says so in the document, not only the log' \
   "$GAPPED" '**This window is not clean.**'
 assert_contains 'the gapped report names the hole' "$GAPPED" '4h'
@@ -596,7 +660,7 @@ assert_contains 'the gapped report refuses the PASS' "$GAPPED" \
 
 render "$TMP/thin.json" "$TMP/out-thin"
 expect 'coverage below the floor with no single wide hole → rc 1' 1 'window not clean'
-THIN="$TMP/out-thin/$(ls "$TMP/out-thin")"
+THIN="$(report "$TMP/out-thin")"
 assert_contains 'the thin report reports its coverage' "$THIN" \
   'Scrapes of the probe series in the window'
 
@@ -606,7 +670,8 @@ expect 'one endpoint covering 2 h of the week → rc 1, NOT PROVEN' 1 \
   'NOT PROVEN — wrote'
 expect 'the log names the endpoint and its share of the window' 1 \
   "endpoint(s) not measured across the window — \`assets\` (1.2 % of the window"
-PARTIAL="$TMP/out-endpoint_partial/$(ls "$TMP/out-endpoint_partial")"
+PARTIAL="$(report "$TMP/out-endpoint_partial")"
+record_agrees 'the partial endpoint: the record agrees with its document' "$PARTIAL"
 assert_contains 'the partial endpoint: the report refuses the PASS' "$PARTIAL" \
   '**Verdict: NOT PROVEN.**'
 assert_contains 'the partial endpoint: every cell in its row reads NOT PROVEN' "$PARTIAL" \
@@ -633,7 +698,7 @@ expect 'an extract with no per-endpoint scrape count is not certified → rc 1' 
 render "$TMP/masked.json" "$TMP/out-masked"
 expect 'clean coverage + dead probe-liveness facts → rc 1, NOT PROVEN' 1 \
   'window not clean'
-MASKED="$TMP/out-masked/$(ls "$TMP/out-masked")"
+MASKED="$(report "$TMP/out-masked")"
 assert_contains 'the masked report refuses the PASS' "$MASKED" \
   '**Verdict: NOT PROVEN.**'
 assert_contains 'the masked report names the no-pass stretch as the reason' \
@@ -645,7 +710,8 @@ assert_contains 'the masked report names the FAIL fraction as a reason' \
 base_env
 render "$REAL" "$TMP/out-real"
 expect 'the real 7-day capture renders and is NOT PROVEN' 1 'NOT PROVEN'
-REALRPT="$TMP/out-real/$(ls "$TMP/out-real")"
+REALRPT="$(report "$TMP/out-real")"
+record_agrees 'the real capture: the record agrees with its document' "$REALRPT"
 
 assert_contains 'the report says it is not a load test' "$REALRPT" \
   '**It is not a load test.**'
@@ -681,7 +747,7 @@ base_env
 export SLA_PROOF_PROBE_TARGET='https://api.stellarindex.io/v1'
 render "$TMP/public.json" "$TMP/out-public"
 expect 'a public probe target still renders' 0 'wrote'
-PUBLIC="$TMP/out-public/$(ls "$TMP/out-public")"
+PUBLIC="$(report "$TMP/out-public")"
 assert_absent 'a public target does NOT claim the edge was excluded' \
   "$PUBLIC" "A client's p95 is strictly"
 assert_contains 'a public target says what it DID traverse instead' \
@@ -691,8 +757,8 @@ base_env
 # ── The filename is derived, never passed in ────────────────────────────
 render "$TMP/redated.json" "$TMP/out-redated"
 expect 'a window moved five days back renders' 0 'wrote'
-REDATED="$(ls "$TMP/out-redated")"
-CLEANNAME="$(ls "$TMP/out-clean")"
+REDATED="$(basename "$(report "$TMP/out-redated")")"
+CLEANNAME="$(basename "$(report "$TMP/out-clean")")"
 if [ "$REDATED" != "$CLEANNAME" ]; then
   echo "ok: the report filename follows the window it measured ($CLEANNAME -> $REDATED)"
   pass=$((pass + 1))
@@ -844,7 +910,7 @@ else
     --extract-out "$TMP/fetched.json"
   expect 'fetch mode renders, and the two-hour hole refuses the PASS' 1 \
     'window not clean'
-  FETCHED="$TMP/out-fetch/$(ls "$TMP/out-fetch")"
+  FETCHED="$(report "$TMP/out-fetch")"
   assert_contains 'the fetch path found the hole it was given' "$FETCHED" \
     '**This window is not clean.**'
   assert_contains 'the fetch path measured the scrape interval' "$FETCHED" \
@@ -887,7 +953,7 @@ else
   base_env
   fetch "http://127.0.0.1:${HOLE_PORT}" "$TMP/out-lathole" --window 7d
   expect 'a latency-only hole is not a scraping gap' 0
-  LATHOLE="$TMP/out-lathole/$(ls "$TMP/out-lathole")"
+  LATHOLE="$(report "$TMP/out-lathole")"
   assert_contains 'coverage reads the series every run writes' "$LATHOLE" \
     '| Holes in the series (scraping stopped) | none |'
   assert_contains 'the scrape interval comes from the every-run series' \

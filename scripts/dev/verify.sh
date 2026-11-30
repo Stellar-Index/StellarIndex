@@ -159,6 +159,7 @@ echo "=== deploy checkout ref ===" && ./scripts/ci/deploy-checkout-ref-test.sh
 echo "=== deploy migration gate coverage ===" && ./scripts/ci/deploy-migration-gate-coverage-test.sh
 echo "=== migration follow-up gate ===" && ./scripts/ci/migration-followup-gate-test.sh
 echo "=== deploy served-path smoke ===" && ./scripts/ci/deploy-served-path-smoke-test.sh
+echo "=== explorer dispatch waits for the build warm ===" && ./scripts/ci/wait-build-warm-test.sh
 echo "=== Pages deploy branch label ===" && ./scripts/ci/pages-deploy-branch-test.sh
 # The verifier image installs the Postman converter from a Dockerfile ARG whose
 # default must equal the pin in scripts/dev/docs-postman.sh; the script refuses
@@ -300,6 +301,7 @@ echo "=== Main-CI-health decision-core self-test ===" && ./scripts/ci/check-main
 echo "=== SLA-evidence decision-core + k6-weekly wiring self-test ===" && ./scripts/ci/check-sla-evidence-test.sh
 echo "=== SLA proof renderer self-test ===" && ./scripts/ci/render-sla-proof-test.sh
 echo "=== SLA proof from probe-aggregate self-test ===" && bash scripts/ops/sla-proof-from-probe-test.sh
+echo "=== SLA proof release gate self-test ===" && ./scripts/ci/sla-proof-release-gate-test.sh
 echo "=== deploy/systemd authority ===" && bash ./scripts/ci/lint-deploy-systemd-authority.sh
 echo "=== systemd flag-hatch word-split ===" && ./scripts/ci/lint-systemd-flag-hatch.sh
 echo "=== systemd flag-hatch word-split self-test ===" && ./scripts/ci/lint-systemd-flag-hatch-test.sh

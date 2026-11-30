@@ -6,6 +6,7 @@ package main
 import (
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +27,15 @@ func TestSelfPrewarmPaths_CoversDetailAndExplorerListings(t *testing.T) {
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("selfPrewarmPaths missing %q", want)
+		}
+	}
+	// The build's per-asset and per-market reads run once after start; in the 60 s pass they would cost ~1000 reads a minute.
+	if want := 1 + 2*3 + len(explorerAssetListingPaths) + 1; len(got) != want {
+		t.Errorf("a pass over 2 assets is %d paths, want %d", len(got), want)
+	}
+	for _, p := range got {
+		if strings.HasPrefix(p, "/v1/pools") {
+			t.Errorf("the recurring pass warms %q, a one-shot build read", p)
 		}
 	}
 	for _, p := range explorerAssetListingPaths {

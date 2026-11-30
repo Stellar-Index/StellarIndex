@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "generator": "scripts/ops/sla-proof-from-probe.sh",
+  "derivation": "transcribed from the rendered document at its printed precision",
+  "document": "sla-proof-2026-11-29.md",
+  "document_digest": "sha256:51101f605f65b06897a1e96bd5e4d37cf33514eda0e2a17b83c0894de99cebd2",
+  "verdict": "NOT PROVEN",
+  "targets": {"p95_ms": 200.0, "p99_ms": 500.0, "availability_pct": 99.9},
+  "window": {
+    "start": "2026-11-22T10:03:29Z",
+    "end": "2026-11-29T10:03:17Z",
+    "effective_seconds": 604788,
+    "coverage": 0.9994,
+    "min_coverage": 0.95,
+    "series_gaps": 0,
+    "no_pass_max_seconds": 960,
+    "max_no_pass_seconds": 1800,
+    "unit_failed_fraction": 0.0092,
+    "max_unit_failed_fraction": 0.05,
+    "clean": true
+  },
+  "unevaluated": [],
+  "uncovered": [],
+  "endpoints": {
+    "assets": {
+      "p95": {"worst_run_ms": 24.4, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 162.2, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "diagnostics-cursors": {
+      "p95": {"worst_run_ms": 204.8, "bound_ms": 200.0, "pass": false, "window_over_target_pct": 0.151},
+      "p99": {"worst_run_ms": 391.0, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "healthz": {
+      "p95": {"worst_run_ms": 2.5, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 31.1, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "issuers": {
+      "p95": {"worst_run_ms": 5.4, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 107.2, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "markets": {
+      "p95": {"worst_run_ms": 18.0, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 163.2, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "oracle-latest": {
+      "p95": {"worst_run_ms": 3.0, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 21.9, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "price": {
+      "p95": {"worst_run_ms": 114.2, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 477.8, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "price-tip": {
+      "p95": {"worst_run_ms": 35.8, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 102.8, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "readyz": {
+      "p95": {"worst_run_ms": 36.6, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 154.5, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    },
+    "version": {
+      "p95": {"worst_run_ms": 2.0, "bound_ms": 200.0, "pass": true, "window_over_target_pct": 0.0},
+      "p99": {"worst_run_ms": 102.7, "bound_ms": 500.0, "pass": true, "window_over_target_pct": 0.0},
+      "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": true, "worst_run_pct": 100.0, "window_below_target_pct": 0.0}
+    }
+  }
+}
