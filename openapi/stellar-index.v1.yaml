@@ -3802,8 +3802,8 @@ paths:
                                 borrowed_usd:         { type: [string, "null"], description: "Decimal USD sum of the reserves with a borrowed USD value at a fresh price; null when none has one." }
                                 borrowed_lower_bound: { type: boolean, description: "borrowed_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when borrowed_usd is null." }
                                 utilization_pct:      { type: [number, "null"], description: "Borrowed / supplied USD × 100 over the reserves priced on both sides." }
-                                supply_apr:           { type: [number, "null"], description: "Supply APR (fraction) weighted by supplied USD over priced reserves with a rate." }
-                                borrow_apr:           { type: [number, "null"], description: "Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate." }
+                                supply_apr:           { type: [number, "null"], description: "Supply APR (fraction) weighted by supplied USD over priced reserves with a rate, leaving out archived reserves (not obtainable on `/v1/lending/rates`)." }
+                                borrow_apr:           { type: [number, "null"], description: "Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate, leaving out archived reserves." }
                                 priced_reserve_count:      { type: integer, description: "Reserves with both supplied and borrowed USD values at a fresh price; utilization and APRs cover these." }
                                 reserve_count:       { type: integer, description: "The pool's reserves, including any the reserves view omits." }
                             summary_pending: { type: boolean, description: "The pool's reserves view is still being built; summary is null." }
@@ -3836,8 +3836,12 @@ paths:
         not known (`pool_status_unknown`, every Blend V1 pool, whose
         status codes are not verified), the reserve is disabled
         (`reserve_disabled`), its config is not known
-        (`reserve_config_unknown`), or its APRs are withheld
-        (`rate_unavailable`). Exclude them for a "best rate" answer.
+        (`reserve_config_unknown`), its APRs are withheld
+        (`rate_unavailable`), or its state is the last write of a
+        TTL-archived entry (`reserve_archived`: the APR is the stored
+        rate as of that write, and the first interaction restores the
+        entry and accrues). Exclude them for a "best rate" answer; an
+        excluded row's yield never ranks.
 
         A pool whose reserves cannot be read is named in
         `omitted_pools` with a reason and its rows are absent; `partial`
@@ -4011,7 +4015,7 @@ paths:
                                 obtainable:        { type: boolean, description: "False when `exclusions` is non-empty." }
                                 exclusions:
                                   type: array
-                                  items: { type: string, enum: [pool_not_active, pool_status_unknown, reserve_disabled, reserve_config_unknown, rate_unavailable] }
+                                  items: { type: string, enum: [pool_not_active, pool_status_unknown, reserve_disabled, reserve_config_unknown, rate_unavailable, reserve_archived] }
                                 yield:
                                   type: object
                                   description: "The reserve's realised and net yield over `yield_window`."
@@ -4417,8 +4421,8 @@ paths:
         `price_read_failed`, `backstop_read_failed`,
         `backstop_reader_unavailable`, `token_read_failed`). A floor left
         by what a complete read cannot value (`no_usd_value`, `withheld`,
-        `price_stale`, `not_captured`, an archived reserve, a pool of
-        unknown lineage) keeps `lower_bound` and its `excluded` entries
+        `price_stale`, `not_captured`, a pool of unknown lineage) keeps
+        `lower_bound` and its `excluded` entries
         and stays cacheable, as does a backstop or token gap the chain
         itself explains.
       responses:
@@ -4603,7 +4607,7 @@ paths:
                           omitted_reserves:
                             type: array
                             items: { type: string }
-                            description: "Reserve assets of the pool with no decoded state in the lake (archived or uncaptured storage). Absent when every reserve is listed in `reserves`."
+                            description: "Reserve assets of the pool with no servable state in the lake (uncaptured storage, or an entry that did not decode). Absent when every reserve is listed in `reserves`."
                           reserves:
                             type: array
                             items:
@@ -4630,11 +4634,14 @@ paths:
                                 ir_mod_decimals: { type: integer, description: "Fixed-point scale of `ir_mod`: 9 on a Blend V1 pool, 7 on Blend V2 and BLNT." }
                                 backstop_credit: { type: [string, "null"], description: "Underlying owed to the backstop (ReserveData.backstop_credit), token base units." }
                                 last_update:     { type: [string, "null"], format: date-time, description: "Ledger close time of the reserve's last interest accrual (ReserveData.last_time). Null when unset." }
+                                archived:        { type: boolean, description: "True when the reserve's state comes from a TTL-archived entry (its ResData or ResConfig, or the pool instance). An archived entry cannot change until a restore rewrites it, so its last write is its current value: the amounts count in `tvl_usd` and every total as a live reserve's do, and the APRs are the formula over the stored rate inputs, as for a live reserve no one has touched since `last_update`. Blend accrues interest lazily, so nothing is projected forward. Omitted for a live reserve." }
+                                archived_entries: { type: array, items: { type: string, enum: [reserve_data, reserve_config, pool_instance] }, description: "Which TTL-archived entries the state comes from: the reserve's ResData (`reserve_data`), its ResConfig (`reserve_config`), the pool instance (`pool_instance`). Present only with `archived`." }
+                                last_write_ledger: { type: integer, format: int64, description: "Ledger of the last write of the archived entry, the oldest one when `archived_entries` names several; present only with `archived`." }
                           pool_config:
                             oneOf:
                               - { $ref: "#/components/schemas/LendingPoolConfig" }
                               - { type: "null" }
-                            description: "The pool's instance-storage PoolConfig and admin, served whether or not the pool has reserves. Null when the instance entry is missing, undecodable or archived."
+                            description: "The pool's instance-storage PoolConfig and admin, served whether or not the pool has reserves. Null when the instance entry is missing or undecodable; a TTL-archived instance is served with `archived: true`."
                           config_decimals: { type: integer, description: "Fixed-point scale of every reserve-config fraction (`collateral_factor`, `liability_factor`, `target_utilization`, `max_utilization`, `r_base`, `r_one`, `r_two`, `r_three`, `reactivity`) and of `pool_config.backstop_take_rate`. Always 7: 10000000 = 1.0 (pool storage.rs)." }
                           as_of_ledger: { type: integer, format: int64, description: "Lake watermark this current-state read is fresh to (ADR-0041) — the highest captured ledger at serve time. Omitted when no watermark reader is wired. Pairs with flags.stale." }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -5044,9 +5051,14 @@ paths:
         `tokens` are backstop tokens held, `shares` the shares issued and
         `queued_shares` the shares queued for withdrawal, as base-unit
         decimal strings; `queued_pct` is `queued_shares / shares` as a
-        percentage. A tier whose entry is archived or undecodable, or
-        missing on a pool whose configuration is unread, serves null
-        amounts (unavailable, never zero). `take_rate` is the pool's
+        percentage. A tier whose entry is undecodable, or missing on a
+        pool whose configuration is unread, serves null amounts
+        (unavailable, never zero). A TTL-archived entry cannot change
+        until a restore rewrites it, so its last write is its current
+        value: the tier serves it with `archived: true` and
+        `last_write_ledger`, and an archived pool instance is served
+        with `pool_instance_archived` and
+        `pool_instance_last_write_ledger`. `take_rate` is the pool's
         backstop take rate, a raw contract integer at `config_decimals`.
 
         USD: a plain-token tier (BLNT `Usdc`, `Xlm`) is valued at the
@@ -5160,6 +5172,8 @@ paths:
                           take_rate: { type: [string, "null"], description: "Backstop take rate, raw contract integer at `config_decimals`." }
                           config_decimals: { type: integer }
                           as_of_ledger: { type: integer, format: int64, description: "Highest ledger the lake had captured at serve time." }
+                          pool_instance_archived: { type: boolean, description: "True when `backstop` and `take_rate` come from the pool's TTL-archived instance entry: its last write, which no call can change until a restore. Omitted otherwise." }
+                          pool_instance_last_write_ledger: { type: integer, format: int64, description: "Ledger of the archived pool instance's last write; present only with `pool_instance_archived`." }
                           tiers:
                             type: array
                             items:
@@ -5170,6 +5184,8 @@ paths:
                                 shares: { type: [string, "null"] }
                                 queued_shares: { type: [string, "null"] }
                                 queued_pct: { type: [number, "null"] }
+                                archived: { type: boolean, description: "True when the amounts come from a TTL-archived balance entry: its last write, which no call can change until a restore. Omitted otherwise." }
+                                last_write_ledger: { type: integer, format: int64, description: "Ledger of the archived balance entry's last write; present only with `archived`." }
                                 backstop_asset: { type: [string, "null"], enum: [BlntXlm, BlntUsdc, Usdc, Xlm, null], description: "BLNT tier's configured BackstopAsset; null for Blend and when the configuration is unread." }
                                 backstop_token: { type: [string, "null"], description: "Token contract of the tier's backstop_asset, from the backstop's instance; null for Blend and when unread." }
                                 take_rate_weight: { type: [integer, "null"], description: "BLNT tier's configured take-rate weight (1..100, raw contract integer); null for Blend and when unread." }
@@ -19301,7 +19317,7 @@ components:
         asset:  { type: [string, "null"], description: "Reserve token C-strkey for a `reserve`, `supply` or `borrow` exclusion; the backstop token for an account's `backstop` leg; the ticker for a `token` exclusion." }
         reason:
           type: string
-          description: "For a `reserve` with no decoded state: `reserve_archived` when its entry or the pool instance is TTL-archived, `decode_failed` when the lake holds its entry but it did not decode, `not_captured` when the lake holds no entry for it (`no_decoded_reserve_state` is no longer emitted; kept for compatibility). For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`)."
+          description: "For a `reserve` with no servable state: `decode_failed` when the lake holds its entry, live or TTL-archived, but it did not decode (the response is also degraded), `not_captured` when the lake holds no entry for it. A TTL-archived entry that decodes is served from its last write, marked `archived`, and counted. `no_decoded_reserve_state` and `reserve_archived` are no longer emitted; kept for compatibility. For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`)."
           enum:
             - pool_list_read_failed
             - pool_read_failed
@@ -19549,6 +19565,8 @@ components:
         min_collateral:     { type: string, description: "Minimum collateral: the contract's raw i128 as a decimal string. Omitted when the pool's PoolConfig has no min_collateral (Blend V1), never served as 0." }
         status:             { type: integer, description: The contract's pool status code. }
         status_label:       { type: string, enum: [admin_active, active, admin_on_ice, on_ice, admin_frozen, frozen, setup], description: "Name of `status` (0..6) per the Blend V2 and BLNT pool contracts. Omitted on a Blend V1 pool and for an unknown code." }
+        archived:           { type: boolean, description: "True when the config comes from the pool's TTL-archived instance entry: its last write, which no call can change until a restore. Omitted otherwise, and on config-history items." }
+        last_write_ledger:  { type: integer, format: int64, description: "Ledger of the archived instance entry's last write; present only with `archived`." }
     UsdVolumePricingAxis:
       type: [object, "null"]
       description: |

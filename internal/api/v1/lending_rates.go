@@ -85,6 +85,8 @@ const (
 	rateExclReserveDisabled   = "reserve_disabled"
 	rateExclConfigUnknown     = "reserve_config_unknown"
 	rateExclRateUnavailable   = "rate_unavailable"
+	// The rate inputs are the last write of an archived entry; the first interaction restores it and re-accrues.
+	rateExclReserveArchived = "reserve_archived"
 )
 
 type lendingRatesSort string
@@ -306,7 +308,7 @@ func (s *Server) lendingRateRows(pr ratePoolRead, q lendingRatesQuery) []Lending
 			continue
 		}
 		fillRateReserve(&row, rv)
-		row.Exclusions = rateExclusions(row, rv.Config)
+		row.Exclusions = rateExclusions(row, rv)
 		row.Obtainable = len(row.Exclusions) == 0
 		out = append(out, row)
 	}
@@ -378,8 +380,12 @@ func fillRateReserve(row *LendingRate, rv ReserveView) {
 }
 
 // rateExclusions lists why a row's APR is not obtainable; a V1 pool's status codes are unverified, so its status is unknown.
-func rateExclusions(row LendingRate, cfg *LendingReserveConfigView) []string {
+func rateExclusions(row LendingRate, rv ReserveView) []string {
 	out := []string{}
+	if rv.Archived {
+		out = append(out, rateExclReserveArchived)
+	}
+	cfg := rv.Config
 	switch {
 	case row.PoolStatus == nil:
 		out = append(out, rateExclPoolStatusUnknown)

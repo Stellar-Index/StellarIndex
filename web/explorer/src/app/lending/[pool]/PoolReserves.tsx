@@ -84,6 +84,27 @@ function StalePriceMark({ stale }: { stale: boolean | undefined }) {
   );
 }
 
+/** Marks a figure served from archived contract storage: its last write, still counted in `countedIn`. */
+export function ArchivedMark({
+  archived,
+  ledger,
+  countedIn = 'the pool TVL',
+}: {
+  archived: boolean | undefined;
+  ledger: number | undefined;
+  countedIn?: string;
+}) {
+  if (!archived) return null;
+  return (
+    <span
+      className="text-ink-muted ml-1 text-xs"
+      title={`Storage archived on-chain: its last write${ledger ? ` (ledger ${ledger})` : ''}, which cannot change until restored. Counted in ${countedIn}.`}
+    >
+      archived
+    </span>
+  );
+}
+
 function AvailableCell({
   rv,
 }: {
@@ -397,6 +418,10 @@ export function PoolReserves({ pool }: { pool: string }) {
                 <TR key={rv.asset}>
                   <Td className="whitespace-nowrap" title={rv.asset}>
                     <AssetLink canonical={rv.asset} />
+                    <ArchivedMark
+                      archived={rv.archived}
+                      ledger={rv.last_write_ledger}
+                    />
                   </Td>
                   <Td align="right" className="font-mono tabular-nums">
                     {rv.supplied_usd ? (

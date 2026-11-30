@@ -94,6 +94,35 @@ describe('BackstopPanel', () => {
     expect(screen.queryByRole('img', { name: /Tier sizes/ })).toBeNull();
   });
 
+  it('labels a tier read from archived storage', async () => {
+    const tier = (t: string, archived: boolean) => ({
+      tier: t,
+      tokens: '50000000000000',
+      shares: null,
+      queued_shares: null,
+      queued_pct: null,
+      backstop_asset: 'Usdc',
+      backstop_token: null,
+      take_rate_weight: 40,
+      ...(archived ? { archived: true, last_write_ledger: 51000000 } : {}),
+    });
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        pool: POOL,
+        available: true,
+        take_rate: '5000000',
+        config_decimals: 7,
+        tiers: [tier('FirstLoss', true), tier('SecondLoss', false)],
+      },
+    });
+    wrap(<BackstopPanel pool={POOL} />);
+    const marks = await screen.findAllByText('archived');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].getAttribute('title')).toMatch(
+      /last write \(ledger 51000000\).*Counted in the backstop totals/,
+    );
+  });
+
   it('compares same-asset tiers, shows queued share and lights up tokens_usd', async () => {
     const tier = (t: string, tokens: string, usd: string | null) => ({
       tier: t,

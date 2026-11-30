@@ -18,13 +18,13 @@ var lendingReasonReadFailed = map[string]bool{
 	poolReasonReadFailed:           true,
 	backstopReasonUnknown:          false,
 	exclusionNotCaptured:           false,
-	clickhouse.ReserveArchived:     false,
-	clickhouse.ReserveDecodeFailed: true, // the lake holds the entry; our decoder could not read it
+	clickhouse.ReserveArchived:     false, // no longer emitted: an archived entry is served, marked
+	clickhouse.ReserveDecodeFailed: true,  // the lake holds the entry; our decoder could not read it
 	exclusionNoUSDValue:            false,
 	exclusionPriceWithheld:         false,
 	exclusionPriceReadFailed:       true,
 	exclusionPriceStale:            false, // flags.stale carries it
-	// Backstops: a read error is a failure; a missing or archived entry in a complete read is not.
+	// Backstops: a read error is a failure; a missing or undecodable entry in a complete read is not.
 	exclusionBackstopNoReader:   true,
 	exclusionBackstopReadFailed: true,
 	exclusionBackstopNoBalance:  false,
