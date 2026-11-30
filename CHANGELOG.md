@@ -20,6 +20,29 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.151.0] - 2026-11-30
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Added
+
+- **api, explorer:** `/v1/rwa/assets` carries curated per-company figures beside the verified totals, and a separately labelled `face_value` block. `stellarindex-ops curated-rwa-sync` reads the curated query (#4516).
+- **api, explorer:** `/v1/diagnostics/ingestion` reports `last_processed_ledger` and `live_lag_seconds` per source. The status page's coverage table shows a "Verified" tick and a "Live lag" column in place of "Data age" (#4520).
+- **api, explorer:** a TTL-archived lending reserve, backstop balance or pool instance is served at its last written state and counted in totals, marked `archived` with `archived_entries` and `last_write_ledger`. An archived reserve does not rank on the rates and yields routes (#4523).
+- **api:** `/v1/readyz` reports an informational `warm` field (`running`, `done`, `off`) (#4518).
+
+### Changed
+
+- **api:** a lending reserve whose price is stale is left out of every USD total on the lending routes; the total is flagged `lower_bound` and the reserve is listed under `excluded` with reason `price_stale`. `flags.stale` is set only when the data itself is old or every price is stale (#4517).
+- **api:** a lending response whose total is a lower bound only because an item cannot be valued is no longer marked degraded: it is cacheable (`max-age=30, s-maxage=60`) and does not count in the degraded-response metrics. A failed or partial read, including an entry that does not decode, still does (#4521).
+- **ci:** the release gate passes a NOT PROVEN weekly SLA proof with a warning when every availability row passes, each missed latency row was over target for at most 1.0 % of the window and no endpoint repeats a miss from the preceding proof. The proof generator writes a machine-readable record beside each document (#4519).
+
+### Fixed
+
+- **api, ci:** the post-start warm covers every read the explorer build makes, and the deploy workflow waits for it before dispatching the build, so a deploy no longer serves the build from cold caches (#4518).
+- **api:** the served-price guard retries its baseline read once on a stale pooled connection before serving a candidate unguarded; `stellarindex_pricingguard_trailing_fetch_recovered_total` counts the recoveries (#4522).
+- **ops:** the data-freshness check gives the Spiko NAV source a four-day bound, so a source that publishes on business days does not raise `stellarindex_data_source_stale` over a weekend (#4515).
+
 ## [v0.150.0] - 2026-11-30
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -110,24 +133,3 @@ Tested against Stellar protocol 27. No migration (schema version stays 241). No 
 
 - **monitoring:** `stellarindex_textfile_producer_stale` no longer fires for the weekly lending-interest proof job's textfile, which has its own 8-day alert. A new lint fails when a timer that runs less often than daily is not declared beside the rule (#4470).
 
-## [v0.146.0] - 2026-11-28
-
-Tested against Stellar protocol 27. Migration 0241 (schema version 241): two `boolean NOT NULL DEFAULT false` columns on `completeness_snapshots`; a metadata-only change the previous binary keeps working against. No `pkg/*` break. No ClickHouse DDL change; the ClickHouse server gains a `config.d` file that takes effect at its next restart (the role does not restart it). API: `/v1/lending/protocols` gains an `emissions` block per protocol and `/v1/coverage` an optional `absent_by_design` boolean; `GET /v1/accounts/{g_strkey}` and `/v1/lending/protocols` change when they are served `no-store`.
-
-### Added
-
-- **api:** `/v1/lending/protocols` carries an `emissions` block per protocol (windows `1d`, `7d`, `30d`, `all_time`), summed per stream from the stored emissions rollup. Streams are never added together. A window not fully covered is a lower bound naming what is excluded, with separate flags for USD and token amounts; a pool with no coverage is unknown, never zero; each stream's history verdict and the emission token's identity are re-checked on every read, so an unverified history or token turns an otherwise empty day into a lower bound or a refusal instead of an exact zero. Until the emissions rollup is enabled on a host, every figure reads `not_valued` (#4463).
-- **explorer:** the lending pool page charts emissions over time, one chart per stream on a shared scale, with a USD / token toggle. Unpriced and unindexed buckets are drawn hatched with their reason, and the summary line reads "at least" when any bucket is partial. The shared segmented control scrolls inside its own box on narrow screens (#4462).
-- **ops:** `stellarindex_sources_absent_by_design` (role variable, empty by default) lets a network declare sources it does not have. A declared `domain/source` that is empty is not reported stale by the data-freshness watchdog. A declared `sdex` is accepted as complete only when substrate and recognition are verified, the raw operations tables match the ledger header counts, and a whole-range lake read finds no trade; only `sdex` may be declared, and an unknown name fails the run. A declared source that holds rows raises `stellarindex_data_source_absent_declared_but_present` (ticket). `/v1/coverage` reports `absent_by_design` from the stored snapshot (#4459, #4466).
-- **ops:** ClickHouse system log tables get explicit retention (`clickhouse_system_log_retention_days`; `query_log` 14 days, `trace_log` 3, `processors_profile_log` 1, others 7 to 30) and the role drops renamed `system.<log>_<n>` leftovers by an exact allow-list (#4461).
-- **blend:** the health-factor formula is pinned to upstream source for V1 and V2 in `docs/protocols/blend.md`, and `internal/sources/blend` gains exact integer health math (`AccountHealth`, `Classify`, `HFFloor4`, `InBand`, `ShockThreshold`). Nothing serves it yet (#4468).
-- **storage:** lending positions are read with collateral and non-collateral supply as separate maps (their sum is unchanged), and a reader lists a pool's live auction keys. No served number changes (#4464).
-
-### Changed
-
-- **api:** a degraded revenue or emissions block on `/v1/lending/protocols` makes the response degraded and `no-store`; a failed read is no longer cached as a settled answer. Settled exclusions (`withheld`, `days_not_valued`, `price_missing`, `valuation_stale`) stay cacheable (#4463, #4467).
-- **api:** `GET /v1/accounts/{g_strkey}` reports a background refresh the shared gate turned away as `refresh_refused` for that response only; it is no longer recorded as a failed refresh. A recorded failed refresh is now degraded and `no-store` with reason `refresh_failed`, as on the other explorer caches (#4460).
-
-### Fixed
-
-- **ops:** a job heartbeat file that cannot be written is logged once per run, and the lending state and interest units exit non-zero after their work is durable, so `stellarindex_systemd_unit_failed` fires within minutes. Previously the write error was dropped and only `stellarindex_textfile_producer_stale` fired a day later (#4465).
