@@ -50,6 +50,8 @@ type IngestionDiagnostics struct {
 	BackfillCoverageAt string                `json:"backfill_coverage_as_of,omitempty"`
 	// entryCounts backs the `entries` column (source_entry_counts); never on the wire.
 	entryCounts map[string]int64 `json:"-"`
+	// cursors backs the per-source live lag; nil when the cursor read failed. Never on the wire.
+	cursors []timescale.Cursor `json:"-"`
 	// degraded is set when a critical reader failed or was not wired. The handler maps it to
 	// Flags.Stale: zero-valued fields under stale:false would read as real zero counters. Fillers
 	// never write it directly; an atomic.Bool sidecar is copied here after wg.Wait() to avoid a
@@ -136,6 +138,15 @@ type BackfillCoverageRow struct {
 	CompletenessLakeComplete bool `json:"completeness_lake_complete,omitempty"`
 	// CompletenessComputedAt is when compute-completeness last ran.
 	CompletenessComputedAt *WireTime `json:"completeness_computed_at,omitempty"`
+
+	// ProcessedLedger is the last ledger this source's writer committed (its projector cursor, or
+	// the ingest cursor for a source written in the ingest pass). Absent when unmeasured.
+	ProcessedLedger *int64 `json:"processed_ledger,omitempty"`
+	// LiveLagSeconds is the snapshot build time minus ProcessedLedger's close time (see
+	// overlayLiveLag). Absent, never 0, when unmeasured.
+	LiveLagSeconds *int64 `json:"live_lag_seconds,omitempty"`
+	// LiveLagFrom names the cursor behind ProcessedLedger: "projector" or "ingest".
+	LiveLagFrom string `json:"live_lag_from,omitempty"`
 }
 
 // sourceGenesisLedger maps each source to the earliest ledger it can have data for (2 for SDEX; the audited minimum
@@ -429,6 +440,7 @@ func (s *Server) buildIngestionSnapshot(ctx context.Context) IngestionDiagnostic
 	// stay zero and the status page shows "Pending" rather than a misleading 100%.
 	s.overlaySourceCoverageV2(ctx, &out.BackfillCoverage)
 	s.overlayCompleteness(ctx, &out.BackfillCoverage)
+	s.overlayLiveLag(ctx, out.BackfillCoverage, out.cursors)
 	if len(out.BackfillCoverage) > 0 {
 		// Stamp request time, not the possibly stale trades-scan cache time.
 		out.BackfillCoverageAt = time.Now().UTC().Format(time.RFC3339)
@@ -609,6 +621,7 @@ func (s *Server) fillIngestionBackfill(ctx context.Context, out *IngestionDiagno
 	}
 	out.Backfill = aggregateBackfill(rows)
 	out.Ledger.LagSeconds = ledgerStreamLagSeconds(rows)
+	out.cursors = rows
 }
 
 // fillIngestionFXCoverage leaves the section empty when the wired FX reader (a test fake, say)
