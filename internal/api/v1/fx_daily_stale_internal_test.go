@@ -26,6 +26,7 @@ func TestFXDailyStale(t *testing.T) {
 		}
 	}
 	ecb := func(value string) fxLeg { return leg("frankfurter", "ECB", value, day(value).Add(16*time.Hour)) }
+	bank := func(value string) fxLeg { return leg("frankfurter", "BCCCD", value, day(value).Add(14*time.Hour)) }
 	blend := leg("frankfurter", "", "2026-11-25", day("2026-11-27")) // binds at d + 24 h + 24 h settle
 	// at is the bucket end whose cutoff (E − lag) sits h after the leg's effective time.
 	at := func(l fxLeg, h time.Duration) time.Time { return l.Effective().Add(timescale.FXFixingLag + h) }
@@ -51,6 +52,10 @@ func TestFXDailyStale(t *testing.T) {
 		{"peg on an ECB currency follows TARGET", at(leg("frankfurter+fx-peg", "", "2026-11-27", day("2026-11-27").Add(16*time.Hour)), 3*24*time.Hour), leg("frankfurter+fx-peg", "", "2026-11-27", day("2026-11-27").Add(16*time.Hour)), false},
 		{"USD peg is never stale", at(leg("fx-peg", "", "2026-11-20", day("2026-11-20")), 120*time.Hour), leg("fx-peg", "", "2026-11-20", day("2026-11-20")), false},
 		{"no basis: the hourly-vendor rule applies alone", at(hourly, 100*time.Hour), hourly, false},
+		{"central bank Friday over the weekend", at(bank("2026-11-27"), 3*24*time.Hour+5*time.Hour), bank("2026-11-27"), false},
+		{"central bank Friday, Monday's row 7h overdue", at(bank("2026-11-27"), 3*24*time.Hour+7*time.Hour), bank("2026-11-27"), true},
+		{"central bank Wednesday, Thursday's row 5h overdue", at(bank("2026-11-25"), 29*time.Hour), bank("2026-11-25"), false},
+		{"central bank Wednesday, Thursday's row 7h overdue", at(bank("2026-11-25"), 31*time.Hour), bank("2026-11-25"), true},
 	}
 	for _, tc := range cases {
 		if got := fxDailyStale(tc.e, tc.leg); got != tc.want {

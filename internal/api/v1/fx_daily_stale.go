@@ -12,19 +12,34 @@ const fxDailyStaleGrace = 6 * time.Hour
 
 // fxDailyStale reports whether a daily-primary leg bound at e is stale: the next publication on its publisher's calendar, which
 // takes effect as long after this row as the two value dates are apart, is more than [fxDailyStaleGrace] overdue at e − lag. A USD
-// peg is never stale; the ECB series, the ECB standby and a peg on an ECB currency publish on TARGET business days; every other
-// series daily. A pure function of e and the row, so every region agrees. Legs without a basis (the hourly vendor) are judged by
+// peg is never stale; the ECB series, the ECB standby and a peg on an ECB currency publish on TARGET business days; another
+// central bank's series on weekdays (no per-bank holiday calendar is kept, so its holiday reads stale); the blend every calendar
+// day. A pure function of e and the row, so every region agrees. Legs without a basis (the hourly vendor) are judged by
 // [fxFixingStale] alone.
 func fxDailyStale(e time.Time, leg fxLeg) bool {
 	if leg.basis == nil || leg.Source == fxPegSource {
 		return false
 	}
 	day := leg.basis.valueDate
-	next := day.AddDate(0, 0, 1)
-	if leg.Provider == fxECBProvider || leg.Source == fxECBSource || strings.HasSuffix(leg.Source, "+"+fxPegSource) {
+	var next time.Time
+	switch {
+	case leg.Provider == fxECBProvider || leg.Source == fxECBSource || strings.HasSuffix(leg.Source, "+"+fxPegSource):
 		next = nextTARGETDay(day)
+	case leg.Provider != "":
+		next = nextWeekday(day)
+	default:
+		next = day.AddDate(0, 0, 1)
 	}
 	return e.Add(-timescale.FXFixingLag).Sub(leg.Effective()) > next.Sub(day)+fxDailyStaleGrace
+}
+
+// nextWeekday is the first Monday-to-Friday day after day.
+func nextWeekday(day time.Time) time.Time {
+	next := day.AddDate(0, 0, 1)
+	for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next
 }
 
 // Source and provider labels the daily calendar keys on (forex.PegSource, the ECB standby, the ECB provider series).
