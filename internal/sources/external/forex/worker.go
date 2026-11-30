@@ -326,6 +326,11 @@ func (w *Worker) cachedPublicationAfter(t time.Time) bool {
 
 func (w *Worker) refreshOnce(ctx context.Context) {
 	w.adoptPending(ctx)
+	if w.primaryName() == fxSource {
+		obs.ExternalFXDailyPrimary.Set(0)
+	} else {
+		obs.ExternalFXDailyPrimary.Set(1)
+	}
 	rates, publishedAt, source, err := w.fetchRates(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

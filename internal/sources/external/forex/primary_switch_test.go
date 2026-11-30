@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
@@ -70,6 +72,24 @@ func TestWorker_SwitchRetiresTheOldSeries(t *testing.T) {
 	}
 	if !w.fixingNewest.IsZero() || !w.dailyNewest.IsZero() {
 		t.Errorf("newest-row times %v / %v carried across the switch, want zero", w.fixingNewest, w.dailyNewest)
+	}
+}
+
+// TestWorker_ReportsThePrimaryInForce: the daily-primary gauge the feed-staleness alert keys its bound on reads 0 under the
+// hourly vendor and 1 from the refresh that adopts the daily primary. Not parallel: the gauge is process-wide.
+func TestWorker_ReportsThePrimaryInForce(t *testing.T) {
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	now := at.Add(-time.Minute)
+	w := (&Worker{logger: discardLogger(), now: func() time.Time { return now }}).WithPrimary(namedPrimary(fxSource))
+	w.SwitchPrimaryAt(namedPrimary("frankfurter"), at)
+	w.refreshOnce(context.Background())
+	if got := testutil.ToFloat64(obs.ExternalFXDailyPrimary); got != 0 {
+		t.Errorf("before the switch: gauge %v, want 0", got)
+	}
+	now = at
+	w.refreshOnce(context.Background())
+	if got := testutil.ToFloat64(obs.ExternalFXDailyPrimary); got != 1 {
+		t.Errorf("after the switch: gauge %v, want 1", got)
 	}
 }
 

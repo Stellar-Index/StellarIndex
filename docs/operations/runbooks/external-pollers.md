@@ -175,7 +175,7 @@ journalctl -u stellarindex-indexer -n 500 --no-pager | \
 
 ## stellarindex_external_fx_feed_stale
 
-`(time() - max(stellarindex_external_fx_last_quote_unix)) > 108000` (30 h), `for: 15m`, P2. The forex worker (API binary) stopped committing fresh rates from its `forex.primary` and its standby. The daily reference rates publish once a day, so 30 h is one missed publication plus 6 h. The gauge advances only on a committed `fx_quotes` write with an upstream rate whose publication day has not missed a weekday session (a Friday publication counts until Tuesday 00:00 UTC), so a feed that keeps answering with an old publication goes stale too. No immediate impact: fiat-quoted pairs price off the last-good rows until they age out (124 h for a daily reference rate, 7 days for the `fx_quotes` snap), then are withheld.
+`(time() - max(stellarindex_external_fx_last_quote_unix))` over its bound, `for: 15m`, P2: 108000 (30 h) while the daily primary is in force (`stellarindex_external_fx_daily_primary == 1`), 21600 (6 h) under the hourly vendor (before the switch, after a rollback, or on a binary without that gauge). The forex worker (API binary) stopped committing fresh rates from its `forex.primary` and its standby. The daily reference rates publish once a day, so 30 h is one missed publication plus 6 h. The gauge advances only on a committed `fx_quotes` write with an upstream rate whose publication day has not missed a weekday session (a Friday publication counts until Tuesday 00:00 UTC), so a feed that keeps answering with an old publication goes stale too. No immediate impact: fiat-quoted pairs price off the last-good rows until they age out (124 h for a daily reference rate, 7 days for the `fx_quotes` snap), then are withheld.
 
 ### Check
 
@@ -269,7 +269,7 @@ Same as [fx_feed_stale](#stellarindex_external_fx_feed_stale): restore the upstr
 
 ## stellarindex_fx_fixings_series_stale
 
-Two arms, `for: 15m`, ticket; each gauge is set only under its primary. Daily primary: `(time() - max(stellarindex_fx_fixings_newest_binds_at_unix)) > 108000` (30 h), on any day, judged on the newest committed `binds_at` with USD pegs excluded (they are written a day ahead). Hourly vendor: `(time() - max(stellarindex_fx_fixings_newest_bar_end_unix)) > 14400 and on() ((day_of_week() >= 2 and day_of_week() <= 5) or (day_of_week() == 1 and hour() >= 2))`. Cycles complete but the newest stored row is too old.
+Three arms, `for: 15m`, ticket. The newest-row gauges carry the primary as `source`, appear only once that primary commits a row, and the old primary's is deleted at the switch. Never committed: `stellarindex_fx_fixings_last_refresh_unix > 0` (a cycle completed) with no newest-row series at all, on any day under the daily primary and on a trading day under the hourly vendor. Daily primary: `(time() - max(stellarindex_fx_fixings_newest_binds_at_unix)) > 108000` (30 h), on any day, judged on the newest committed `binds_at` with USD pegs excluded (they are written a day ahead). Hourly vendor: `(time() - max(stellarindex_fx_fixings_newest_bar_end_unix)) > 14400 and on() ((day_of_week() >= 2 and day_of_week() <= 5) or (day_of_week() == 1 and hour() >= 2))`. Cycles complete but the newest stored row is too old.
 
 ### Check
 

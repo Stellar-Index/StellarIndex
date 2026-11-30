@@ -403,7 +403,13 @@ Gauge, label `source`.
 
 UNIX-seconds time of the last successful `fx_quotes` write from the fiat-FX feed (`forex.primary` or its standby). It advances only when a batch carries a fresh upstream rate; a failed write or an anchor-only batch leaves it unchanged.
 
-Separate from `stellarindex_external_poller_last_success_unix`: the forex worker writes outside the poller framework. Healthy age is under 1 h on the hourly series and under 25 h on the daily reference rates. `stellarindex_external_fx_feed_stale` fires at 30 h and `stellarindex_external_fx_feed_absent` when the series is missing.
+Separate from `stellarindex_external_poller_last_success_unix`: the forex worker writes outside the poller framework. Healthy age is under 1 h on the hourly series and under 25 h on the daily reference rates. `stellarindex_external_fx_feed_stale` fires at 30 h while the daily primary is in force, at 6 h otherwise, and `stellarindex_external_fx_feed_absent` when the series is missing.
+
+### `stellarindex_external_fx_daily_primary`
+
+Gauge, no labels.
+
+1 while the forex worker's primary in force is the daily reference-rate feed (from `forex.switch_at`), 0 under the hourly vendor. `stellarindex_external_fx_feed_stale` keys its bound on it.
 
 ### `stellarindex_external_fx_standby_active`
 

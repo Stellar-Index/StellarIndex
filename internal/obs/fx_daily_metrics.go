@@ -38,6 +38,12 @@ var ExternalFXStandbyActive = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "1 when the forex worker's last refresh served rates from a standby feed (the primary failed or was a session stale), 0 when the primary served them.",
 })
 
+// ExternalFXDailyPrimary is 1 while the forex worker's primary is the daily reference-rate feed, 0 under the hourly vendor.
+var ExternalFXDailyPrimary = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "stellarindex_external_fx_daily_primary",
+	Help: "1 while the forex worker's primary in force is the daily reference-rate feed (from forex.switch_at), 0 under the hourly vendor.",
+})
+
 // FXFixingsNewestBindsAtUnix is the newest binds_at among the daily primary's committed fx_fixings rows, USD pegs excluded.
 var FXFixingsNewestBindsAtUnix = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "stellarindex_fx_fixings_newest_binds_at_unix",
@@ -46,5 +52,5 @@ var FXFixingsNewestBindsAtUnix = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 
 func init() {
 	Registry.MustRegister(FXObservationFetchesTotal, FXObservationCellsChangedTotal, FXPegWitnessDeparted, FXPolicyUnresolved,
-		FXFixingsLateInsertsTotal, ExternalFXStandbyActive, FXFixingsNewestBindsAtUnix)
+		FXFixingsLateInsertsTotal, ExternalFXStandbyActive, ExternalFXDailyPrimary, FXFixingsNewestBindsAtUnix)
 }

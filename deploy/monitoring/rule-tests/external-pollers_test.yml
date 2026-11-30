@@ -142,12 +142,15 @@ tests:
         alertname: stellarindex_external_fx_primary_down
         exp_alerts: []
 
-  # The daily feed publishes once a day: a quote 25h old is normal, 31h is not.
+  # The daily feed publishes once a day: while it is in force a quote 25h
+  # old is normal, 31h is not.
   - interval: 1m
-    name: the feed stale threshold spans one missed daily publication
+    name: the feed stale threshold spans one missed daily publication under the daily primary
     input_series:
       - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="frankfurter"}'
         values: '0x2000'
+      - series: 'stellarindex_external_fx_daily_primary{job="stellarindex_api",instance="r1:3000"}'
+        values: '1x2000'
     alert_rule_test:
       - eval_time: 1500m
         alertname: stellarindex_external_fx_feed_stale
@@ -161,10 +164,11 @@ tests:
               component: external-poller
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
-              summary: "active fiat-FX feed has committed no fresh upstream rate in 30+ h"
-              description: |
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: &feed_stale_description |
                 The freshest stellarindex_external_fx_last_quote_unix across
-                all FX sources is > 30 h stale for > 15 min. The active feed
+                all FX sources is stale for > 15 min: > 6 h under the hourly
+                vendor, > 30 h while the daily primary is in force. The active feed
                 (the forex.primary worker in the API binary, or its standby)
                 has stopped committing fresh upstream rates, or keeps
                 answering with a publication a session old. The gauge ignores
@@ -175,3 +179,46 @@ tests:
                 still priced off the last-good rows until their lookback
                 expires (124 h for a daily reference rate), so there is no
                 customer impact yet. See the runbook for the upstream checks.
+
+  # Under the hourly vendor (before the switch, after a rollback, and on a
+  # binary that exports no daily-primary gauge) the bound is 6 h.
+  - interval: 1m
+    name: the hourly vendor keeps the 6 h bound
+    input_series:
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="massive"}'
+        values: '0x600'
+      - series: 'stellarindex_external_fx_daily_primary{job="stellarindex_api",instance="r1:3000"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 360m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts: []
+      - eval_time: 380m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: *feed_stale_description
+
+  - interval: 1m
+    name: without the daily-primary gauge the bound is 6 h
+    input_series:
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="massive"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: *feed_stale_description
