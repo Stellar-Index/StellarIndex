@@ -1955,29 +1955,27 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 	}
 
 	sc := scanFXCrossLegs(snap, asset.Code, quote.Code)
-	rateAsset, rateQuote, foundQuote, sources, legs, observedAt := sc.rateAsset, sc.rateQuote, sc.foundQuote, sc.sources, sc.legs, sc.observedAt
+	sources, legs, observedAt := sc.sources, sc.legs, sc.observedAt
 	if !sc.foundAsset {
 		return PriceSnapshot{}, nil, false, nil
 	}
 	// rate_usd[USD] is implicitly 1; the snapshot needn't carry a USD entry.
-	if !foundQuote {
+	if !sc.foundQuote {
 		if quote.Code != "USD" {
 			return PriceSnapshot{}, nil, false, nil
 		}
-		rateQuote = 1
+		sc.rateQuote, sc.okQuote = big.NewRat(1, 1), true
 	}
 	// [Cache.Latest] never expires, so without this bound a forex outage would serve the last fetch
 	// forever. observedAt is the older leg's, so one check covers a dead worker and a held ticker.
 	if fxCrossStale(observedAt, s.fxCrossMaxAge) {
 		return PriceSnapshot{}, nil, false, newPriceWithheld(PriceWithheldFXLeg)
 	}
-	// Exact big.Rat, not float64 (ADR-0003); each float64 rate goes via its shortest round-trip decimal.
-	rateQuoteRat, okQ := new(big.Rat).SetString(strconv.FormatFloat(rateQuote, 'f', -1, 64))
-	rateAssetRat, okA := new(big.Rat).SetString(strconv.FormatFloat(rateAsset, 'f', -1, 64))
 	// A non-positive asset rate is refused here, not at the scan: no step between the two can serve.
-	if !okQ || !okA || rateAssetRat.Sign() <= 0 {
+	if !sc.okQuote || !sc.okAsset || sc.rateAsset.Sign() <= 0 {
 		return PriceSnapshot{}, nil, false, nil
 	}
+	rateQuoteRat, rateAssetRat := sc.rateQuote, sc.rateAsset
 	if err := s.liveRatesWithheld(ctx, legs, snap.PublishedAt); err != nil {
 		return PriceSnapshot{}, nil, false, err
 	}
@@ -1992,8 +1990,10 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 }
 
 // fxCrossScan is both sides of a live fiat cross as found in one snapshot.
+// Each rate is exact (ADR-0003): the snapshot's float64 via its shortest round-trip decimal; ok is false when that fails.
 type fxCrossScan struct {
-	rateAsset, rateQuote   float64
+	rateAsset, rateQuote   *big.Rat
+	okAsset, okQuote       bool
 	foundAsset, foundQuote bool
 	sources                []string
 	legs                   []CurrencyEntry
@@ -2007,13 +2007,15 @@ func scanFXCrossLegs(snap *CurrenciesSnapshot, assetCode, quoteCode string) fxCr
 	out := fxCrossScan{observedAt: snap.PublishedAt}
 	for _, c := range snap.Currencies {
 		if c.Ticker == assetCode {
-			out.rateAsset, out.foundAsset = c.RateUSD, true
+			out.rateAsset, out.okAsset = new(big.Rat).SetString(strconv.FormatFloat(c.RateUSD, 'f', -1, 64))
+			out.foundAsset = true
 			out.observedAt = olderNonZero(out.observedAt, c.UpdatedAt)
 			out.sources = appendFXSource(out.sources, fxSourceOf(c))
 			out.legs = append(out.legs, c)
 		}
 		if c.Ticker == quoteCode {
-			out.rateQuote, out.foundQuote = c.RateUSD, true
+			out.rateQuote, out.okQuote = new(big.Rat).SetString(strconv.FormatFloat(c.RateUSD, 'f', -1, 64))
+			out.foundQuote = true
 			out.observedAt = olderNonZero(out.observedAt, c.UpdatedAt)
 			out.sources = appendFXSource(out.sources, fxSourceOf(c))
 			out.legs = append(out.legs, c)
