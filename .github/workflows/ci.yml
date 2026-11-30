@@ -1598,6 +1598,11 @@ jobs:
         # fetch path — the promql, the window clamp, the gap detector —
         # is not left untested. No network, no Prometheus, no token.
         run: bash scripts/ops/sla-proof-from-probe-test.sh
+      - name: sla-proof-release-gate self-test
+        # cut-release.sh step 5b: when a NOT PROVEN proof may still ship
+        # (every branch of the rule), read from the JSON record beside it;
+        # plus agreement of every committed record with its document.
+        run: ./scripts/ci/sla-proof-release-gate-test.sh
       - name: check-public-dataset self-test
         # Fixtures for the aws-public-blockchain drift verdict
         # public-dataset-check.yml calls weekly. Pins every drift class RED (gap
