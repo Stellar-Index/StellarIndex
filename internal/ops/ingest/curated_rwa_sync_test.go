@@ -378,6 +378,28 @@ func TestCuratedRWAFetchByCompany_WholeResultOrError(t *testing.T) {
 	}
 }
 
+// A per-company result at a finer grain (two rows for one company and month, e.g. per asset or chain, or a label that
+// differs only in case) is refused whole: neither row is kept and nothing is summed.
+func TestCuratedRWAFetchByCompany_RefusesARepeatedCompanyMonth(t *testing.T) {
+	for name, second := range map[string]map[string]any{
+		"same label": {"month_end": "2025-09-30", "company": "Spiko", "market_cap_usd": json.Number("5000000")},
+		"case only":  {"month_end": "2025-09-30 00:00:00.000 UTC", "company": " spiko", "market_cap_usd": json.Number("5000000")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := []map[string]any{
+				{"month_end": "2025-09-30", "company": "Spiko", "market_cap_usd": json.Number("1600000000")},
+				second,
+				{"month_end": "2025-08-31", "company": "Spiko", "market_cap_usd": json.Number("1500000000")},
+			}
+			srv, _, _ := stubDuneResults(t, map[int64][]map[string]any{curatedRWAQueryMonthlyByCompany: rows}, "QUERY_STATE_COMPLETED")
+			got, err := newCuratedRWAClient(srv.URL, "k").fetchByCompany(context.Background(), &curatedRWACounts{})
+			if err == nil || got != nil || !strings.Contains(err.Error(), "more than once") {
+				t.Errorf("repeated company-month = %d rows, %v; want the series refused", len(got), err)
+			}
+		})
+	}
+}
+
 // rawRows renders fixture rows as the decoder receives them.
 func rawRows(t *testing.T, rows []map[string]any) []json.RawMessage {
 	t.Helper()

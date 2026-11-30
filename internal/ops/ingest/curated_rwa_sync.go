@@ -274,7 +274,29 @@ func (c *curatedRWAClient) fetchByCompany(ctx context.Context, counts *curatedRW
 	if err := curatedRWAWholeResult(curatedRWAQueryMonthlyByCompany, len(res.Rows), counts.Malformed-before); err != nil {
 		return nil, err
 	}
+	if err := curatedRWAOneRowPerLabel(curatedRWAQueryMonthlyByCompany, rows); err != nil {
+		return nil, err
+	}
 	return rows, nil
+}
+
+// curatedRWAOneRowPerLabel refuses a split printing one (month, label) twice, case-folded: that is a finer grain (per asset
+// or chain) than the series, and keeping either row would serve a fragment as the whole; summing would guess the grain.
+func curatedRWAOneRowPerLabel(queryID int64, rows []timescale.CuratedRWAPublishedRow) error {
+	type key struct {
+		month time.Time
+		label string
+	}
+	seen := make(map[key]struct{}, len(rows))
+	for _, r := range rows {
+		k := key{r.MonthEnd, strings.ToLower(r.Subclass)}
+		if _, dup := seen[k]; dup {
+			return fmt.Errorf("curated-rwa-sync: query %d printed %q for %s more than once — not one row per label and month, refusing the series rather than serve a fragment",
+				queryID, r.Subclass, r.MonthEnd.Format("2006-01-02"))
+		}
+		seen[k] = struct{}{}
+	}
+	return nil
 }
 
 // curatedRWAWholeResult refuses a result this run could only read in part: the cache is replaced series-whole, so publishing survivors would delete the dropped month and re-date the headline total older.
