@@ -245,6 +245,8 @@ const FUNNEL_DROP_PROSE: Record<string, string> = {
   reference_not_usd_denominated: 'The feed is quoted in a reserve asset',
   no_reference_feed: 'Bound, but no oracle is publishing it',
   reference_expired: 'The feed has been silent for over a week',
+  reference_outside_listing_bound: 'The value is 3x away from the listing price',
+  reference_uncorroborated: 'No listing price to check the feed against',
   reference_not_positive: 'The oracle published a non-positive value',
   supply_unavailable: 'No circulating-supply reading',
   ...REFUSAL_PROSE,

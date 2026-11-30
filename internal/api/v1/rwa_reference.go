@@ -216,6 +216,9 @@ const (
 	// RWAPremiumReferenceOutsideListingBound — the issuer NAV, in dollars, sits outside the served guard's band
 	// ([robuststat.GuardRatioBound]) around the token's listing price: a slipped decimal or unit, not a valuation.
 	RWAPremiumReferenceOutsideListingBound = "reference_outside_listing_bound"
+	// RWAPremiumReferenceUncorroborated — the contract's feed has no check but the address's own listing price, and no usable
+	// listing price exists, so the value is refused rather than served unchecked.
+	RWAPremiumReferenceUncorroborated = "reference_uncorroborated"
 	// RWAPremiumNotInstrumentScoped — the feed prices an off-chain quantity in its own unit (a troy
 	// ounce, one fund share) rather than one token; a ratio to a token price is a unit conversion.
 	RWAPremiumNotInstrumentScoped = "reference_not_instrument_scoped"
@@ -336,7 +339,15 @@ func rwaAddIssuerNAV(into map[string]rwaReference, u canonical.OracleUpdate, now
 func rwaInstrumentOracleRow(u canonical.OracleUpdate) bool {
 	return u.Asset.Type == canonical.AssetRWA &&
 		external.Lookup(u.Source).Class == external.ClassOracle &&
-		!external.RedistributionBarred(u.Source)
+		!external.RedistributionBarred(u.Source) &&
+		rwaPinnedFeedSource(u.Asset.Code, u.Source)
+}
+
+// rwaPinnedFeedSource reports whether source may publish feed: a bound feed is read from its binding's one source only, so a
+// second publisher of the same code can never become the served figure.
+func rwaPinnedFeedSource(feed, source string) bool {
+	pinned, ok := rwa.FeedSource(feed)
+	return !ok || pinned == source
 }
 
 // rwaReferenceSnapshotFrom reduces one oracle-stream read to publishable references, using the same trailing-7d rows /v1/oracle/streams
@@ -542,8 +553,8 @@ func rwaApplyReference(
 	// A contract member is bound on its exact address, never its self-authored symbol. One bound to an oracle feed takes the
 	// oracle arm's rules, outage included; any other is answered without the oracle snapshot.
 	if a.ContractID != "" {
-		if feed, bound := rwa.ContractInstrumentFeed(a.ContractID); bound {
-			rwaApplyContractOracleReference(a, snap, feed, listings[a.ContractID], now)
+		if b, bound := rwa.ContractInstrumentFeed(a.ContractID); bound {
+			rwaApplyContractOracleReference(a, snap, b, listings[a.ContractID], now)
 			return
 		}
 		if rwaApplyIssuerNAVReference(a, snap, listings[a.ContractID], now) {
@@ -599,18 +610,34 @@ func rwaBoundOracleReference(a *RWAAsset, snap rwaReferences, feed string, now t
 	return ref, true
 }
 
-// rwaApplyContractOracleReference values an oracle-bound contract member on its feed. A listing price for the same address,
-// when one is usable, bounds the feed: a value outside the served guard's band is a unit slip (a gram read as an ounce).
-func rwaApplyContractOracleReference(a *RWAAsset, snap rwaReferences, feed string, listing timescale.ListingEntry, now time.Time) {
-	ref, ok := rwaBoundOracleReference(a, snap, feed, now)
+// rwaApplyContractOracleReference values an oracle-bound contract member on its feed, behind [rwaContractListingRefusal].
+func rwaApplyContractOracleReference(a *RWAAsset, snap rwaReferences, b rwa.ContractFeed, listing timescale.ListingEntry, now time.Time) {
+	ref, ok := rwaBoundOracleReference(a, snap, b.Feed, now)
 	if !ok {
 		return
 	}
-	if price, refusal := rwaListingPrice(listing, "", now); refusal == "" && price != nil && !rwaPremiumWithinReference(ref.priceUSD, price) {
-		rwaRefuseReference(a, RWAPremiumReferenceOutsideListingBound)
+	if refusal := rwaContractListingRefusal(b, ref.priceUSD, listing, now); refusal != "" {
+		rwaRefuseReference(a, refusal)
 		return
 	}
 	rwaAttachOracleReference(a, snap, ref, now)
+}
+
+// rwaContractListingRefusal is the one listing check on a contract feed value, shared by /v1/rwa/assets and /v1/rwa/history.
+// A usable listing price for the address bounds the value at the served guard's band (a value outside it is a unit slip, a
+// gram read as an ounce); a binding whose only check that is refuses its value when no usable listing price exists.
+func rwaContractListingRefusal(b rwa.ContractFeed, value *big.Rat, listing timescale.ListingEntry, now time.Time) string {
+	price, refusal := rwaListingPrice(listing, "", now)
+	if refusal != "" || price == nil {
+		if b.ListingCorroborated {
+			return RWAPremiumReferenceUncorroborated
+		}
+		return ""
+	}
+	if !rwaPremiumWithinReference(value, price) {
+		return RWAPremiumReferenceOutsideListingBound
+	}
+	return ""
 }
 
 // rwaAttachOracleReference publishes a servable oracle observation on a, with its valuation and premium.

@@ -22552,9 +22552,16 @@ components:
         reason is how a funnel starts lying, except `contract_not_bound`:
         `/rwa/history` values a contract member bound to an oracle feed
         on its address and excludes only the rest, while `/rwa/premium`
-        compares classic members only. `decimals_unavailable` is
-        `/rwa/history`'s: a contract member whose on-chain scale could
-        not be read. `no_same_day_observation`
+        compares classic members only. `decimals_unavailable`,
+        `reference_outside_listing_bound` and `reference_uncorroborated`
+        are `/rwa/history`'s, the contract refusals `/rwa/assets` makes
+        under the same names. On `/rwa/history`, `supply_incomplete` also
+        covers a contract whose held balances exceed its flow-log net
+        (the point-in-time surface serves the balances), and
+        `source_excluded` a member every one of whose priced days falls
+        under an operator exclusion; a partly excluded member drops only
+        those days. A member a failed read left out marks every point
+        `lower_bound`. `no_same_day_observation`
         is reported by both, each with its own detail: the series' two
         legs were both read but never held on one day (on the value
         series, no priced day had any supply outstanding). Of the rest,
@@ -22573,6 +22580,8 @@ components:
             - no_supply_history
             - supply_incomplete
             - decimals_unavailable
+            - reference_outside_listing_bound
+            - reference_uncorroborated
             - no_market_history
             - market_below_floor
             - market_outside_band
@@ -23780,6 +23789,7 @@ components:
             - no_reference_feed
             - reference_expired
             - reference_outside_listing_bound
+            - reference_uncorroborated
             - reference_not_positive
             - reference_isin_mismatch
             - source_excluded
@@ -24138,6 +24148,7 @@ components:
             - reference_unavailable
             - reference_expired
             - reference_outside_listing_bound
+            - reference_uncorroborated
             - reference_not_instrument_scoped
             - reference_not_usd_denominated
             - no_market_price
@@ -24192,6 +24203,12 @@ components:
             7 days, refused on an unanswered oracle read) and is refused as
             `reference_outside_listing_bound` when the feed sits outside
             the served guard's band of the address's own listing price.
+            Each bound feed is read from one pinned oracle
+            (`definition.bound_contract_instruments[].feed` names the
+            feed; another publisher of the same code is ignored).
+            `reference_uncorroborated` — the contract's feed has no check
+            but that listing price, and no usable listing price exists, so
+            the value is refused rather than served unchecked.
             `reference_isin_mismatch` — the ISIN the issuer's SEP-1
             declares in `anchor_asset` contradicts a constant-NAV
             binding: this pair is bound to a different share class, or
@@ -24961,6 +24978,7 @@ components:
             under `RWAPremium.status`. `reference_contract_not_bound`,
             `no_reference_feed`, `reference_unavailable`,
             `reference_expired`, `reference_outside_listing_bound`,
+            `reference_uncorroborated`,
             `reference_isin_mismatch`, `source_excluded` and
             `supply_unavailable` and `withheld_issuer_unchecked` are
             attributed to the `operator` — a
@@ -25055,6 +25073,7 @@ components:
             - no_reference_feed
             - reference_expired
             - reference_outside_listing_bound
+            - reference_uncorroborated
             - reference_not_positive
             - reference_isin_mismatch
             - source_excluded

@@ -189,15 +189,18 @@ const (
 )
 
 var rwaHistoryExcludedDetail = map[string]string{
-	RWAHistoryExcludedNotBound:           "No curated binding ties this exact (code, issuer) to an oracle feed, so nothing may value its instrument. A binding is a reviewed code change, not a runtime match on the asset code — see definition.bound_instruments on /v1/rwa/assets.",
-	RWAHistoryExcludedContract:           "A contract-issued member with no oracle feed bound to its exact address (see definition.bound_contract_instruments on /v1/rwa/assets). Its point-in-time reference, an issuer NAV or a listing price, has no daily oracle series this history reads.",
-	RWAHistoryExcludedDecimalsUnknown:    "The contract's on-chain decimals could not be read, so its supply cannot be scaled; a defaulted scale would be wrong by a power of ten.",
-	RWAHistoryExcludedIssuerFlagged:      "Withheld — the issuer is on the curated scam list or carries a scam-class directory flag, so no valuation is published for it anywhere on this site, past or present.",
-	RWAHistoryExcludedISINMismatch:       "The ISIN this asset declares contradicts a curated binding: either this pair is bound to another instrument, or that ISIN is bound to another pair. No instrument's value is published for it until the binding is re-verified.",
-	RWAHistoryExcludedNoSupplyHistory:    "The lake holds no mint/burn record for this asset's Stellar Asset Contract, so no supply level can be reconstructed for any day. An operator can move this by seeding the contract's flows.",
-	RWAHistoryExcludedSupplyIncomplete:   "The running total of this asset's recorded flows goes negative, which no real token can do. Its flow log is incompletely seeded in the lake, and a series built on it would understate the supply by an unknown amount. An operator can move this by re-seeding the contract.",
-	RWAHistoryExcludedNoReferenceHistory: "The oracles have published no dollar-denominated day bucket for this asset's bound instrument, so there is no value to multiply the supply by.",
-	RWAPremiumExcludedNoOverlap:          "The oracles published day buckets for this asset's bound instrument and the lake holds its supply flows, but on none of those priced days was any supply outstanding: it was first minted after the latest closed priced day, or its supply was zero on every one. It enters the series on the first priced day it has supply.",
+	RWAHistoryExcludedNotBound:             "No curated binding ties this exact (code, issuer) to an oracle feed, so nothing may value its instrument. A binding is a reviewed code change, not a runtime match on the asset code — see definition.bound_instruments on /v1/rwa/assets.",
+	RWAHistoryExcludedContract:             "A contract-issued member with no oracle feed bound to its exact address (see definition.bound_contract_instruments on /v1/rwa/assets). Its point-in-time reference, an issuer NAV or a listing price, has no daily oracle series this history reads.",
+	RWAHistoryExcludedDecimalsUnknown:      "The contract's on-chain decimals could not be read, so its supply cannot be scaled; a defaulted scale would be wrong by a power of ten.",
+	RWAPremiumReferenceOutsideListingBound: "The contract's feed value sits outside the served guard's band of the address's own listing price, a unit slip rather than a valuation, so /v1/rwa/assets refuses it and so does this series.",
+	RWAPremiumReferenceUncorroborated:      "The contract's feed has no check but the address's own listing price, and no usable listing price exists, so its value is not served unchecked here or on /v1/rwa/assets.",
+	RWAPremiumExcludedSourceExcluded:       "Every day the bound oracle published falls under an operator source exclusion on that feed, so no day of this asset is valued until the exclusion is lifted or ends.",
+	RWAHistoryExcludedIssuerFlagged:        "Withheld — the issuer is on the curated scam list or carries a scam-class directory flag, so no valuation is published for it anywhere on this site, past or present.",
+	RWAHistoryExcludedISINMismatch:         "The ISIN this asset declares contradicts a curated binding: either this pair is bound to another instrument, or that ISIN is bound to another pair. No instrument's value is published for it until the binding is re-verified.",
+	RWAHistoryExcludedNoSupplyHistory:      "The lake holds no mint/burn record for this asset's Stellar Asset Contract, so no supply level can be reconstructed for any day. An operator can move this by seeding the contract's flows.",
+	RWAHistoryExcludedSupplyIncomplete:     "The running total of this asset's recorded flows goes negative, which no real token can do. Its flow log is incompletely seeded in the lake, and a series built on it would understate the supply by an unknown amount. An operator can move this by re-seeding the contract.",
+	RWAHistoryExcludedNoReferenceHistory:   "The oracles have published no dollar-denominated day bucket for this asset's bound instrument, so there is no value to multiply the supply by.",
+	RWAPremiumExcludedNoOverlap:            "The oracles published day buckets for this asset's bound instrument and the lake holds its supply flows, but on none of those priced days was any supply outstanding: it was first minted after the latest closed priced day, or its supply was zero on every one. It enters the series on the first priced day it has supply.",
 }
 
 // rwaHistoryBasis is the prose on every response: what the number is, what it is not, and the two structural caveats a reader cannot
@@ -710,10 +713,10 @@ func (s *Server) buildRWAValueHistory(ctx context.Context) rwaValueHistory {
 		return out
 	}
 
-	cands, ok = s.rwaHistoryContractScales(ctx, cands, out.excluded)
-	if !ok {
-		return rwaValueHistory{}
-	}
+	// A contract member one read could not settle is tallied and the set marked incomplete; the rest are still valued.
+	cands, scaleCut := s.rwaHistoryContractScales(ctx, cands, out.excluded)
+	cands, supplyCut := s.rwaHistoryContractSupply(ctx, cands, out.excluded)
+	out.setIncomplete = out.setIncomplete || scaleCut || supplyCut
 	supply, ok := s.rwaHistorySupplyLevels(ctx, cands, out.excluded)
 	if !ok {
 		return rwaValueHistory{}
@@ -722,6 +725,11 @@ func (s *Server) buildRWAValueHistory(ctx context.Context) rwaValueHistory {
 	if !ok {
 		return rwaValueHistory{}
 	}
+	excludedDay, ok := s.rwaHistoryExclusionJudge(ctx)
+	if !ok {
+		return rwaValueHistory{}
+	}
+	live := s.cachedRWAReferences(ctx)
 
 	for _, c := range cands {
 		levels, hasSupply := supply[c.sac]
@@ -729,11 +737,12 @@ func (s *Server) buildRWAValueHistory(ctx context.Context) rwaValueHistory {
 			continue // already tallied by rwaHistorySupplyLevels
 		}
 		series := prices[c.feed]
-		if series == nil {
-			out.excluded[RWAHistoryExcludedNoReferenceHistory]++
+		priced, refusal := rwaHistoryPricedDays(c, series, live, excludedDay)
+		if refusal != "" {
+			out.excluded[refusal]++
 			continue
 		}
-		days := rwaHistoryMemberDays(levels, series.days, c.decimals)
+		days := rwaHistoryMemberDays(levels, priced, c.decimals)
 		if len(days) == 0 {
 			// Both legs were read; no priced day held any supply. That is not an oracle gap.
 			out.excluded[RWAPremiumExcludedNoOverlap]++
@@ -755,28 +764,97 @@ func (s *Server) buildRWAValueHistory(ctx context.Context) rwaValueHistory {
 	return out
 }
 
-// rwaSeriesMembers is m with its classic members as /v1/rwa/assets judges them at this build: each code is the on-chain
-// spelling the catalogue join matches (the declared one when nothing matched), and the issuers' directory tags are re-read
-// in one batch, since a tag added after the membership was built must withhold the series too. ok=false when a read
-// failed, as the listing withholds what it could not check.
+// rwaHistoryPricedDays is the member's day closes the series may use, or the refusal that keeps it out: no reference history,
+// a contract's listing check as /v1/rwa/assets applies it, or every day under an operator exclusion.
+func rwaHistoryPricedDays(
+	c rwaHistoryCandidate, series *rwaFeedSeries, live rwaReferences, excluded func(feed, source string, day time.Time) bool,
+) (map[time.Time]*big.Rat, string) {
+	if series == nil {
+		return nil, RWAHistoryExcludedNoReferenceHistory
+	}
+	if c.contract {
+		if refusal := rwaContractListingRefusal(c.binding, rwaHistoryCheckValue(live, c.feed, series), c.listing, time.Now()); refusal != "" {
+			return nil, refusal
+		}
+	}
+	priced := rwaHistoryUnexcludedDays(series, c.feed, excluded)
+	if len(priced) == 0 {
+		return nil, RWAPremiumExcludedSourceExcluded
+	}
+	return priced, ""
+}
+
+// rwaHistoryCheckValue is the feed value a contract's listing check compares: the live observation /v1/rwa/assets compares
+// when the snapshot holds one, else the series' latest close.
+func rwaHistoryCheckValue(live rwaReferences, feed string, series *rwaFeedSeries) *big.Rat {
+	if ref, ok := live.byFeed[feed]; ok && ref.priceUSD != nil {
+		return ref.priceUSD
+	}
+	var last time.Time
+	var value *big.Rat
+	for d, v := range series.days {
+		if d.After(last) {
+			last, value = d, v
+		}
+	}
+	return value
+}
+
+// rwaHistoryExclusionJudge reports whether an operator source exclusion covers a feed's day from its source, the per-day
+// judgement /v1/rwa/premium makes. ok=false when the exclusion set could not be read: an unread set clears nothing.
+func (s *Server) rwaHistoryExclusionJudge(ctx context.Context) (func(feed, source string, day time.Time) bool, bool) {
+	set, judge, unread := s.exclusionSnapshot(ctx)
+	if unread != pricingguard.NotWithheld {
+		s.logger.Warn("rwa history: source exclusions unreadable", "withholding", unread)
+		return nil, false
+	}
+	return func(feed, source string, day time.Time) bool {
+		pair := canonical.Pair{Base: canonical.Asset{Type: canonical.AssetRWA, Code: feed}, Quote: rwaHistoryQuote}
+		return judge && judgeBucket(ctx, set, []canonical.Pair{pair}, []string{source}, day, day.Add(24*time.Hour)) != pricingguard.NotWithheld
+	}, true
+}
+
+// rwaHistoryUnexcludedDays is the series' days no exclusion covers; an excluded day is a gap, as a silent one is.
+func rwaHistoryUnexcludedDays(series *rwaFeedSeries, feed string, excluded func(feed, source string, day time.Time) bool) map[time.Time]*big.Rat {
+	out := make(map[time.Time]*big.Rat, len(series.days))
+	for d, v := range series.days {
+		if !excluded(feed, series.source, d) {
+			out[d] = v
+		}
+	}
+	return out
+}
+
+// rwaSeriesMembers is m with its members as /v1/rwa/assets judges them at this build: each classic code is the on-chain
+// spelling the catalogue join matches (the declared one when nothing matched), and the directory tags of every classic
+// issuer and contract address are re-read in one batch, since a tag added after the membership was built must withhold the
+// series too. ok=false when a read failed, as the listing withholds what it could not check.
 func (s *Server) rwaSeriesMembers(ctx context.Context, m rwaMembership) (rwaMembership, bool) {
-	if len(m.members) == 0 {
+	if len(m.members) == 0 && len(m.contracts) == 0 {
 		return m, true
 	}
 	m.members = slices.Clone(m.members)
-	if !s.rwaResolveMemberCodes(ctx, m.members) {
+	m.contracts = slices.Clone(m.contracts)
+	if len(m.members) > 0 && !s.rwaResolveMemberCodes(ctx, m.members) {
 		return m, false
 	}
 	if s.Directory == nil {
 		return m, true
 	}
-	found, err := s.Directory.DirectoryEntriesByAddresses(ctx, rwaMemberIssuers(m))
+	addrs := rwaMemberIssuers(m)
+	for _, c := range m.contracts {
+		addrs = append(addrs, c.contractID)
+	}
+	found, err := s.Directory.DirectoryEntriesByAddresses(ctx, addrs)
 	if err != nil {
 		s.logger.Warn("rwa series: issuer directory read failed", "err", err)
 		return m, false
 	}
 	for i := range m.members {
 		m.members[i].dirTags = found[m.members[i].issuer].Tags
+	}
+	for i := range m.contracts {
+		m.contracts[i].dirTags = found[m.contracts[i].contractID].Tags
 	}
 	return m, true
 }
@@ -829,6 +907,10 @@ type rwaHistoryCandidate struct {
 	feed        string
 	sac         string
 	decimals    int
+	// contract, binding and listing are set on a contract member: its feed binding and the listing row that admitted it.
+	contract bool
+	binding  rwa.ContractFeed
+	listing  timescale.ListingEntry
 }
 
 // rwaHistoryCandidates applies the gates that need no read: scam-flag suppression, the curated (code, issuer) to feed binding, and a
@@ -860,7 +942,7 @@ func rwaHistoryCandidates(m rwaMembership, excluded map[string]int) []rwaHistory
 		})
 	}
 	for _, c := range m.contracts {
-		feed, refusal := rwaContractMemberFeed(c)
+		b, refusal := rwaContractMemberFeed(c)
 		if refusal != "" {
 			excluded[refusal]++
 			continue
@@ -870,10 +952,13 @@ func rwaHistoryCandidates(m rwaMembership, excluded map[string]int) []rwaHistory
 			code:        c.symbol,
 			label:       rwaHistoryLabel(c.symbol, c.contractID),
 			issuerLabel: rwaHistoryLabel(c.dirName, c.dirDomain),
-			feed:        feed,
+			feed:        b.Feed,
 			// The flow log keys a SEP-41 token on its own address.
 			sac:      c.contractID,
 			decimals: rwaHistoryDecimalsUnread,
+			contract: true,
+			binding:  b,
+			listing:  c.listing,
 		})
 	}
 	return out
@@ -882,24 +967,24 @@ func rwaHistoryCandidates(m rwaMembership, excluded map[string]int) []rwaHistory
 // rwaHistoryDecimalsUnread marks a contract candidate whose scale is read by [Server.rwaHistoryContractScales].
 const rwaHistoryDecimalsUnread = -1
 
-// rwaContractMemberFeed is [rwaClassicMemberFeed] for a contract member: a scam-tagged entry first, then the feed bound to
-// its exact address, never its self-authored symbol.
-func rwaContractMemberFeed(c rwaContractMember) (feed, refusal string) {
-	if pricingguard.IsDirectoryScamFlagged(c.dirTags) {
-		return "", RWAHistoryExcludedIssuerFlagged
+// rwaContractMemberFeed is [rwaClassicMemberFeed] for a contract member: a scam-tagged or curated-scam address first, then
+// the feed bound to its exact address, never its self-authored symbol.
+func rwaContractMemberFeed(c rwaContractMember) (rwa.ContractFeed, string) {
+	if pricingguard.IsDirectoryScamFlagged(c.dirTags) || scamReason(c.contractID) != "" {
+		return rwa.ContractFeed{}, RWAHistoryExcludedIssuerFlagged
 	}
-	feed, bound := rwa.ContractInstrumentFeed(c.contractID)
+	b, bound := rwa.ContractInstrumentFeed(c.contractID)
 	if !bound {
-		return "", RWAHistoryExcludedContract
+		return rwa.ContractFeed{}, RWAHistoryExcludedContract
 	}
-	return feed, ""
+	return b, ""
 }
 
-// rwaHistoryContractScales reads each contract candidate's on-chain decimals and drops, tallied, any whose scale is unknown.
-// ok=false when a read failed: an unread scale is not an unknown one.
+// rwaHistoryContractScales reads each contract candidate's on-chain decimals and drops, tallied as decimals_unavailable,
+// any whose scale is unknown or whose read failed; cut reports a failed read, which leaves the set incomplete.
 func (s *Server) rwaHistoryContractScales(
 	ctx context.Context, cands []rwaHistoryCandidate, excluded map[string]int,
-) ([]rwaHistoryCandidate, bool) {
+) (kept []rwaHistoryCandidate, cut bool) {
 	out := cands[:0]
 	for _, c := range cands {
 		if c.decimals != rwaHistoryDecimalsUnread {
@@ -910,7 +995,7 @@ func (s *Server) rwaHistoryContractScales(
 		// An unwired reader reads nothing, as fillContractDecimals treats it: unknown, not failed.
 		if err != nil && !known && !errors.Is(err, errTokenDecimalsUnwired) {
 			s.logger.Warn("rwa history: contract decimals read failed", "contract_id", c.sac, "err", err)
-			return nil, false
+			cut = true
 		}
 		if !known {
 			excluded[RWAHistoryExcludedDecimalsUnknown]++
@@ -919,7 +1004,38 @@ func (s *Server) rwaHistoryContractScales(
 		c.decimals = d
 		out = append(out, c)
 	}
-	return out, true
+	return out, cut
+}
+
+// rwaHistoryContractSupply holds each contract candidate to the supply choice /v1/rwa/assets makes
+// ([Server.storageReadingSupersedes]): where held balances exceed the flow-log net, or storage could not prove the net
+// complete, the log is short and a series on it would be a silent floor, so the member is tallied supply_incomplete. cut
+// reports a read that did not answer; that member is tallied the same way and the set marked incomplete.
+func (s *Server) rwaHistoryContractSupply(
+	ctx context.Context, cands []rwaHistoryCandidate, excluded map[string]int,
+) (kept []rwaHistoryCandidate, cut bool) {
+	out := cands[:0]
+	for _, c := range cands {
+		if !c.contract || s.TokenSupply == nil {
+			out = append(out, c)
+			continue
+		}
+		sup, err := s.TokenSupply.TokenSupply(ctx, c.sac)
+		verdict := storageNoVerdict
+		if err == nil {
+			_, verdict, err = s.storageReadingSupersedes(ctx, c.sac, sup)
+		}
+		if err != nil {
+			s.logger.Warn("rwa history: contract supply reading failed", "contract_id", c.sac, "err", err)
+			cut = true
+		}
+		if err != nil || verdict != storageNoVerdict {
+			excluded[RWAHistoryExcludedSupplyIncomplete]++
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, cut
 }
 
 // rwaClassicMemberFeed is the oracle feed a classic member may be valued on, or the reason it may not, in
@@ -1106,6 +1222,8 @@ func rwaAdmissibleFeedRow(row timescale.OracleDayPoint) bool {
 	case row.Asset.Type != canonical.AssetRWA:
 		return false
 	case external.Lookup(row.Source).Class != external.ClassOracle, external.RedistributionBarred(row.Source):
+		return false
+	case !rwaPinnedFeedSource(row.Asset.Code, row.Source):
 		return false
 	case row.Price == nil || row.Price.Sign() <= 0:
 		return false

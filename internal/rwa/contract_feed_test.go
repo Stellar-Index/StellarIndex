@@ -13,8 +13,8 @@ import (
 func TestContractInstrumentFeed_BindsTheAddressNotTheSymbol(t *testing.T) {
 	want := map[string]string{matrixdockXAUM: "XAUm", centrifugeDeJTRSY: "deJTRSY", centrifugeDeJAAA: "deJAAA"}
 	for id, feed := range want {
-		if got, ok := ContractInstrumentFeed(id); !ok || got != feed {
-			t.Errorf("%s = %q/%v, want %s", id, got, ok, feed)
+		if got, ok := ContractInstrumentFeed(id); !ok || got.Feed != feed || got.Source != FeedSourceRedStone {
+			t.Errorf("%s = %+v/%v, want %s from %s", id, got, ok, feed, FeedSourceRedStone)
 		}
 		if _, ok := ContractInstrumentFeed(strings.ToLower(id)); ok {
 			t.Errorf("a lower-cased %s resolved to a feed", id)
@@ -24,9 +24,38 @@ func TestContractInstrumentFeed_BindsTheAddressNotTheSymbol(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"CAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPSBFLM", spikoEurSAFO, ""} {
-		if feed, ok := ContractInstrumentFeed(id); ok {
-			t.Errorf("%q resolved to %s; only the three oracle-bound contracts carry a feed", id, feed)
+		if b, ok := ContractInstrumentFeed(id); ok {
+			t.Errorf("%q resolved to %+v; only the three oracle-bound contracts carry a feed", id, b)
 		}
+	}
+}
+
+// TestFeedSource_PinsEveryBoundFeedToOneSource: every feed a classic or contract binding names is read from exactly one
+// source, RedStone today (the only publisher of these codes in the source registries except Chainlink's XAUm); an unbound
+// code is not pinned.
+func TestFeedSource_PinsEveryBoundFeedToOneSource(t *testing.T) {
+	feeds := []string{}
+	for _, b := range instrumentBindings {
+		feeds = append(feeds, b.Feed)
+	}
+	for _, b := range contractInstruments {
+		if b.Feed != "" {
+			feeds = append(feeds, b.Feed)
+		}
+	}
+	for _, f := range feeds {
+		if src, ok := FeedSource(f); !ok || src != FeedSourceRedStone {
+			t.Errorf("feed %s pinned to %q/%v, want %s", f, src, ok, FeedSourceRedStone)
+		}
+	}
+	if _, ok := FeedSource("iBENJI"); ok {
+		t.Error("an unbound code is pinned")
+	}
+	if b, _ := ContractInstrumentFeed(matrixdockXAUM); !b.ListingCorroborated {
+		t.Error("XAUm's only check is the listing bound; it must say so")
+	}
+	if b, _ := ContractInstrumentFeed(centrifugeDeJTRSY); b.ListingCorroborated {
+		t.Error("deJTRSY is market-corroborated, not listing-only")
 	}
 }
 

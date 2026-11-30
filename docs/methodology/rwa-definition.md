@@ -675,9 +675,17 @@ value of that contract's own token, served as
 arm's rules (labelled stale at 72 hours, refused past 7 days, refused when the
 oracle read did not answer) and is refused as `reference_outside_listing_bound`
 when the feed sits outside the served guard's band of the address's own listing
-price, which catches a unit slip such as an ounce value on a gram token. It is
-also the only kind of contract member `/v1/rwa/history` can value, on the
-feed's daily closes; the others are counted there as `contract_not_bound`.
+price, which catches a unit slip such as an ounce value on a gram token. XAUm
+has no other check, so with no usable listing price it is refused as
+`reference_uncorroborated`. Every bound feed, classic or contract, is read from
+one pinned oracle (RedStone); another publisher of the same code, such as
+Chainlink's XAUm rate, is ignored. A feed-bound contract is also the only kind
+of contract member `/v1/rwa/history` can value, on the feed's daily closes,
+under the same listing check, the same scam tags re-read at each build, and the
+point-in-time supply choice (held balances above the flow-log net make the
+series `supply_incomplete`). The others are counted there as
+`contract_not_bound`. Days under an operator source exclusion are dropped from
+the series for every member.
 
 For every other contract the available join is refused deliberately. A contract admitted on
 `contract_oracle_rwa_feed` got in on its self-authored SEP-41 symbol, and
