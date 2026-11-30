@@ -17,9 +17,10 @@ func TestLendingReasonClassification(t *testing.T) {
 		topAccountsReasonOvercounted, healthReasonRateUnread, healthReasonConfigUnread, healthReasonAuctionsUnread,
 		healthReasonUnreconciled, healthReasonInstanceUnread, healthReasonBackstopUnread,
 		string(oracleagg.VerdictReadFailed), string(oracleagg.VerdictFeedIncomplete), string(oracleagg.VerdictFeedConflict),
+		clickhouse.ReserveDecodeFailed,
 	}
 	valuations := []string{
-		backstopReasonUnknown, exclusionNotCaptured, clickhouse.ReserveArchived, clickhouse.ReserveDecodeFailed,
+		backstopReasonUnknown, exclusionNotCaptured, clickhouse.ReserveArchived,
 		exclusionNoUSDValue, exclusionPriceWithheld, exclusionPriceStale, exclusionBackstopNoBalance, backstopReasonNoState,
 		backstopReasonV1, exclusionTokenNotVerified, earningsUSDWithheld, earningsUSDUnpriced,
 		healthReasonStateNewer, healthReasonPriceMissing, healthReasonPriceTooOld, healthReasonBaseMismatch,
@@ -43,6 +44,11 @@ func TestLendingReasonClassification(t *testing.T) {
 		if !seen[r] {
 			t.Errorf("%q is classified but not pinned here", r)
 		}
+	}
+	// A protocols reserve exclusion the decoder could not read degrades; an archived one does not.
+	if !(LendingStatsExclusion{Kind: "reserve", Reason: clickhouse.ReserveDecodeFailed}).readFailed() ||
+		(LendingStatsExclusion{Kind: "reserve", Reason: clickhouse.ReserveArchived}).readFailed() {
+		t.Error("decode_failed must degrade and reserve_archived must not")
 	}
 	if !lendingReasonDegrades("a_reason_not_yet_classified") {
 		t.Error("an unclassified reason must degrade")

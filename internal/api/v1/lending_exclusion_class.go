@@ -19,7 +19,7 @@ var lendingReasonReadFailed = map[string]bool{
 	backstopReasonUnknown:          false,
 	exclusionNotCaptured:           false,
 	clickhouse.ReserveArchived:     false,
-	clickhouse.ReserveDecodeFailed: false, // the lake read succeeded; the entry it holds does not decode
+	clickhouse.ReserveDecodeFailed: true, // the lake holds the entry; our decoder could not read it
 	exclusionNoUSDValue:            false,
 	exclusionPriceWithheld:         false,
 	exclusionPriceReadFailed:       true,
