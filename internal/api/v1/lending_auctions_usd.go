@@ -208,7 +208,7 @@ func (s *Server) auctionBackstopValuer(ctx context.Context, protocol, lineage, p
 	lp := s.newLPValuer(ctx)
 	lpLeg := func(token string, amount *big.Int) (*big.Rat, string, *LendingBackstopLPValue) {
 		lv, usd, ok := lp.value(token, amount)
-		flags.Stale, flags.Degraded = flags.Stale || lp.flags.Stale, flags.Degraded || lp.flags.Degraded
+		flags.Stale, flags.Degraded = flags.Stale || lp.flags.Stale, flags.Degraded || lp.degraded()
 		if !ok {
 			return nil, backstopUSDLPShare, nil
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
 	"github.com/Stellar-Index/StellarIndex/internal/cometlp"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/comet"
@@ -204,6 +206,7 @@ func TestLendingPoolBackstop_FailedLPRefreshKeepsLastGood(t *testing.T) {
 		t.Fatalf("first read = %+v", got.Data.Tiers[1])
 	}
 	failing.Store(true)
+	grown := backstopReasons(t)
 	// Past the state's 10-minute TTL but within its refresh grace: the next read serves the value clean and starts a refresh.
 	skew.Store(int64(10*time.Minute + 5*time.Second))
 	for deadline := time.Now().Add(5 * time.Second); ; {
@@ -219,6 +222,10 @@ func TestLendingPoolBackstop_FailedLPRefreshKeepsLastGood(t *testing.T) {
 		}
 		// Degraded is never on the wire: it is the no-store header.
 		if rec.Header().Get("Cache-Control") == "no-store" {
+			// A last-good state is the failed refresh's cause, not a partial body.
+			if got := grown(); !maps.Equal(got, map[string]float64{obs.DegradedRefreshFailed: 1}) {
+				t.Errorf("degraded responses by reason = %v, want one refresh_failed", got)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

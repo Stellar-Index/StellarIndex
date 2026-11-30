@@ -162,13 +162,13 @@ func (s *Server) handleLendingProtocols(w http.ResponseWriter, r *http.Request) 
 	}
 	flags := b.flags
 	flags.Stale = flags.Stale || cacheStale
-	noteLendingProtocolsCause(ctx, flags, s.lendingProtocolsCache.lastGood("all", cacheFillBudget))
+	noteLendingDegradedCause(ctx, flags, s.lendingProtocolsCache.lastGood("all", cacheFillBudget))
 	writeEnvelope(w, Envelope{Data: b.stats, AsOf: b.asOf, Flags: flags})
 }
 
-// noteLendingProtocolsCause names why a protocols body is degraded: a build is degraded only by a failed read or a lower-bound
-// total (partial_read), and lastGood names a last-good copy's cause; a stale input is source_stale.
-func noteLendingProtocolsCause(ctx context.Context, flags Flags, lastGood string) {
+// noteLendingDegradedCause names why a lending body is degraded: flags.Degraded only by a failed read or a lower-bound total
+// (partial_read), and lastGood names a last-good copy's cause; a stale input is source_stale.
+func noteLendingDegradedCause(ctx context.Context, flags Flags, lastGood string) {
 	if flags.Degraded {
 		obs.NoteDegradedCause(ctx, obs.DegradedPartialRead)
 	}
