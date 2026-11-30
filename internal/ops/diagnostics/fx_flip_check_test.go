@@ -61,7 +61,8 @@ func flipFixtureServer(t *testing.T) *frankfurter.V2 {
 }
 
 // TestFXFlipProblems_FlagsAnUncoveredTickerOnly: a deployment whose stored tickers all have a policy, resolve near their
-// stored rates and whose ECB entries match ECB's EUR base passes; one stored ticker without a policy fails it.
+// stored rates and whose ECB entries match ECB's EUR base passes; one stored ticker without a policy fails it, the USD base
+// does not.
 func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 	from := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
 	store := fakeFlipStore{
@@ -74,6 +75,7 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 			{Ticker: "EUR", RateUSDText: "0.9"},
 			{Ticker: "KYD", RateUSDText: "0.8333"},
 			{Ticker: "XAU", RateUSDText: "0.0004"},
+			{Ticker: "USD", RateUSDText: "1"}, // the worker's synthetic base row: needs no policy
 		},
 	}
 	problems, err := fxFlipProblems(context.Background(), store, flipFixtureServer(t), io.Discard, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), nil)

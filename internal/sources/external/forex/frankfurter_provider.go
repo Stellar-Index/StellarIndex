@@ -235,10 +235,16 @@ var errProviderStale = errors.New("provider observation older than 5 days")
 // providerOn is key's cells for value date d; with latest, its newest observation on or before d, refused (false) when that
 // is more than [providerStaleAfter] older than d.
 func (f *FrankfurterProvider) providerOn(key, d string, latest bool) (map[string]string, bool) {
-	series := f.prov[key]
 	if !latest {
-		return series[d], true
+		return f.prov[key][d], true
 	}
+	_, series, ok := f.providerLatest(key, d)
+	return series, ok
+}
+
+// providerLatest is key's newest series on or before d and its date; false when that is past [providerStaleAfter].
+func (f *FrankfurterProvider) providerLatest(key, d string) (string, map[string]string, bool) {
+	series := f.prov[key]
 	var best string
 	for date := range series {
 		if date <= d && date > best {
@@ -248,9 +254,9 @@ func (f *FrankfurterProvider) providerOn(key, d string, latest bool) (map[string
 	day, err1 := time.Parse(time.DateOnly, d)
 	obs, err2 := time.Parse(time.DateOnly, best)
 	if err1 != nil || err2 != nil || day.Sub(obs) > providerStaleAfter {
-		return nil, false
+		return "", nil, false
 	}
-	return series[best], true
+	return best, series[best], true
 }
 
 // refresh re-fetches the window when it is older than [dailyRefetchEvery]; a failed fetch keeps the previous window.

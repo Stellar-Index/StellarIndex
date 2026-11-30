@@ -25,20 +25,22 @@ const fxFlipMinSchema = 248
 
 // Flip thresholds. A normal ticker fails past fxFlipMaxDeviation from its newest stored rate; one in [fxFlipExpected] past its
 // expected gap plus fxFlipExpectedMargin; one in [fxFlipReview] unless accepted; a disputed or dual-rate ticker not listed only
-// past fxFlipGrossError. A peg fails when
-// a witness is past fxFlipPegWitness; the ECB tickers are checked against ECB's EUR base instead (forex.ECBRebaseTolerance).
+// past fxFlipGrossError. A peg fails when its witnesses departed by the production rule (forex.PegWitnessCheck); the ECB
+// tickers are checked against ECB's EUR base instead (forex.ECBRebaseTolerance).
 var (
 	fxFlipMaxDeviation   = big.NewRat(5, 100)
 	fxFlipExpectedMargin = big.NewRat(2, 100)
 	fxFlipGrossError     = big.NewRat(50, 100)
-	fxFlipPegWitness     = big.NewRat(5, 1000)
 )
 
 // fxFlipWitnesses is the daily provider's peg witness view.
 type fxFlipWitnesses interface {
-	PegWitnessDeviation(ticker string, rate *big.Rat) (*big.Rat, bool)
+	PegWitnessVerdict(ticker string, rate *big.Rat) (departed, warn bool, obs []forex.PegWitnessObs)
 	UnwitnessedPegs() []string
 }
+
+// fxFlipBase is the currency rates are quoted against; the forex worker stores it at 1 and no policy covers it.
+const fxFlipBase = "USD"
 
 // fxFlipCheck reports whether this deployment can switch forex.primary to frankfurter: the daily sources in the FX registry,
 // schema, policy coverage of every stored ticker, a live resolve of every policy ticker, agreement with the stored rates, and
@@ -124,7 +126,7 @@ func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, 
 		return nil, err
 	}
 	for _, q := range stored {
-		if _, ok := current[q.Ticker]; !ok {
+		if _, ok := current[q.Ticker]; !ok && q.Ticker != fxFlipBase {
 			problems = append(problems, "stored ticker "+q.Ticker+" has no fx_source_policy row")
 		}
 	}
@@ -196,7 +198,7 @@ func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat, accepted 
 		if accepted {
 			return ""
 		}
-		return fmt.Sprintf("REVIEW: expected about %d%%; check it, then pass -accept-review %s", gap, ticker)
+		return fmt.Sprintf("REVIEW: up to about %d%% (worst daily gap in the reference month); check it, then pass -accept-review %s", gap, ticker)
 	}
 	if gap, ok := fxFlipExpected[ticker]; ok {
 		if dev.Cmp(new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin)) > 0 {
@@ -213,7 +215,8 @@ func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat, accepted 
 	return ""
 }
 
-// fxFlipPegs fails a peg any witness puts more than [fxFlipPegWitness] from it, and lists the pegs too thinly witnessed to judge.
+// fxFlipPegs fails a peg whose witnesses departed by the production rule, prints one only warned about with every witness's
+// date and deviation, and notes the pegs too thinly witnessed to judge (which cannot depart).
 func fxFlipPegs(out io.Writer, w fxFlipWitnesses, resolved map[string]forex.Resolved) []string {
 	var problems []string
 	tickers := make([]string, 0, len(resolved))
@@ -224,14 +227,35 @@ func fxFlipPegs(out io.Writer, w fxFlipWitnesses, resolved map[string]forex.Reso
 	}
 	sort.Strings(tickers)
 	for _, t := range tickers {
-		if dev, ok := w.PegWitnessDeviation(t, resolved[t].Rate); ok && dev.Cmp(fxFlipPegWitness) > 0 {
-			problems = append(problems, fmt.Sprintf("peg %s %s: a witness is %s away", t, resolved[t].RateString(), pct(dev)))
+		r := resolved[t]
+		departed, warn, obs := w.PegWitnessVerdict(t, r.Rate)
+		switch {
+		case departed:
+			problems = append(problems, fmt.Sprintf("peg %s %s: its witnesses departed: %s", t, r.RateString(), fxFlipWitnessList(obs, r.Rate)))
+		case warn:
+			_, _ = fmt.Fprintf(out, "PEG-WARN\t%s\t%s\t%s\n", t, r.RateString(), fxFlipWitnessList(obs, r.Rate))
 		}
 	}
-	for _, t := range w.UnwitnessedPegs() {
+	unwitnessed := w.UnwitnessedPegs()
+	sort.Strings(unwitnessed)
+	for _, t := range unwitnessed {
 		_, _ = fmt.Fprintf(out, "UNWITNESSED\t%s\ttoo few witnesses to refute the peg\n", t)
 	}
 	return problems
+}
+
+// fxFlipWitnessList is each observation as "witness as-of rate (deviation from peg)".
+func fxFlipWitnessList(obs []forex.PegWitnessObs, peg *big.Rat) string {
+	parts := make([]string, 0, len(obs))
+	for _, o := range obs {
+		dev := "?"
+		if v, ok := new(big.Rat).SetString(o.Rate); ok {
+			d := new(big.Rat).Sub(v, peg)
+			dev = pct(d.Abs(d).Quo(d, peg))
+		}
+		parts = append(parts, fmt.Sprintf("%s %s %s (%s)", o.Witness, o.AsOf, o.Rate, dev))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // fxFlipECB cross-checks every ECB ticker in the blend against ECB's EUR base within [forex.ECBRebaseTolerance].

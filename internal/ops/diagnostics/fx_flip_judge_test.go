@@ -90,6 +90,9 @@ func TestFXFlipJudge_Thresholds(t *testing.T) {
 			t.Errorf("%s: fxFlipJudge = %q, want failing=%v", c.name, got, c.fails)
 		}
 	}
+	if got := fxFlipJudge(disputed, "DOP", big.NewRat(2, 100), false); !strings.Contains(got, "up to about 12% (worst daily gap in the reference month)") {
+		t.Errorf("review message %q does not name the expected gap as an upper bound", got)
+	}
 }
 
 // TestFXFlipAccept_OnlyReviewTickers: -accept-review takes review tickers in any case and refuses any other name.
@@ -103,25 +106,52 @@ func TestFXFlipAccept_OnlyReviewTickers(t *testing.T) {
 	}
 }
 
-type fakeWitnesses map[string]*big.Rat
+// fakeWitnesses holds each peg's witness observations, judged by the production rule.
+type fakeWitnesses map[string]struct{ home, others []forex.PegWitnessObs }
 
-func (f fakeWitnesses) PegWitnessDeviation(t string, _ *big.Rat) (*big.Rat, bool) {
-	d, ok := f[t]
-	return d, ok
+func (f fakeWitnesses) PegWitnessVerdict(t string, rate *big.Rat) (bool, bool, []forex.PegWitnessObs) {
+	w := f[t]
+	departed, warn := forex.PegWitnessCheck(rate, forex.PegWitnessRates(w.home), forex.PegWitnessRates(w.others))
+	return departed, warn, append(append([]forex.PegWitnessObs(nil), w.home...), w.others...)
 }
-func (f fakeWitnesses) UnwitnessedPegs() []string { return []string{"KYD"} }
 
-func TestFXFlipPegs_WitnessPastHalfAPercent(t *testing.T) {
+func (f fakeWitnesses) UnwitnessedPegs() []string {
+	var out []string
+	for t, w := range f {
+		if !forex.PegWitnessed(forex.PegWitnessRates(w.home), forex.PegWitnessRates(w.others)) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// TestFXFlipPegs_ProductionRule: a peg fails only when the production witness rule says it departed. One stray witness past
+// 0.5% is printed with its date and deviation and passes; an unwitnessed peg is only noted.
+func TestFXFlipPegs_ProductionRule(t *testing.T) {
 	t.Parallel()
 	pegged := forex.Resolved{Rate: big.NewRat(375, 100), Policy: forex.SourcePolicy{Kind: forex.PolicyPeg}}
-	resolved := map[string]forex.Resolved{"SAR": pegged, "AED": pegged, "KYD": pegged}
-	var out bytes.Buffer
-	problems := fxFlipPegs(&out, fakeWitnesses{"SAR": big.NewRat(6, 1000), "AED": big.NewRat(4, 1000)}, resolved)
-	if len(problems) != 1 || !strings.Contains(problems[0], "SAR") || !strings.Contains(problems[0], "0.600%") {
-		t.Errorf("problems = %q, want SAR only, its deviation in percent", problems)
+	resolved := map[string]forex.Resolved{"SAR": pegged, "AED": pegged, "CVE": pegged}
+	obs := func(w, asOf, rate string) forex.PegWitnessObs {
+		return forex.PegWitnessObs{Witness: w, AsOf: asOf, Rate: rate}
 	}
-	if !strings.Contains(out.String(), "UNWITNESSED\tKYD") {
-		t.Errorf("output %q does not list the unwitnessed KYD", out.String())
+	w := fakeWitnesses{
+		// the home central bank off by 2% on both of its last two dates: departed
+		"SAR": {home: []forex.PegWitnessObs{obs("SAMA", "2026-11-26", "3.825"), obs("SAMA", "2026-11-27", "3.825")}},
+		// fully witnessed, one stray witness 0.8% away: a warning
+		"AED": {others: []forex.PegWitnessObs{obs("A", "2026-11-27", "3.75"), obs("B", "2026-11-27", "3.75"), obs("C", "2026-11-26", "3.78")}},
+		// a single witness 0.8% away: too few to refute the peg
+		"CVE": {others: []forex.PegWitnessObs{obs("BDL", "2026-11-25", "3.78")}},
+	}
+	var out bytes.Buffer
+	problems := fxFlipPegs(&out, w, resolved)
+	if len(problems) != 1 || !strings.Contains(problems[0], "SAR") || !strings.Contains(problems[0], "2.000%") {
+		t.Errorf("problems = %q, want SAR only, with its witnesses' deviation in percent", problems)
+	}
+	if !strings.Contains(out.String(), "PEG-WARN\tAED") || !strings.Contains(out.String(), "C 2026-11-26 3.78 (0.800%)") {
+		t.Errorf("output %q does not print AED's stray witness with its date and deviation", out.String())
+	}
+	if !strings.Contains(out.String(), "UNWITNESSED\tCVE") {
+		t.Errorf("output %q does not note the unwitnessed CVE", out.String())
 	}
 }
 
