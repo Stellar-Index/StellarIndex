@@ -38,7 +38,7 @@ Thresholds (from `data-freshness.sh`):
 
 | `domain` | measured from | threshold | note |
 | --- | --- | --- | --- |
-| `oracle` (`ecb`, `tiingo`) | `oracle_updates.ingested_at` | **96 h** | daily feeds (ECB ~16:00 CET TARGET days); tolerates a weekend plus a holiday |
+| `oracle` (`ecb`, `tiingo`, `spiko`) | `oracle_updates.ingested_at` | **96 h** | daily feeds (ECB ~16:00 CET TARGET days); tolerates a weekend plus a holiday |
 | `oracle` (`chainlink-stellar`) | `oracle_updates.ingested_at` | **26 h** | deviation or 24 h heartbeat |
 | `oracle` (others) | `oracle_updates.ingested_at` | 3 h | reflector / redstone / band / coingecko; the retired `chainlink` is excluded |
 | `fx` | `fx_quotes.bucket` | **76 h** | daily grain; mirrors `aggregate.composite_reference.fx_max_age_hours` (`scripts/ci/data-freshness-test.sh` pins the two together, change both) |
