@@ -1,6 +1,7 @@
 package v1_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
@@ -75,7 +77,33 @@ func TestLendingProtocols_PrewarmKeepsReaderFresh(t *testing.T) {
 	}
 }
 
-// TestLendingProtocols_DegradedReasonIsPartialRead — a failed pool read and the lower-bound total it leaves are counted as
+// TestLendingProtocols_LowerBoundAloneIsNotDegraded — every read succeeds and a reserve has no USD price: the totals are a
+// lower bound naming it, and the response is cacheable and never counted as degraded.
+func TestLendingProtocols_LowerBoundAloneIsNotDegraded(t *testing.T) {
+	const route = "/v1/lending/protocols"
+	before := testutil.ToFloat64(obs.APIFlaggedResponsesTotal.WithLabelValues(route, "degraded"))
+	f := newProtocolsServer(t, protocolsCase{clean: true, unpricedOther: true})
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") == "no-store" {
+		t.Fatalf("status %d cache-control %q, want a healthy 200", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if got := testutil.ToFloat64(obs.APIFlaggedResponsesTotal.WithLabelValues(route, "degraded")) - before; got != 0 {
+		t.Errorf("degraded responses = %v, want 0", got)
+	}
+	var body struct {
+		Data []v1.LendingProtocolStats `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Data) == 0 {
+		t.Fatalf("body %s: %v", rec.Body, err)
+	}
+	if st := body.Data[0]; !st.LowerBound || !hasProtocolExclusion(st.Excluded, "reserve", f.activePool, f.otherToken, "no_usd_value") ||
+		!hasProtocolExclusion(st.Excluded, "reserve", f.frozenPool, f.otherToken, "no_usd_value") {
+		t.Errorf("blend = %+v", st)
+	}
+}
+
+// TestLendingProtocols_DegradedReasonIsPartialRead — a failed pool read, beside an unpriced reserve, is counted as
 // partial_read, never other.
 func TestLendingProtocols_DegradedReasonIsPartialRead(t *testing.T) {
 	const route = "/v1/lending/protocols"

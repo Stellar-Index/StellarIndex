@@ -2144,10 +2144,15 @@ export interface paths {
          *     floors and sets `lower_bound`; a `backstop` exclusion (including
          *     every Blend V1 pool, which has no backstop read) makes the
          *     `backstop` sums floors and sets `backstop_lower_bound` only. The
-         *     response is sent `Cache-Control: no-store` when `lower_bound` is
-         *     set or a read failed (`backstop_read_failed`,
-         *     `backstop_reader_unavailable`, `token_read_failed`); a backstop
-         *     or token gap the chain itself explains leaves it cacheable.
+         *     response is sent `Cache-Control: no-store` only when a read failed
+         *     (`pool_list_read_failed`, a `pool` read failure or timeout,
+         *     `price_read_failed`, `backstop_read_failed`,
+         *     `backstop_reader_unavailable`, `token_read_failed`). A floor left
+         *     by what a complete read cannot value (`no_usd_value`, `withheld`,
+         *     `price_stale`, `not_captured`, an archived reserve, a pool of
+         *     unknown lineage) keeps `lower_bound` and its `excluded` entries
+         *     and stays cacheable, as does a backstop or token gap the chain
+         *     itself explains.
          */
         get: operations["getLendingProtocols"];
         put?: never;

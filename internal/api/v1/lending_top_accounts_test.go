@@ -193,6 +193,32 @@ func TestLendingTopAccounts_TruncatedReadServesNoRanking(t *testing.T) {
 	}
 }
 
+// TestLendingTopAccounts_DegradedOnlyOnAFailedRead: an unpriced reserve alone leaves a complete read's ranking a lower bound
+// that is cacheable; a truncated read, alone or beside that unpriced reserve, is degraded and never stored.
+func TestLendingTopAccounts_DegradedOnlyOnAFailedRead(t *testing.T) {
+	get := func(srv *v1.Server, pool, q string) (v1.LendingTopAccountsView, string) {
+		t.Helper()
+		got, _ := getTopAccounts(t, srv, pool, q, http.StatusOK)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/lending/pools/"+pool+"/top-accounts"+q, nil))
+		return got, rec.Header().Get("Cache-Control")
+	}
+	pool, _, unpriced, _, srv := topAccountsFixture(t)
+	got, cc := get(srv, pool, "?side=supply")
+	if !got.LowerBound || len(got.Excluded) != 1 || !topExcluded(got, unpriced, "unpriced") || cc == "no-store" || cc == "" {
+		t.Errorf("lower bound alone: cache-control %q view %+v", cc, got)
+	}
+	pool, sac, unpriced, ex, srv := topAccountsFixture(t)
+	ex.positions.Truncated = true
+	for q, mixed := range map[string]bool{"?side=supply&asset=" + sac: false, "?side=supply": true} {
+		got, cc := get(srv, pool, q)
+		if !got.LowerBound || !topExcluded(got, "null", "positions_truncated") || topExcluded(got, unpriced, "unpriced") != mixed ||
+			cc != "no-store" {
+			t.Errorf("%s: cache-control %q view %+v", q, cc, got)
+		}
+	}
+}
+
 func topExcluded(v v1.LendingTopAccountsView, asset, reason string) bool {
 	for _, e := range v.Excluded {
 		if strOrNull(e.Asset) == asset && e.Reason == reason {
