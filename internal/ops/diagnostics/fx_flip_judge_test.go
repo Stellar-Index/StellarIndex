@@ -1,0 +1,116 @@
+package diagnostics
+
+import (
+	"bytes"
+	"math/big"
+	"strings"
+	"testing"
+
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
+)
+
+// TestFXFlipRegistry_FailsWhileADailySourceIsNotFX: the check names every daily source the registry does not class as FX, and
+// on this binary, whose registry holds none of them, it fails.
+func TestFXFlipRegistry_FailsWhileADailySourceIsNotFX(t *testing.T) {
+	t.Parallel()
+	if got := fxFlipRegistry(func(string) bool { return true }); got != nil {
+		t.Errorf("all registered: %v, want no problem", got)
+	}
+	got := fxFlipRegistry(external.IsFXSource)
+	if len(got) != 1 {
+		t.Fatalf("this binary: %v, want one problem", got)
+	}
+	for _, src := range []string{forex.FrankfurterSource, forex.HistoricalSource, forex.PegSource} {
+		if !strings.Contains(got[0], src) {
+			t.Errorf("problem %q does not name %s", got[0], src)
+		}
+	}
+}
+
+func TestFXFlipJudge_Thresholds(t *testing.T) {
+	t.Parallel()
+	blend := forex.SourcePolicy{Kind: forex.PolicyBlend, Confidence: "normal", RateKind: "reference"}
+	disputed := forex.SourcePolicy{Kind: forex.PolicyBlend, Confidence: "disputed", RateKind: "reference"}
+	dual := forex.SourcePolicy{Kind: forex.PolicyBlend, Confidence: "normal", RateKind: "official_dual_rate"}
+	ecb := forex.SourcePolicy{Kind: forex.PolicyProvider, ProviderKey: "ECB"}
+	peg := forex.SourcePolicy{Kind: forex.PolicyPeg}
+	cases := []struct {
+		name   string
+		p      forex.SourcePolicy
+		ticker string
+		gapPct int64 // signed, in hundredths of a percent
+		accept bool
+		fails  bool
+	}{
+		{"normal within 5%", blend, "GBP", 499, false, false},
+		{"normal past 5%", blend, "GBP", -501, false, true},
+		{"listed within its gap plus margin", dual, "SDG", 999, false, false},
+		{"listed past its gap plus margin", dual, "SDG", -1001, false, true},
+		{"listed normal ticker past its margin", blend, "SOS", 1001, false, true},
+		{"review ticker not accepted", disputed, "DOP", 100, false, true},
+		{"review ticker accepted", disputed, "DOP", -1300, true, false},
+		{"review ticker accepted, gross", blend, "MUR", -5100, true, true},
+		{"accepting a listed ticker does not widen it", dual, "SDG", 1100, true, true},
+		{"unlisted dual rate under gross", dual, "XYZ", 4900, false, false},
+		{"unlisted dual rate gross", dual, "XYZ", 5100, false, true},
+		{"ECB judged elsewhere", ecb, "EUR", 900, false, false},
+		{"peg judged by witnesses", peg, "SAR", 900, false, false},
+	}
+	for _, c := range cases {
+		got := fxFlipJudge(c.p, c.ticker, big.NewRat(c.gapPct, 10000), c.accept)
+		if (got != "") != c.fails {
+			t.Errorf("%s: fxFlipJudge = %q, want failing=%v", c.name, got, c.fails)
+		}
+	}
+}
+
+// TestFXFlipAccept_OnlyReviewTickers: -accept-review takes review tickers in any case and refuses any other name.
+func TestFXFlipAccept_OnlyReviewTickers(t *testing.T) {
+	t.Parallel()
+	if got, err := fxFlipAccept(" dop,SCR, "); err != nil || !got["DOP"] || !got["SCR"] || len(got) != 2 {
+		t.Errorf("accept = %v, %v; want DOP and SCR", got, err)
+	}
+	if _, err := fxFlipAccept("DOP,SDG"); err == nil || !strings.Contains(err.Error(), "SDG") {
+		t.Errorf("accepting a listed, non-review ticker: err = %v, want it refused by name", err)
+	}
+}
+
+type fakeWitnesses map[string]*big.Rat
+
+func (f fakeWitnesses) PegWitnessDeviation(t string, _ *big.Rat) (*big.Rat, bool) {
+	d, ok := f[t]
+	return d, ok
+}
+func (f fakeWitnesses) UnwitnessedPegs() []string { return []string{"KYD"} }
+
+func TestFXFlipPegs_WitnessPastHalfAPercent(t *testing.T) {
+	t.Parallel()
+	pegged := forex.Resolved{Rate: big.NewRat(375, 100), Policy: forex.SourcePolicy{Kind: forex.PolicyPeg}}
+	resolved := map[string]forex.Resolved{"SAR": pegged, "AED": pegged, "KYD": pegged}
+	var out bytes.Buffer
+	problems := fxFlipPegs(&out, fakeWitnesses{"SAR": big.NewRat(6, 1000), "AED": big.NewRat(4, 1000)}, resolved)
+	if len(problems) != 1 || !strings.Contains(problems[0], "SAR") || !strings.Contains(problems[0], "0.600%") {
+		t.Errorf("problems = %q, want SAR only, its deviation in percent", problems)
+	}
+	if !strings.Contains(out.String(), "UNWITNESSED\tKYD") {
+		t.Errorf("output %q does not list the unwitnessed KYD", out.String())
+	}
+}
+
+// TestFXFlipExpected_Capped: every listed gap plus the margin is at most 10%; every review gap is past that, under the
+// gross-error bound; no ticker is in both.
+func TestFXFlipExpected_Capped(t *testing.T) {
+	t.Parallel()
+	for ticker, gap := range fxFlipExpected {
+		if limit := new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin); len(ticker) != 3 || gap <= 0 || limit.Cmp(fxFlipExpectedCap) > 0 {
+			t.Errorf("expected %s: gap %d%%, tolerance %s past the %s cap", ticker, gap, pct(limit), pct(fxFlipExpectedCap))
+		}
+	}
+	for ticker, gap := range fxFlipReview {
+		limit := new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin)
+		if _, dup := fxFlipExpected[ticker]; dup || limit.Cmp(fxFlipExpectedCap) <= 0 || big.NewRat(gap, 100).Cmp(fxFlipGrossError) >= 0 {
+			t.Errorf("review %s: gap %d%% (listed as expected too: %v)", ticker, gap, dup)
+		}
+	}
+}

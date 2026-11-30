@@ -135,6 +135,33 @@ func TestDecompressTradesChunk_BoundsThePendingLockRequest(t *testing.T) {
 	}
 }
 
+// TestChunkLockAttempt_LocksTheChunksHypertable: a listed chunk carries its parent, and each attempt locks that parent, so an
+// fx_quotes chunk never takes a lock on trades; a hand-built chunk with no parent still locks trades.
+func TestChunkLockAttempt_LocksTheChunksHypertable(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, table := range []string{"trades", "fx_quotes"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			listed := scriptedResult{
+				cols: []string{"chunk_schema", "chunk_name", "range_start", "range_end", "is_compressed", "u", "c"},
+				rows: [][]driver.Value{{"_timescaledb_internal", "_hyper_9_1_chunk", from, from.AddDate(0, 1, 0), true, int64(1), int64(1)}},
+			}
+			store, conn := newScriptedStore(t, append([]scriptedResult{listed}, lockGranted()...)...)
+			chunks, err := store.chunksInRange(context.Background(), table, tradesChunksInRangeSelect, from, from.AddDate(0, 1, 0))
+			if err != nil || len(chunks) != 1 || chunks[0].Hypertable != table {
+				t.Fatalf("chunksInRange = %+v, %v; want one chunk of %s", chunks, err, table)
+			}
+			if err := store.DecompressTradesChunk(context.Background(), chunks[0]); err != nil {
+				t.Fatalf("decompress: %v", err)
+			}
+			if got, want := conn.statements()[3], "LOCK TABLE ONLY "+table+" IN ACCESS SHARE MODE"; got != want {
+				t.Errorf("opening lock = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestExecUnderBoundedLockWait_RetriesARefusedLock: a refusal is not a failure; the point of withdrawing
 // after 5 s is to come back, since giving up on the first 55P03 would leave the 160 GB chunk decompressed.
 func TestExecUnderBoundedLockWait_RetriesARefusedLock(t *testing.T) {

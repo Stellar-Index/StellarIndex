@@ -23,6 +23,7 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/config"
 	"github.com/Stellar-Index/StellarIndex/internal/ledgerstream"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
 // ErrExitSilently makes stellarindex-ops exit 1 without the dispatcher's extra prefix line; use it instead of os.Exit(1) so realMain's defer drains the fd 2 filter.
@@ -133,6 +134,17 @@ func RequireExplicitRange(fs *flag.FlagSet, full bool, jobName, rowEstimate stri
 			rowEstimate, jobName)
 	}
 	return nil
+}
+
+// OpenFXStore opens the Postgres store with cfg's forex.primary read policy installed, so an ops command that prices fiat
+// reads FX rows as the served binaries do.
+func OpenFXStore(ctx context.Context, cfg config.Config) (*timescale.Store, error) {
+	store, err := timescale.Open(ctx, cfg.Storage.PostgresDSN)
+	if err != nil {
+		return nil, err
+	}
+	store.UseForexPrimary(cfg.Forex.Primary)
+	return store, nil
 }
 
 // SignalContext cancels on SIGINT/SIGTERM so long passes can flush a final checkpoint; a second signal gets the default action and kills a wedged flush.

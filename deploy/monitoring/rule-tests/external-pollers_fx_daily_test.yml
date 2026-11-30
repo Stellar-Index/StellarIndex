@@ -1,0 +1,112 @@
+---
+# promtool unit tests for the daily FX primary alerts.
+#
+#   promtool test rules deploy/monitoring/rule-tests/external-pollers_fx_daily_test.yml
+
+rule_files:
+  - ../rules/external-pollers.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: daily primary with every request failing for 6 h
+    input_series:
+      - series: 'stellarindex_fx_observation_fetches_total{job="stellarindex_api",status="429"}'
+        values: '0+1x600'
+      - series: 'stellarindex_fx_observation_fetches_total{job="stellarindex_api",status="200"}'
+        values: '5x600'
+    alert_rule_test:
+      - eval_time: 400m
+        alertname: stellarindex_fx_daily_primary_fetch_failing
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_daily_primary_fetch_failing
+              summary: "daily FX primary has had no successful fetch in 6 h"
+              description: |
+                Every reference-rate request in the last 6 h failed. The
+                worker keeps serving the newest stored rates until they age
+                out (124 h for daily bindings).
+
+  - interval: 1m
+    name: failures with a success in the window stay quiet
+    input_series:
+      - series: 'stellarindex_fx_observation_fetches_total{job="stellarindex_api",status="429"}'
+        values: '0+1x600'
+      - series: 'stellarindex_fx_observation_fetches_total{job="stellarindex_api",status="200"}'
+        values: '0+1x600'
+    alert_rule_test:
+      - eval_time: 400m
+        alertname: stellarindex_fx_daily_primary_fetch_failing
+        exp_alerts: []
+
+  - interval: 1m
+    name: hourly vendor primary writes none of these series
+    input_series:
+      - series: 'stellarindex_fx_fixings_last_refresh_unix{job="stellarindex_api"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 240m
+        alertname: stellarindex_fx_daily_primary_fetch_failing
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: stellarindex_fx_peg_witness_departed
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: stellarindex_fx_policy_unresolved
+        exp_alerts: []
+
+  - interval: 1m
+    name: peg departure fires at 1, not at the 0.5 warning
+    input_series:
+      - series: 'stellarindex_fx_peg_witness_departed{job="stellarindex_api",ticker="AED"}'
+        values: '1x120'
+      - series: 'stellarindex_fx_peg_witness_departed{job="stellarindex_api",ticker="SAR"}'
+        values: '0.5x120'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: stellarindex_fx_peg_witness_departed
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: stellarindex_fx_peg_witness_departed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              ticker: AED
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_peg_witness_departed
+              summary: "AED peg refuted by its witnesses"
+              description: |
+                The witnesses for AED departed from its
+                fx_source_policy peg, so no peg row is written and its fiat
+                legs age out.
+
+  - interval: 1m
+    name: unresolved policy tickers for 2 h
+    input_series:
+      - series: 'stellarindex_fx_policy_unresolved{job="stellarindex_api"}'
+        values: '2x200'
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: stellarindex_fx_policy_unresolved
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: stellarindex_fx_policy_unresolved
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_policy_unresolved
+              summary: "2 FX policy tickers unresolved by the daily primary"
+              description: |
+                Tickers with a serving fx_source_policy row got no rate at the
+                newest value date. Grep the API logs for "fx policy
+                unresolved".

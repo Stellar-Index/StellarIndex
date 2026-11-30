@@ -439,6 +439,30 @@ Gauge, label `ticker`.
 
 1 when an accepted hourly bar is outside [0.5, 1.5] of the guarded daily rate for that ticker and day. `stellarindex_fx_fixings_quote_disagreement` fires after 2 h.
 
+### `stellarindex_fx_observation_fetches_total`
+
+Counter, label `status` (HTTP status; 0 = transport error).
+
+Requests the daily FX primary made to its reference-rate provider. Written only when `forex.primary = "frankfurter"`. `stellarindex_fx_daily_primary_fetch_failing` fires after 6 h with no 200.
+
+### `stellarindex_fx_observation_cells_changed_total`
+
+Counter, no labels.
+
+`fx_observations` rows inserted: reported cells whose value differed from the newest stored one. Daily primary only.
+
+### `stellarindex_fx_peg_witness_departed`
+
+Gauge, label `ticker`.
+
+1 when a pegged currency's witnesses refuted its `fx_source_policy` peg and no peg row was written; 0.5 when a witness is past 0.5%; -1 when too few witnesses reported to refute the peg (fewer than two home observations and three others); else 0. `stellarindex_fx_peg_witness_departed` fires after 1 h at 1.
+
+### `stellarindex_fx_policy_unresolved`
+
+Gauge, no labels.
+
+Policy tickers (not `withhold`) the daily primary could not resolve at its newest value date. `stellarindex_fx_policy_unresolved` fires after 2 h above 0.
+
 ### `stellarindex_fx_fixings_bars_refused_total`
 
 Counter, label `ticker`.

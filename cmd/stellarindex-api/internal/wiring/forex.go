@@ -48,10 +48,11 @@ func (w *ForexQuoteWriter) InsertFXQuoteBatch(ctx context.Context, quotes []fore
 	out := make([]timescale.FXQuote, len(quotes))
 	for i, q := range quotes {
 		out[i] = timescale.FXQuote{
-			Bucket:  q.Bucket,
-			Ticker:  q.Ticker,
-			RateUSD: q.RateUSD,
-			Source:  q.Source,
+			Bucket:      q.Bucket,
+			Ticker:      q.Ticker,
+			RateUSD:     q.RateUSD,
+			RateUSDText: q.RateUSDText,
+			Source:      q.Source,
 		}
 	}
 	return w.Store.InsertFXQuoteBatch(ctx, out)
@@ -63,7 +64,7 @@ func (w *ForexQuoteWriter) InsertFXFixingBatch(ctx context.Context, bars []forex
 	for i, b := range bars {
 		out[i] = timescale.FXFixing{
 			Ticker: b.Ticker, Grain: b.Grain, BarStart: b.BarStart, BarEnd: b.BarEnd,
-			RateUSD: b.CloseText, Source: b.Source,
+			RateUSD: b.CloseText, Source: b.Source, BindsAt: b.BindsAt, Provider: b.Provider,
 		}
 	}
 	_, err := w.Store.InsertFXFixingBatch(ctx, out)

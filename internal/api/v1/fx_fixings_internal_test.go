@@ -87,7 +87,7 @@ func TestFXFixingCutoff(t *testing.T) {
 		{"inside the lookback", bar.Add(timescale.FXFixingLag + maxAge - time.Second), "0.90"},
 	}
 	for _, tc := range cases {
-		got, ok := selectFixing(rows, tc.e.Add(-timescale.FXFixingLag), maxAge)
+		got, ok := timescale.FXReadPolicy{}.SelectFXFixing(rows, tc.e.Add(-timescale.FXFixingLag), maxAge)
 		if tc.wantRate == "" {
 			if ok {
 				t.Errorf("%s: bound %+v, want a miss", tc.name, got)

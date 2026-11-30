@@ -1,0 +1,96 @@
+package diagnostics
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/domain"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
+)
+
+type fakeFlipStore struct {
+	version  uint
+	policies []domain.FXSourcePolicy
+	stored   []timescale.FXQuote
+}
+
+func (f fakeFlipStore) SchemaMigrationVersion(context.Context) (uint, bool, error) {
+	return f.version, false, nil
+}
+
+func (f fakeFlipStore) FXSourcePolicies(context.Context) ([]domain.FXSourcePolicy, error) {
+	return f.policies, nil
+}
+
+func (f fakeFlipStore) LatestFXQuotes(context.Context, time.Time) ([]timescale.FXQuote, error) {
+	return f.stored, nil
+}
+
+func flipFixtureServer(t *testing.T) *frankfurter.V2 {
+	t.Helper()
+	read := func(p string) []byte {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	bodies := map[string][]byte{
+		"/rates":               read("../../sources/external/frankfurter/testdata/v2_rates_range_providers.json"),
+		"/providers/ECB/rates": read("../../sources/external/forex/testdata/frankfurter_ecb_eur.json"),
+		"/providers":           read("../../sources/external/frankfurter/testdata/v2_providers.json"),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := bodies[r.URL.Path]; ok {
+			_, _ = w.Write(b)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return frankfurter.NewV2().WithBase(srv.URL)
+}
+
+// TestFXFlipProblems_FlagsAnUncoveredTickerOnly: a deployment whose stored tickers all have a policy, resolve near their
+// stored rates and whose ECB entries match ECB's EUR base passes; one stored ticker without a policy fails it.
+func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
+	from := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := fakeFlipStore{
+		version: fxFlipMinSchema,
+		policies: []domain.FXSourcePolicy{
+			{Ticker: "EUR", EffectiveFrom: from, Kind: forex.PolicyProvider, ProviderKey: "ECB", Citation: "c"},
+			{Ticker: "KYD", EffectiveFrom: from, Kind: forex.PolicyPeg, PegAnchor: "USD", PegTickerUnits: "1", PegAnchorUnits: "1.2", Citation: "c"},
+		},
+		stored: []timescale.FXQuote{
+			{Ticker: "EUR", RateUSDText: "0.9"},
+			{Ticker: "KYD", RateUSDText: "0.8333"},
+			{Ticker: "XAU", RateUSDText: "0.0004"},
+		},
+	}
+	problems, err := fxFlipProblems(context.Background(), store, flipFixtureServer(t), io.Discard, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := len(fxFlipRegistry(external.IsFXSource)) // TestFXFlipRegistry_FailsWhileADailySourceIsNotFX covers these
+	if registry > 0 && !strings.Contains(problems[0], "registry") {
+		t.Fatalf("problems %q do not lead with the registry problem", problems)
+	}
+	if problems = problems[registry:]; len(problems) != 1 || !strings.Contains(problems[0], "XAU") {
+		t.Fatalf("problems %q, want only the uncovered XAU", problems)
+	}
+
+	store.version = fxFlipMinSchema - 1
+	if problems, _ := fxFlipProblems(context.Background(), store, nil, io.Discard, time.Now(), nil); len(problems) != registry+1 ||
+		!strings.Contains(problems[registry], "schema") {
+		t.Errorf("old schema: problems %q", problems)
+	}
+}

@@ -53,6 +53,7 @@ var subcommandClasses = map[string]subcommandClass{
 	"verify-external":       ro(),
 	"hubble-check":          ro(),
 	"hubble-soroban-events": ro(),
+	"fx-flip-check":         ro(),
 
 	"backfill":                gate(),
 	"backfill-external":       gate(),
@@ -157,6 +158,7 @@ var pinnedReadOnly = []string{
 	"discovery list",
 	"docs-config",
 	"find-data-gaps",
+	"fx-flip-check",
 	"hubble-check",
 	"hubble-soroban-events",
 	"list-cursors",

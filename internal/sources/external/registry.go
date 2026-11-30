@@ -98,7 +98,6 @@ var Registry = map[string]Metadata{
 	// ECB publishes once per TARGET business day (24 h resolution). SubclassFX because the ECB
 	// standby writes fx_quotes as "ecb"; without it the FX-snap class check refuses every row.
 	"ecb": {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "European Central Bank euro foreign exchange reference rates", BackfillAvailable: true, Backfill: BackfillNoWASM, AmountDecimals: 6, OracleResolution: 24 * time.Hour},
-
 	// ─── Retired: Chainlink read from Ethereum ───────────────────
 	// Nothing writes "chainlink" any more (chainlink-stellar replaced it); the entry stays so its
 	// historical oracle_updates rows keep their class and off-chain flag when served.

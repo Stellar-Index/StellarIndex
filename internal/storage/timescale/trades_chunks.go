@@ -27,6 +27,8 @@ import (
 type TradeChunk struct {
 	Schema string
 	Name   string
+	// Hypertable is the chunk's parent, which each attempt locks first; "" is `trades`.
+	Hypertable string
 	// [RangeStart, RangeEnd) is the chunk's time slice, UTC.
 	RangeStart time.Time
 	RangeEnd   time.Time
@@ -61,9 +63,14 @@ const tradesChunksInRangeSelect = `
 
 // TradesChunksInRange returns every trades chunk intersecting [from, to) in range order; catalog-only, it never touches a chunk.
 func (s *Store) TradesChunksInRange(ctx context.Context, from, to time.Time) ([]TradeChunk, error) {
-	rows, err := s.db.QueryContext(ctx, tradesChunksInRangeSelect, from.UTC(), to.UTC())
+	return s.chunksInRange(ctx, "trades", tradesChunksInRangeSelect, from, to)
+}
+
+// chunksInRange runs a chunk listing shaped like [tradesChunksInRangeSelect] for the named hypertable.
+func (s *Store) chunksInRange(ctx context.Context, table, query string, from, to time.Time) ([]TradeChunk, error) {
+	rows, err := s.db.QueryContext(ctx, query, from.UTC(), to.UTC())
 	if err != nil {
-		return nil, fmt.Errorf("timescale: list trades chunks [%s, %s): %w",
+		return nil, fmt.Errorf("timescale: list %s chunks [%s, %s): %w", table,
 			from.Format(time.RFC3339), to.Format(time.RFC3339), err)
 	}
 	defer func() { _ = rows.Close() }()
@@ -72,13 +79,14 @@ func (s *Store) TradesChunksInRange(ctx context.Context, from, to time.Time) ([]
 		var c TradeChunk
 		if err := rows.Scan(&c.Schema, &c.Name, &c.RangeStart, &c.RangeEnd, &c.Compressed,
 			&c.UncompressedBytes, &c.CompressedBytes); err != nil {
-			return nil, fmt.Errorf("timescale: scan trades chunk: %w", err)
+			return nil, fmt.Errorf("timescale: scan %s chunk: %w", table, err)
 		}
 		c.RangeStart, c.RangeEnd = c.RangeStart.UTC(), c.RangeEnd.UTC()
+		c.Hypertable = table
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("timescale: list trades chunks: %w", err)
+		return nil, fmt.Errorf("timescale: list %s chunks: %w", table, err)
 	}
 	return out, nil
 }
@@ -366,17 +374,21 @@ func (t *lockTally) drain(ctx context.Context, d time.Duration) error {
 	return err
 }
 
-// chunkLockAttempt is one attempt: BEGIN, bound lock requests, LOCK TABLE (AccessShare on `trades`, then Exclusive on the chunk, the order
-// both functions use), run, COMMIT. `SET LOCAL` unwinds on error; a session `SET` would outlive the call on a pooled connection.
+// chunkLockAttempt is one attempt: BEGIN, bound lock requests, LOCK TABLE (AccessShare on the hypertable, then Exclusive on the chunk, the
+// order both functions use), run, COMMIT. `SET LOCAL` unwinds on error; a session `SET` would outlive the call on a pooled connection.
 func (s *Store) chunkLockAttempt(ctx context.Context, clk lockClock, wait time.Duration, query string, c TradeChunk) (stmtElapsed time.Duration, inStatement bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	parent := c.Hypertable
+	if parent == "" {
+		parent = "trades"
+	}
 	for _, q := range []string{
 		fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", wait.Milliseconds()),
-		"LOCK TABLE ONLY trades IN ACCESS SHARE MODE",
+		"LOCK TABLE ONLY " + parent + " IN ACCESS SHARE MODE", // a code constant from chunksInRange's callers, never input // a code constant from chunksInRange's callers, never input
 		fmt.Sprintf("LOCK TABLE ONLY %s IN EXCLUSIVE MODE", pgx.Identifier{c.Schema, c.Name}.Sanitize()),
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {

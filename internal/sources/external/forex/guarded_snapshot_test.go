@@ -108,7 +108,7 @@ var guardedNames = map[string]string{
 func newGuardedWorker(t *testing.T, up *fakeMassive, writer FXQuoteWriter) *Worker {
 	t.Helper()
 	return &Worker{
-		client:       NewClient("test-key").WithBase(up.serve(t).URL),
+		primary:      massiveProvider{c: NewClient("test-key").WithBase(up.serve(t).URL)},
 		cache:        NewCache(),
 		writer:       writer,
 		logger:       discardLogger(),
@@ -512,7 +512,7 @@ func TestRefreshOnce_ECBStandbyAttributesEachRowToItsFetcher(t *testing.T) {
 
 	writer := &recordingFXWriter{}
 	w := (&Worker{
-		client:       NewClient("test-key").WithBase(primary.URL),
+		primary:      massiveProvider{c: NewClient("test-key").WithBase(primary.URL)},
 		cache:        NewCache(),
 		writer:       writer,
 		logger:       discardLogger(),

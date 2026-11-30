@@ -1,0 +1,244 @@
+package diagnostics
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/config"
+	"github.com/Stellar-Index/StellarIndex/internal/domain"
+	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
+)
+
+// fxFlipMinSchema is the first schema with every table the daily primary reads and writes.
+const fxFlipMinSchema = 248
+
+// Flip thresholds. A normal ticker fails past fxFlipMaxDeviation from its newest stored rate; one in [fxFlipExpected] past its
+// expected gap plus fxFlipExpectedMargin; one in [fxFlipReview] unless accepted; a disputed or dual-rate ticker not listed only
+// past fxFlipGrossError. A peg fails when
+// a witness is past fxFlipPegWitness; the ECB tickers are checked against ECB's EUR base instead (forex.ECBRebaseTolerance).
+var (
+	fxFlipMaxDeviation   = big.NewRat(5, 100)
+	fxFlipExpectedMargin = big.NewRat(2, 100)
+	fxFlipGrossError     = big.NewRat(50, 100)
+	fxFlipPegWitness     = big.NewRat(5, 1000)
+)
+
+// fxFlipWitnesses is the daily provider's peg witness view.
+type fxFlipWitnesses interface {
+	PegWitnessDeviation(ticker string, rate *big.Rat) (*big.Rat, bool)
+	UnwitnessedPegs() []string
+}
+
+// fxFlipCheck reports whether this deployment can switch forex.primary to frankfurter: the daily sources in the FX registry,
+// schema, policy coverage of every stored ticker, a live resolve of every policy ticker, agreement with the stored rates, and
+// the ECB entries against ECB's own EUR base. Reads only; five upstream requests.
+func fxFlipCheck(args []string) error {
+	fs := flag.NewFlagSet("fx-flip-check", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "Path to TOML config file (required)")
+	review := fs.String("accept-review", "", "Comma-separated review tickers (DOP, MUR, SCR) whose printed deviation was checked and accepted")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *cfgPath == "" {
+		return fmt.Errorf("-config is required")
+	}
+	accept, err := fxFlipAccept(*review)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadWithEnv(*cfgPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	store, err := opsutil.OpenFXStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	problems, err := fxFlipProblems(ctx, store, frankfurter.NewV2(), os.Stdout, time.Now(), accept)
+	if err != nil {
+		return err
+	}
+	for _, p := range problems {
+		_, _ = fmt.Fprintln(os.Stdout, "FAIL", p)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%d problem(s); keep forex.primary = %q", len(problems), config.ForexPrimaryMassive)
+	}
+	_, err = fmt.Fprintln(os.Stdout, "OK: forex.primary = \"frankfurter\" can be set")
+	return err
+}
+
+type fxFlipStore interface {
+	SchemaMigrationVersion(ctx context.Context) (uint, bool, error)
+	FXSourcePolicies(ctx context.Context) ([]domain.FXSourcePolicy, error)
+	LatestFXQuotes(ctx context.Context, since time.Time) ([]timescale.FXQuote, error)
+}
+
+func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, out io.Writer, now time.Time, accept map[string]bool) ([]string, error) {
+	problems := fxFlipRegistry(external.IsFXSource)
+	if v, dirty, err := store.SchemaMigrationVersion(ctx); err != nil || dirty || v < fxFlipMinSchema {
+		problems = append(problems, fmt.Sprintf("schema %d (dirty=%v, err=%v), want >= %d", v, dirty, err, fxFlipMinSchema))
+		return problems, nil
+	}
+	rows, err := store.FXSourcePolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	policies := forex.PoliciesFromRows(rows)
+	current := forex.PolicyAt(policies, now)
+	stored, err := store.LatestFXQuotes(ctx, now.AddDate(0, 0, -10))
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range stored {
+		if _, ok := current[q.Ticker]; !ok {
+			problems = append(problems, "stored ticker "+q.Ticker+" has no fx_source_policy row")
+		}
+	}
+	p, err := forex.NewFrankfurterProvider(forex.FrankfurterOptions{V2: v2, Policies: policies})
+	if err != nil {
+		return append(problems, err.Error()), nil
+	}
+	resolved, unresolved, err := p.LatestResolved(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range unresolved {
+		problems = append(problems, "policy ticker "+t+" did not resolve")
+	}
+	problems = append(problems, fxFlipDeviations(out, resolved, stored, accept)...)
+	problems = append(problems, fxFlipPegs(out, p, resolved)...)
+	return append(problems, fxFlipECB(ctx, v2, now, current)...), nil
+}
+
+// fxFlipRegistry names the daily primary's sources the binary's registry does not class as FX: the snap guard refuses a live
+// FX snap from any of them, so switching on this binary would serve no daily rate.
+func fxFlipRegistry(isFX func(string) bool) []string {
+	var missing []string
+	for _, src := range []string{forex.FrankfurterSource, forex.HistoricalSource, forex.PegSource} {
+		if !isFX(src) {
+			missing = append(missing, src)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return []string{"the FX source registry lacks " + strings.Join(missing, ", ") + ": this binary refuses every live FX snap from them"}
+}
+
+func pct(r *big.Rat) string { return new(big.Rat).Mul(r, big.NewRat(100, 1)).FloatString(3) + "%" }
+
+// fxFlipDeviations prints each resolved rate beside the newest stored one and judges the gap by the ticker's threshold; pegs and
+// ECB tickers are printed only, since they are judged against their witnesses and ECB's own base.
+func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored []timescale.FXQuote, accept map[string]bool) []string {
+	var problems []string
+	sort.Slice(stored, func(i, j int) bool { return stored[i].Ticker < stored[j].Ticker })
+	for _, q := range stored {
+		r, ok := resolved[q.Ticker]
+		old, okOld := new(big.Rat).SetString(q.RateUSDText)
+		if !ok || !okOld || old.Sign() <= 0 {
+			continue
+		}
+		signed := new(big.Rat).Sub(r.Rate, old)
+		signed.Quo(signed, old)
+		_, _ = fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", q.Ticker, q.RateUSDText, r.RateString(), r.Source, pct(signed))
+		if why := fxFlipJudge(r.Policy, q.Ticker, signed, accept[q.Ticker]); why != "" {
+			problems = append(problems, fmt.Sprintf("%s resolves to %s, %s from the stored %s (%s)", q.Ticker, r.RateString(), pct(signed), q.RateUSDText, why))
+		}
+	}
+	return problems
+}
+
+// fxFlipJudge is "" when a signed relative gap (resolved − stored) ÷ stored is within the ticker's threshold, else the rule it
+// broke. A review ticker passes only when accepted, and never past the gross-error bound.
+func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat, accepted bool) string {
+	dev := new(big.Rat).Abs(signed)
+	if p.Kind == forex.PolicyPeg || (p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB") {
+		return ""
+	}
+	if dev.Cmp(fxFlipGrossError) > 0 {
+		return "gross error"
+	}
+	if gap, ok := fxFlipReview[ticker]; ok {
+		if accepted {
+			return ""
+		}
+		return fmt.Sprintf("REVIEW: expected about %d%%; check it, then pass -accept-review %s", gap, ticker)
+	}
+	if gap, ok := fxFlipExpected[ticker]; ok {
+		if dev.Cmp(new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin)) > 0 {
+			return "past its expected deviation"
+		}
+		return ""
+	}
+	if p.Confidence == "disputed" || p.RateKind == "official_dual_rate" {
+		return ""
+	}
+	if dev.Cmp(fxFlipMaxDeviation) > 0 {
+		return "past 5%"
+	}
+	return ""
+}
+
+// fxFlipPegs fails a peg any witness puts more than [fxFlipPegWitness] from it, and lists the pegs too thinly witnessed to judge.
+func fxFlipPegs(out io.Writer, w fxFlipWitnesses, resolved map[string]forex.Resolved) []string {
+	var problems []string
+	tickers := make([]string, 0, len(resolved))
+	for t, r := range resolved {
+		if r.Policy.Kind == forex.PolicyPeg {
+			tickers = append(tickers, t)
+		}
+	}
+	sort.Strings(tickers)
+	for _, t := range tickers {
+		if dev, ok := w.PegWitnessDeviation(t, resolved[t].Rate); ok && dev.Cmp(fxFlipPegWitness) > 0 {
+			problems = append(problems, fmt.Sprintf("peg %s %s: a witness is %s away", t, resolved[t].RateString(), pct(dev)))
+		}
+	}
+	for _, t := range w.UnwitnessedPegs() {
+		_, _ = fmt.Fprintf(out, "UNWITNESSED\t%s\ttoo few witnesses to refute the peg\n", t)
+	}
+	return problems
+}
+
+// fxFlipECB cross-checks every ECB ticker in the blend against ECB's EUR base within [forex.ECBRebaseTolerance].
+func fxFlipECB(ctx context.Context, v2 *frankfurter.V2, now time.Time, current map[string]forex.SourcePolicy) []string {
+	var quotes []string
+	for t, p := range current {
+		if p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB" {
+			quotes = append(quotes, t)
+		}
+	}
+	sort.Strings(quotes)
+	today := now.UTC().Truncate(24 * time.Hour)
+	q := frankfurter.RangeQuery{From: today.AddDate(0, 0, -10), To: today, Quotes: quotes, Providers: true}
+	time.Sleep(time.Second) // the provider spaces its own requests a second apart; keep that here
+	blend, err := v2.Rates(ctx, q)
+	if err != nil {
+		return []string{"ECB cross-check: " + err.Error()}
+	}
+	time.Sleep(time.Second)
+	ecb, err := v2.ProviderRates(ctx, "ECB", frankfurter.RangeQuery{From: q.From, To: q.To, Base: "EUR"})
+	if err != nil {
+		return []string{"ECB cross-check: " + err.Error()}
+	}
+	checked, off := forex.ECBCrossCheck(blend, ecb)
+	if checked == 0 {
+		return []string{"ECB cross-check compared nothing"}
+	}
+	return off
+}

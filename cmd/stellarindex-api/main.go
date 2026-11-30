@@ -521,6 +521,9 @@ func run(cfgPath string, dryRun bool) error { //nolint:gocognit,funlen,gocyclo /
 	// once the lookback expired. ECB is a free standby with narrower coverage, used only when the
 	// primary fails; the source label follows the feed that served.
 	forexWorker = forexWorker.WithFallbacks(forex.ECBProvider{})
+	if forexWorker, err = wiring.ApplyForexPrimary(rootCtx, cfg.Forex, store, forexWorker, logger.With("component", "forex")); err != nil {
+		return err
+	}
 	// Held outside the serving chain: the worker stores it and never
 	// fetches it, so enabling it spends no quota and changes no served rate.
 	if oxr := cfg.External.OpenExchangeRates; oxr.Enabled {

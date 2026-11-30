@@ -314,6 +314,18 @@ Grep API logs for `fx_fixings bar disagrees` (ticker, `bar_start`, close, guarde
 
 `sum(increase(stellarindex_fx_fixings_write_errors_total[3h])) >= 2`, `for: 30m`, ticket. Accepted bars are not being stored. Grep API logs for `fx_fixings insert failed`; check Postgres health and that the `fx_fixings` migration is applied. The next healthy cycle re-offers the last 48 h, so a short outage heals itself.
 
+## stellarindex_fx_daily_primary_fetch_failing
+
+`sum(increase(stellarindex_fx_observation_fetches_total{status!="200"}[6h])) >= 3` with no `status="200"` in the same window, `for: 30m`, ticket. Only the daily primary (`forex.primary = "frankfurter"`) writes this counter. `status="429"` is upstream rate limiting; `status="0"` is a transport error. Stored rates keep serving until daily bindings pass 124 h, so there is time to fix it. Check `fx_observation_fetches` for the newest rows' `http_status` and `error`.
+
+## stellarindex_fx_peg_witness_departed
+
+`max by (ticker) (stellarindex_fx_peg_witness_departed) == 1`, `for: 1h`, ticket. The ticker's home central bank was more than 1% off its `fx_source_policy` peg on two value dates, or a median of three or more witnesses was more than 2% off. No peg row is written while it holds, so the ticker's fiat legs age out instead of serving a stale peg. A value of 0.5 is the early warning (a witness past 0.5%). A value of -1 means too few witnesses reported to refute the peg; `stellarindex-ops fx-flip-check` lists those tickers. If the peg really changed, append a new `fx_source_policy` row (new `effective_from`, cited) rather than editing the old one.
+
+## stellarindex_fx_policy_unresolved
+
+`max(stellarindex_fx_policy_unresolved) > 0`, `for: 2h`, ticket. Tickers with a serving `fx_source_policy` row got no rate at the newest value date. Grep API logs for `fx policy unresolved` (the tickers are listed). A provider series that stopped publishing, or a blend ticker upstream dropped, needs a new policy row.
+
 ## stellarindex_cex_stream_subscription_rejected
 
 `max by (source, symbol) (stellarindex_cex_stream_subscription_rejected) == 1`, `for: 5m`, P2. The venue refused our subscribe for `symbol`: that pair delivers no trades while the socket looks healthy.

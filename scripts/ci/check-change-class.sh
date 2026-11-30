@@ -56,6 +56,7 @@
 #                  tests read the spec directly), and the go:embed inputs
 #                  (internal/sources/external/binance/pairs.yaml,
 #                  internal/sources/external/forex/circulation_data.csv,
+#                  internal/sources/external/forex/currency_names.csv,
 #                  internal/currency/data/seed.yaml,
 #                  internal/incidents/data/**,
 #                  internal/protocolincidents/data/**) and any testdata/** dir —
@@ -108,7 +109,7 @@ class_go() {
   # fixture convention: not *.go files, but each is read by a Go test.
   # The next four are the trigger-class guard's inputs, read only by it;
   # third-party-notices.py runs in a go||web gated repo-gates step.
-  grep -E '(^|/)[^/]+\.go$|^go\.mod$|^go\.sum$|^openapi/|^internal/sources/external/binance/pairs\.yaml$|^internal/sources/external/forex/circulation_data\.csv$|^internal/currency/data/seed\.yaml$|^internal/wasmaudit/audited_wasm\.json$|^internal/incidents/data/|^internal/protocolincidents/data/|(^|/)testdata/|^Makefile$|^\.github/workflows/ci\.yml$|^scripts/ci/check-change-class\.sh$|^scripts/ci/prepush-integration-required\.sh$|^scripts/dev/third-party-notices\.py$'
+  grep -E '(^|/)[^/]+\.go$|^go\.mod$|^go\.sum$|^openapi/|^internal/sources/external/binance/pairs\.yaml$|^internal/sources/external/forex/circulation_data\.csv$|^internal/sources/external/forex/currency_names\.csv$|^internal/currency/data/seed\.yaml$|^internal/wasmaudit/audited_wasm\.json$|^internal/incidents/data/|^internal/protocolincidents/data/|(^|/)testdata/|^Makefile$|^\.github/workflows/ci\.yml$|^scripts/ci/check-change-class\.sh$|^scripts/ci/prepush-integration-required\.sh$|^scripts/dev/third-party-notices\.py$'
 }
 
 class_web() {

@@ -25,7 +25,8 @@ type FXQuote struct {
 	// float64 quotient. Unset on read; use InverseUSDText.
 	InverseUSD float64
 	// RateUSDText and InverseUSDText are rate_usd and inverse_usd's exact
-	// NUMERIC text on read (unset on write).
+	// NUMERIC text on read. On write a positive RateUSDText is stored in
+	// place of RateUSD; InverseUSDText is ignored.
 	RateUSDText    string
 	InverseUSDText string
 	Source         string
@@ -68,11 +69,17 @@ func (s *Store) InsertFXQuoteBatch(ctx context.Context, quotes []FXQuote) error 
 		// through, and Postgres orders NaN ABOVE every numeric so the column's CHECK
 		// (rate_usd > 0) accepts it. NaN is absorbing under sum(), so one would poison every
 		// usd_volume derived from that ticker and every prices_* bucket containing one.
-		if q.Ticker == "" || math.IsNaN(q.RateUSD) || math.IsInf(q.RateUSD, 0) || q.RateUSD <= 0 {
+		if q.Ticker == "" {
+			continue
+		}
+		var rate any = q.RateUSD
+		if v, ok := new(big.Rat).SetString(q.RateUSDText); ok && v.Sign() > 0 {
+			rate = q.RateUSDText
+		} else if math.IsNaN(q.RateUSD) || math.IsInf(q.RateUSD, 0) || q.RateUSD <= 0 {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, stmt,
-			q.Bucket, q.Ticker, q.RateUSD, q.Source, s.deriveGeneration,
+			q.Bucket, q.Ticker, rate, q.Source, s.deriveGeneration,
 		); err != nil {
 			return fmt.Errorf("timescale: InsertFXQuoteBatch ticker=%q: %w", q.Ticker, err)
 		}
@@ -90,9 +97,10 @@ func (s *Store) ListFXHistory(ctx context.Context, ticker string, from, to time.
 		  FROM fx_quotes
 		 WHERE ticker = $1
 		   AND bucket BETWEEN $2 AND $3
+		   AND COALESCE(source, '') <> ALL($4::text[])
 		 ORDER BY bucket ASC
 	`
-	rows, err := s.db.QueryContext(ctx, stmt, ticker, from, to)
+	rows, err := s.db.QueryContext(ctx, stmt, ticker, from, to, s.fxRead.quotesExcluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: ListFXHistory: %w", err)
 	}
@@ -118,9 +126,10 @@ func (s *Store) LatestFXQuotes(ctx context.Context, since time.Time) ([]FXQuote,
 		       bucket, ticker, rate_usd::text, inverse_usd::text, COALESCE(source, '')
 		  FROM fx_quotes
 		 WHERE bucket >= $1::timestamptz
+		   AND COALESCE(source, '') <> ALL($2::text[])
 		 ORDER BY ticker, bucket DESC
 	`
-	rows, err := s.db.QueryContext(ctx, stmt, since.UTC())
+	rows, err := s.db.QueryContext(ctx, stmt, since.UTC(), s.fxRead.quotesExcluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: LatestFXQuotes: %w", err)
 	}
@@ -270,10 +279,11 @@ func (s *Store) fxQuotesRowsAtOrBefore(ctx context.Context, tickers []string, cu
          WHERE ticker = ANY($1)
            AND bucket <= $2
            AND bucket >= $3
+           AND COALESCE(source, '') <> ALL($4::text[])
          ORDER BY ticker, bucket DESC
     `
 	rows, err := s.db.QueryContext(ctx, q,
-		tickers, cutoff.UTC(), cutoff.UTC().Add(-fxQuotesSnapLookback),
+		tickers, cutoff.UTC(), cutoff.UTC().Add(-fxQuotesSnapLookback), s.fxRead.quotesExcluded(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fxQuotesSnapAtOrBefore: %w", err)
@@ -305,6 +315,7 @@ const fxQuoteBucketAtOrBeforeSelect = `
 	 WHERE ticker = $1
 	   AND bucket <= $2
 	   AND bucket >= $3
+	   AND COALESCE(source, '') <> ALL($4::text[])
 	 ORDER BY bucket DESC
 	 LIMIT 1
 `
@@ -313,7 +324,7 @@ const fxQuoteBucketAtOrBeforeSelect = `
 func (s *Store) FXQuoteBucketAtOrBefore(ctx context.Context, ticker string, at time.Time, lookback time.Duration) (time.Time, bool, error) {
 	var bucket time.Time
 	err := s.db.QueryRowContext(ctx, fxQuoteBucketAtOrBeforeSelect,
-		ticker, at.UTC(), at.UTC().Add(-lookback)).Scan(&bucket)
+		ticker, at.UTC(), at.UTC().Add(-lookback), s.fxRead.quotesExcluded()).Scan(&bucket)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return time.Time{}, false, nil

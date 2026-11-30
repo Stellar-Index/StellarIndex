@@ -64,6 +64,7 @@ var subcommands = map[string]func(args []string) error{
 	"verify-external":       diagnostics.Run,
 	"hubble-check":          diagnostics.Run,
 	"hubble-soroban-events": diagnostics.Run,
+	"fx-flip-check":         diagnostics.Run,
 
 	"backfill":                ingest.Run,
 	"backfill-external":       ingest.Run,
