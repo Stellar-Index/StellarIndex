@@ -131,17 +131,26 @@ export function PoolReserves({ pool }: { pool: string }) {
         compareDecimalStrings(b.supplied_usd ?? '0', a.supplied_usd ?? '0') ??
         0,
     );
+  // A stale-priced reserve keeps its estimate on its row; the total leaves it out.
+  const inTotal = priced.filter((rv) => !rv.price_stale);
   // The served tvl_usd is this same Σ supplied_usd; the exact client sum
   // only stands in when the pool response omits it.
   const totalUsd =
-    q.data?.tvl_usd ?? sumDecimalStrings(priced.map((rv) => rv.supplied_usd));
-  // Either signal makes the total partial: the served flag, or an unpriced
-  // reserve the client-side fallback sum could not include.
+    q.data?.tvl_usd ?? sumDecimalStrings(inTotal.map((rv) => rv.supplied_usd));
+  // Either signal makes the total partial: the served flag, or a reserve the
+  // client-side fallback sum could not include.
   const unpriced = reserves.filter((rv) => rv.supplied_usd == null);
+  const stalePriced = reserves.filter(
+    (rv) => rv.supplied_usd != null && rv.price_stale,
+  );
   const omitted = q.data?.omitted_reserves ?? [];
-  const lowerBound = q.data?.lower_bound === true || unpriced.length > 0;
+  const lowerBound =
+    q.data?.lower_bound === true ||
+    unpriced.length > 0 ||
+    stalePriced.length > 0;
   const left = [
     ...unpriced.map((rv) => `${assetText(rv.asset)} (unpriced)`),
+    ...stalePriced.map((rv) => `${assetText(rv.asset)} (stale price)`),
     ...omitted.map((a) => `${assetText(a)} (no decoded state)`),
   ];
   const excluded = left.length > 0 ? left.join(', ') : 'some reserves';
@@ -178,11 +187,11 @@ export function PoolReserves({ pool }: { pool: string }) {
           </span>
         </div>
       )}
-      {priced.length > 0 &&
+      {inTotal.length > 0 &&
         totalUsd != null &&
         compareDecimalStrings(totalUsd, '0') === 1 && (
           <DonutChart
-            data={priced.map((rv) => ({
+            data={inTotal.map((rv) => ({
               id: rv.asset,
               label: assetText(rv.asset),
               value: Number(rv.supplied_usd),
@@ -363,6 +372,14 @@ export function PoolReserves({ pool }: { pool: string }) {
                         title={`${tokenAmount(rv.supplied, rv.decimals)} tokens`}
                       >
                         {formatUsdWhole(rv.supplied_usd)}
+                        {rv.price_stale && (
+                          <span
+                            className="text-warn-500 ml-1 text-xs"
+                            title="Valued at a stale price; left out of the pool TVL"
+                          >
+                            stale price
+                          </span>
+                        )}
                       </span>
                     ) : (
                       tokenAmount(rv.supplied, rv.decimals)
