@@ -498,6 +498,41 @@ func TestSkipHealthAndMetrics(t *testing.T) {
 	}
 }
 
+// TestRateLimitBySubject_SelfPrewarmOffTheAnonymousBudget: the API's loopback prewarm does not spend the loopback IP's anonymous
+// budget, while the same User-Agent through a proxy (X-Forwarded-For) or from a remote peer, and another synthetic UA on
+// loopback, are still throttled.
+func TestRateLimitBySubject_SelfPrewarmOffTheAnonymousBudget(t *testing.T) {
+	rdb, _ := newRLRedis(t)
+	h := middleware.RateLimitBySubject(ratelimit.New(rdb, 1, time.Minute, frozenClock), nil, middleware.SkipRateLimit, nil)(okHandler())
+	req := func(remote, ua, xff string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/v1/pools?asset=native", nil)
+		r.RemoteAddr, r.Header["User-Agent"] = remote, []string{ua}
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+	for i := range 3 {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req("127.0.0.1:5000", "stellarindex-prewarm/1", ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("loopback prewarm read %d: status %d, want 200", i+1, w.Code)
+		}
+	}
+	for name, r := range map[string]*http.Request{
+		"proxied prewarm UA": req("127.0.0.1:5001", "stellarindex-prewarm/1", "203.0.113.9"),
+		"remote prewarm UA":  req("198.51.100.7:5002", "stellarindex-prewarm/1", ""),
+		"loopback smoke UA":  req("127.0.0.1:5003", "stellarindex-smoke/1", ""),
+	} {
+		first, second := httptest.NewRecorder(), httptest.NewRecorder()
+		h.ServeHTTP(first, r)
+		h.ServeHTTP(second, r.Clone(r.Context()))
+		if second.Code != http.StatusTooManyRequests {
+			t.Errorf("%s: second read status %d, want 429 (still throttled)", name, second.Code)
+		}
+	}
+}
+
 // TestRateLimitBySubject_SkipsWhenSkipReturnsTrue exercises the skip block on
 // RateLimitBySubject, the only entry point production wires, with the real
 // SkipHealthAndMetrics predicate. The RateLimit skip test covers a constructor production never

@@ -14038,12 +14038,15 @@ export interface components {
             status_root?: string;
             /**
              * @description The one-time post-start warm of the explorer build's reads:
-             *     `running`, `done`, or `off` when this deployment does not
-             *     self-warm. Informational only: it never changes `status` or
-             *     the HTTP code. Absent from a build without the warm.
+             *     `running`; `done` once every listing it enumerates returned
+             *     rows and at least 98% of its reads answered 200;
+             *     `incomplete` when its retry budget ended short of that; or
+             *     `off` when this deployment does not self-warm. Informational
+             *     only: it never changes `status` or the HTTP code. Absent from
+             *     a build without the warm.
              * @enum {string}
              */
-            warm?: "running" | "done" | "off";
+            warm?: "running" | "done" | "incomplete" | "off";
         };
         ReadyEnvelope: components["schemas"]["EnvelopeMeta"] & {
             data: components["schemas"]["ReadyResponse"];

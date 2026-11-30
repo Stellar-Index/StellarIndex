@@ -7,7 +7,9 @@ package v1
 const (
 	BuildWarmRunning = "running"
 	BuildWarmDone    = "done"
-	BuildWarmOff     = "off"
+	// BuildWarmIncomplete: the warm's budget ended with a listing empty or under 98% of its reads answered 200.
+	BuildWarmIncomplete = "incomplete"
+	BuildWarmOff        = "off"
 )
 
 // SetBuildWarm records the post-start warm of the explorer build's reads for readyz; the release pipeline dispatches the explorer
