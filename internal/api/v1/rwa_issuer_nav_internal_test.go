@@ -1,6 +1,8 @@
 package v1
 
 import (
+	"context"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -235,6 +237,98 @@ func TestRWAIssuerNAV_StalenessAndExpiry(t *testing.T) {
 	rwaApplyReference(due, fresh, nil, listingAnswered(nil), late)
 	if due.Reference == nil || !due.Reference.Stale {
 		t.Errorf("binding past its review date = %+v, want served and stale", due.Reference)
+	}
+}
+
+// The production OracleHistory is the store; it must carry the series read, or a frozen figure would age from its re-stamp.
+var _ interface {
+	RWAOracleHistoryReader
+	RWAIssuerNAVSeriesReader
+} = (*timescale.Store)(nil)
+
+// fakeIssuerNAVSeries serves stored series rows, as OracleSeriesWindow does: only the named streams, none after now.
+type fakeIssuerNAVSeries struct {
+	rows []canonical.OracleUpdate
+	err  error
+}
+
+func (f fakeIssuerNAVSeries) OracleSeriesWindow(_ context.Context, keys []timescale.OracleStreamKey) ([]canonical.OracleUpdate, error) {
+	want := map[timescale.OracleStreamKey]bool{}
+	for _, k := range keys {
+		want[timescale.OracleStreamKey{Source: k.Source, Asset: k.Asset, Quote: k.Quote}] = true
+	}
+	var out []canonical.OracleUpdate
+	for _, u := range f.rows {
+		if want[timescale.OracleStreamKey{Source: u.Source, Asset: u.Asset.String(), Quote: u.Quote.String()}] {
+			out = append(out, u)
+		}
+	}
+	return out, f.err
+}
+
+// hourlyEUROB is an Etherfuse series re-stamped every hour from start to end, its figure changing each hour when moving.
+func hourlyEUROB(t *testing.T, start, end time.Time, moving bool) []canonical.OracleUpdate {
+	t.Helper()
+	var rows []canonical.OracleUpdate
+	price := int64(103380600)
+	for at := start; !at.After(end); at = at.Add(time.Hour) {
+		rows = append(rows, issuerNAVRow(t, "etherfuse", "EUROB", "EUR", price, at))
+		if moving {
+			price++
+		}
+	}
+	return rows
+}
+
+// servedEUROB builds the snapshot the way the fill does, from the newest row per stream then the stored series, at now.
+func servedEUROB(t *testing.T, rows []canonical.OracleUpdate, now time.Time) *RWAAsset {
+	t.Helper()
+	snap := rwaReferenceSnapshotFrom([]canonical.OracleUpdate{rows[len(rows)-1]})
+	if err := snap.ageIssuerNAV(context.Background(), fakeIssuerNAVSeries{rows: rows}, now); err != nil {
+		t.Fatal(err)
+	}
+	snap.fxUSD = map[string]rwaFXRate{"EUR": {rate: big.NewRat(11, 10), wire: "1.10", asOf: now.Add(-time.Hour)}}
+	a := fundNAVAsset("EUROB", issuerNAVEtherfuse)
+	rwaApplyReference(a, snap, nil, listingAnswered(nil), now)
+	return a
+}
+
+// TestRWAIssuerNAV_FrozenRestampedFigureAges: Etherfuse re-stamps an unchanged figure with a fresh calculatedAt every hour;
+// the NAV ages from when that figure first appeared, on the valuation-day schedule, while as_of stays the newest stamp. A
+// moving figure stays fresh. The origin comes from the stored rows, so a restarted API (or poller) reads the same age.
+func TestRWAIssuerNAV_FrozenRestampedFigureAges(t *testing.T) {
+	// Two weeks before issuerNAVFriday, so no row is dated after the wall clock the snapshot builder drops future rows by.
+	friday := issuerNAVFriday.AddDate(0, 0, -14).Add(10 * time.Hour)
+	day := func(n int) time.Time { return friday.Truncate(24*time.Hour).AddDate(0, 0, n).Add(12 * time.Hour) }
+	for _, tc := range []struct {
+		name           string
+		now            time.Time
+		moving         bool
+		stale, expired bool
+	}{
+		{"frozen since Friday, Tuesday", day(4), false, false, false},
+		{"frozen since Friday, Wednesday", day(5), false, true, false},
+		{"frozen since Friday, next Friday", day(7), false, false, true},
+		{"moving since Friday, next Thursday", day(6), true, false, false},
+	} {
+		rows := hourlyEUROB(t, friday, tc.now.Add(-30*time.Minute), tc.moving)
+		a := servedEUROB(t, rows, tc.now)
+		if tc.expired {
+			if a.Reference != nil || a.ReferenceValuation.Status != RWAPremiumReferenceExpired {
+				t.Errorf("%s: %+v / %q, want %s", tc.name, a.Reference, a.ReferenceValuation.Status, RWAPremiumReferenceExpired)
+			}
+			continue
+		}
+		newest := rows[len(rows)-1].Timestamp
+		if a.Reference == nil || a.Reference.Stale != tc.stale || a.Reference.AsOf != WireTime(newest) {
+			t.Errorf("%s: %+v / %q, want served, stale=%v, as_of the newest stamp %s", tc.name, a.Reference, a.ReferenceValuation.Status, tc.stale, newest)
+		}
+	}
+
+	// A series read that fails leaves the snapshot unbuilt rather than aged from the re-stamp.
+	snap := rwaReferenceSnapshotFrom([]canonical.OracleUpdate{issuerNAVRow(t, "etherfuse", "EUROB", "EUR", 103380600, issuerNAVNow)})
+	if err := snap.ageIssuerNAV(context.Background(), fakeIssuerNAVSeries{err: errors.New("down")}, issuerNAVNow); err == nil {
+		t.Error("a failed series read was not reported")
 	}
 }
 

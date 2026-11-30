@@ -156,6 +156,11 @@ func IssuerNAVBindings(source string) []IssuerNAVBinding {
 	return out
 }
 
+// AllIssuerNAVBindings returns a copy of every binding, of every source.
+func AllIssuerNAVBindings() []IssuerNAVBinding {
+	return append([]IssuerNAVBinding(nil), issuerNAVBindings...)
+}
+
 // IsIssuerNAVSource reports whether source publishes issuer NAV series.
 func IsIssuerNAVSource(source string) bool {
 	return source == IssuerNAVSourceSpiko || source == IssuerNAVSourceEtherfuse

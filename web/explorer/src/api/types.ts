@@ -12847,10 +12847,13 @@ export interface components {
              *     `nav_disagreement`), ahead of any fund NAV, listing price or
              *     prospectus NAV. `issuer_nav` carries the published figure,
              *     its currency, the endpoint and the FX rate used; `as_of` is
-             *     the day the NAV values. Its age is counted in weekdays
-             *     missed between that day and today: past one it is served
-             *     with `stale: true`; past three it is refused
-             *     (`reference_expired`). A NAV in a currency with no FX rate
+             *     the issuer's own stamp on the newest figure (Spiko: the day
+             *     the NAV values; Etherfuse: the `calculatedAt` of the newest
+             *     response, which moves even when the figure does not). The
+             *     age is counted from when that figure first appeared in the
+             *     stored series, in weekdays missed between that day and
+             *     today: past one it is served with `stale: true`; past three
+             *     it is refused (`reference_expired`). A NAV in a currency with no FX rate
              *     younger than six days is refused, never converted at an old
              *     rate. Carries no premium.
              *     `fund_nav` — the fund's own SEC-reported daily NAV per share,

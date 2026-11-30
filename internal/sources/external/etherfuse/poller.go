@@ -55,12 +55,6 @@ type Bond struct {
 	Currency string
 }
 
-// priceSeen is a bond's last recorded price text and when it last changed.
-type priceSeen struct {
-	value   string
-	changed time.Time
-}
-
 // Poller implements external.Poller. Between polls it keeps each bond's last recorded price, for the step guard and for
 // the NAV-age gauge: calculatedAt stamps the whole response, so a bond whose price froze ages from its last change.
 type Poller struct {
@@ -74,7 +68,8 @@ type Poller struct {
 
 	guard external.NAVStepGuard
 	mu    sync.Mutex
-	seen  map[string]priceSeen
+	// seen holds each bond's last recorded figure, stamped with when that figure first appeared.
+	seen map[string]canonical.OracleUpdate
 }
 
 // NewPoller fails at startup on an empty bond map, a wiring bug.
@@ -231,7 +226,7 @@ func (p *Poller) bondUpdate(b bond, want Bond, at time.Time, logger *slog.Logger
 	if !p.guard.Admit(u, logger) {
 		return canonical.OracleUpdate{}, false, nil
 	}
-	p.observeAge(b.Symbol, string(b.TokenPrice), at)
+	p.observeAge(u)
 	if f, ok := new(big.Rat).SetString(string(supply)); ok {
 		v, _ := f.Float64() // i128:ok a token count exported to a gauge as a cross-check; never served or summed
 		obs.IssuerNAVReportedSupply.WithLabelValues(SourceName, b.Symbol).Set(v)
@@ -239,20 +234,23 @@ func (p *Poller) bondUpdate(b bond, want Bond, at time.Time, logger *slog.Logger
 	return u, true, nil
 }
 
-// observeAge stamps the NAV-age gauge with the last time the bond's price changed, so a frozen price ages although every
-// response carries a fresh calculatedAt.
-func (p *Poller) observeAge(symbol, value string, at time.Time) {
+// observeAge stamps the NAV-age gauge with [external.NAVFigureSince] over the bond's previous figure and this one, so a
+// frozen price ages although every response carries a fresh calculatedAt.
+func (p *Poller) observeAge(u canonical.OracleUpdate) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.seen == nil {
-		p.seen = map[string]priceSeen{}
+		p.seen = map[string]canonical.OracleUpdate{}
 	}
-	s, ok := p.seen[symbol]
-	if !ok || s.value != value {
-		s = priceSeen{value: value, changed: at}
-		p.seen[symbol] = s
+	rows := []canonical.OracleUpdate{u}
+	if prev, ok := p.seen[u.Asset.Code]; ok {
+		rows = append(rows, prev)
 	}
-	obs.IssuerNAVAsOfUnix.WithLabelValues(SourceName, symbol).Set(float64(s.changed.Unix()))
+	since := external.NAVFigureSince(rows, u.Timestamp)[u.Asset.Code]
+	held := u
+	held.Timestamp = since
+	p.seen[u.Asset.Code] = held
+	obs.IssuerNAVAsOfUnix.WithLabelValues(SourceName, u.Asset.Code).Set(float64(since.Unix()))
 }
 
 // matured reports a bond whose end of life is at or before the valuation instant; an unparseable date counts as matured.
