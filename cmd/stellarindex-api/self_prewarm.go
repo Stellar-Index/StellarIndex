@@ -159,14 +159,21 @@ var explorerAssetListingPaths = []string{
 	"/v1/assets?asset_class=stablecoin&limit=100",
 }
 
-// selfPrewarmPaths is one pass of the self-prewarm: /v1/assets/<id> for native (the explorer's landing) and each verified currency,
-// the explorer's listing reads, and one price batch over the same assets (batch rows read Postgres uncached; cold after a restart).
+// lendingProtocolsPath has too little traffic to keep its own cache warm; the prewarm rebuilds it every pass.
+const lendingProtocolsPath = "/v1/lending/protocols"
+
+// selfPrewarmPaths is one pass of the self-prewarm: the lending protocols totals, /v1/assets/<id> for native (the explorer's landing)
+// and each verified currency, the explorer's listing reads, and one price batch over the same assets (batch rows read Postgres
+// uncached; cold after a restart).
 func selfPrewarmPaths(verifiedAssetIDs []string) []string {
 	// The explorer opts into include_thin, which is its own cache entry. The entry-changes first page is
 	// one cache entry at any limit, and a liquid asset's walk outlasts a cold page view.
 	queries := []string{"", "?include_thin=true", "/entry-changes"}
 	targets := append([]string{"native"}, verifiedAssetIDs...)
-	paths := make([]string, 0, len(targets)*len(queries)+len(explorerAssetListingPaths))
+	paths := make([]string, 0, 1+len(targets)*len(queries)+len(explorerAssetListingPaths))
+	// First, so its rebuild runs at a fixed offset from the tick: the route's 1-minute TTL leaves 30 s of grace, less than the
+	// jitter of a slot later in the pass.
+	paths = append(paths, lendingProtocolsPath)
 	for _, id := range targets {
 		for _, query := range queries {
 			paths = append(paths, "/v1/assets/"+id+query)
