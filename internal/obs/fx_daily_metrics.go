@@ -26,6 +26,25 @@ var FXPolicyUnresolved = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "Tickers with a non-withhold fx_source_policy row that the daily FX primary could not resolve at its newest value date.",
 })
 
+// FXFixingsLateInsertsTotal counts fx_fixings rows inserted with a binds_at already more than the fixing lag in the past.
+var FXFixingsLateInsertsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "stellarindex_fx_fixings_late_inserts_total",
+	Help: "fx_fixings rows inserted with a binds_at more than the 3 h fixing lag before the commit: a bucket some region may already have served without the row now binds it.",
+})
+
+// ExternalFXStandbyActive is 1 while the forex worker's served snapshot came from a standby rather than its primary.
+var ExternalFXStandbyActive = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "stellarindex_external_fx_standby_active",
+	Help: "1 when the forex worker's last refresh served rates from a standby feed (the primary failed or was a session stale), 0 when the primary served them.",
+})
+
+// FXFixingsNewestBindsAtUnix is the newest binds_at among the daily primary's committed fx_fixings rows, USD pegs excluded.
+var FXFixingsNewestBindsAtUnix = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "stellarindex_fx_fixings_newest_binds_at_unix",
+	Help: "Newest binds_at among the daily FX primary's committed fx_fixings rows, USD pegs excluded (they are written a day ahead). Never set under the hourly vendor.",
+})
+
 func init() {
-	Registry.MustRegister(FXObservationFetchesTotal, FXObservationCellsChangedTotal, FXPegWitnessDeparted, FXPolicyUnresolved)
+	Registry.MustRegister(FXObservationFetchesTotal, FXObservationCellsChangedTotal, FXPegWitnessDeparted, FXPolicyUnresolved,
+		FXFixingsLateInsertsTotal, ExternalFXStandbyActive, FXFixingsNewestBindsAtUnix)
 }

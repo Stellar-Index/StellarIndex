@@ -54,10 +54,11 @@ tests:
               component: external-poller
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale
-              summary: "newest fx_fixings bar is 4+ h old on a trading day"
+              summary: "fx_fixings series has stopped advancing"
               description: |
-                The appender runs but has stored no bar newer than 4 h on a
-                trading day. Closed fiat-cross buckets are being withheld or
+                The appender runs but its newest row is too old: a daily
+                reference row binding 30+ h ago, or an hourly bar 4+ h old on
+                a trading day. Closed fiat-cross buckets are being withheld or
                 reported fx_stale.
 
   # Last bar ends Friday 22:00 (165600 s). Silent through the weekend and
@@ -83,10 +84,39 @@ tests:
               component: external-poller
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale
-              summary: "newest fx_fixings bar is 4+ h old on a trading day"
+              summary: "fx_fixings series has stopped advancing"
               description: |
-                The appender runs but has stored no bar newer than 4 h on a
-                trading day. Closed fiat-cross buckets are being withheld or
+                The appender runs but its newest row is too old: a daily
+                reference row binding 30+ h ago, or an hourly bar 4+ h old on
+                a trading day. Closed fiat-cross buckets are being withheld or
+                reported fx_stale.
+
+  # The daily primary's arm has no weekday window: its newest binds_at at
+  # Friday 22:00 (2760m) tickets on the weekend once it is 30h old
+  # (Saturday 04:00 = 4560m), while the hourly arm, unfed, stays silent.
+  - interval: 1m
+    name: a daily series 30h behind tickets on any day
+    input_series:
+      - series: 'stellarindex_fx_fixings_newest_binds_at_unix{job="stellarindex_api",instance="r1:3000"}'
+        values: '165600x5000'
+    alert_rule_test:
+      - eval_time: 4500m
+        alertname: stellarindex_fx_fixings_series_stale
+        exp_alerts: []
+      - eval_time: 4600m
+        alertname: stellarindex_fx_fixings_series_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale
+              summary: "fx_fixings series has stopped advancing"
+              description: |
+                The appender runs but its newest row is too old: a daily
+                reference row binding 30+ h ago, or an hourly bar 4+ h old on
+                a trading day. Closed fiat-cross buckets are being withheld or
                 reported fx_stale.
 
   - interval: 1m

@@ -7,10 +7,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/Stellar-Index/StellarIndex/internal/config"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
+
+// TestInsertFXFixingBatch_CountsLateInserts: a new daily row whose binds_at is already more than the fixing lag behind the
+// commit is counted late; a row binding later, a re-offered row, and an hourly row without binds_at are not.
+func TestInsertFXFixingBatch_CountsLateInserts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, _ := openFXPolicyStore(t, ctx)
+	now := time.Now().UTC()
+	d := now.Truncate(24*time.Hour).AddDate(0, 0, -2)
+	late := timescale.FXFixing{Ticker: "EUR", Grain: timescale.FXGrainDay, BarStart: d, BarEnd: d.Add(16 * time.Hour), BindsAt: d.Add(16 * time.Hour), RateUSD: "0.91", Source: forex.FrankfurterSource, Provider: "ECB"}
+	onTime := timescale.FXFixing{Ticker: "SAR", Grain: timescale.FXGrainDay, BarStart: now.Truncate(24*time.Hour).AddDate(0, 0, 1), BarEnd: now.Truncate(24*time.Hour).AddDate(0, 0, 2), BindsAt: now.Truncate(24*time.Hour).AddDate(0, 0, 1), RateUSD: "3.75", Source: forex.PegSource}
+	hourly := timescale.FXFixing{Ticker: "EUR", Grain: timescale.FXGrainHour, BarStart: now.Add(-10 * time.Hour).Truncate(time.Hour), BarEnd: now.Add(-9 * time.Hour).Truncate(time.Hour), RateUSD: "0.92", Source: "massive"}
+
+	before := testutil.ToFloat64(obs.FXFixingsLateInsertsTotal)
+	n, err := store.InsertFXFixingBatch(ctx, []timescale.FXFixing{late, onTime, hourly})
+	if err != nil || n != 3 {
+		t.Fatalf("InsertFXFixingBatch: n=%d err=%v, want 3 rows", n, err)
+	}
+	if got := testutil.ToFloat64(obs.FXFixingsLateInsertsTotal) - before; got != 1 {
+		t.Errorf("late inserts = %v, want 1 (the ECB row two days old)", got)
+	}
+	if n, err := store.InsertFXFixingBatch(ctx, []timescale.FXFixing{late}); err != nil || n != 0 {
+		t.Fatalf("re-offer: n=%d err=%v, want no new row", n, err)
+	}
+	if got := testutil.ToFloat64(obs.FXFixingsLateInsertsTotal) - before; got != 1 {
+		t.Errorf("late inserts after a re-offer = %v, want still 1", got)
+	}
+}
 
 // TestForexPrimary_GoldenUnderBothValues: one database holding the hourly vendor's rows and the daily primary's. With
 // forex.primary = frankfurter every read before switch_at is the massive primary's, byte for byte; from switch_at on the daily

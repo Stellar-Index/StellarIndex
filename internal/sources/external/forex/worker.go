@@ -136,6 +136,7 @@ type Worker struct {
 	// (fx_fixings); fixingNewest is the newest committed bar_end. Only touched from refreshOnce.
 	fixingWriter FXFixingWriter
 	fixingNewest time.Time
+	dailyNewest  time.Time // newest committed daily-primary binds_at, USD pegs excluded
 
 	// pending replaces primary at pendingAt ([Worker.SwitchPrimaryAt]); nil when no switch is scheduled.
 	pending   PrimaryProvider
@@ -334,6 +335,11 @@ func (w *Worker) refreshOnce(ctx context.Context) {
 		return
 	}
 	w.activeSource = source
+	if source == w.primaryName() {
+		obs.ExternalFXStandbyActive.Set(0)
+	} else {
+		obs.ExternalFXStandbyActive.Set(1)
+	}
 
 	names, err := w.primary.CurrencyNames(ctx)
 	if err != nil {

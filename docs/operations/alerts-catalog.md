@@ -21,7 +21,7 @@ its first link must be the rule's `runbook_url` page
   | Severity | Rules | AlertManager route | Delivery |
   | --- | --- | --- | --- |
   | `page` | 74 | `receiver: chat-page` | Discord **#stellarindex-pages**, `repeat_interval` 12 h. There is **no** PagerDuty leg: nothing wakes anyone up. |
-  | `ticket` | 354 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
+  | `ticket` | 356 | `receiver: chat-default` | Discord **#stellarindex-alerts**, `repeat_interval` 24 h. |
   | `informational` | 13 | `receiver: chat-informational` | Discord **#stellarindex-informational**, a quiet channel kept apart so a notice cannot bury a ticket. `send_resolved: false`. With `DISCORD_WEBHOOK_URL_INFORMATIONAL` unset it degrades to the `silent` stub: delivered to nobody. |
 
   **`informational` is not a low-priority ticket.** Nothing files a
@@ -135,12 +135,12 @@ its first link must be the rule's `runbook_url` page
 | `stellarindex_cex_stream_stalled` | `increase(cex_stream_disconnect_total{reason="stall"}[15m])` | > 0 for 5 min (half-open socket) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_cex_stream_stalled) |
 | `stellarindex_external_dust_dropped_high` | `external_dust_dropped_total / (+ trade_inserts_total)`, 15m rate | share > 0.5 and > 0.05/s for 30 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_dust_dropped_high) |
 | `stellarindex_external_poller_error_rate_high` | poll error ratio `[15m]` | > 0.5 for 15 min | informational | [external-pollers](runbooks/external-pollers.md#stellarindex_external_poller_error_rate_high) |
-| `stellarindex_external_fx_feed_stale` | `time() - max(external_fx_last_quote_unix)` | > 21600 s (6h) for 15 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_fx_feed_stale) |
+| `stellarindex_external_fx_feed_stale` | `time() - max(external_fx_last_quote_unix)` | > 108000 s (30h: one missed daily publication + 6 h) for 15 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_fx_feed_stale) |
 | `stellarindex_external_fx_feed_absent` | `absent(stellarindex_external_fx_last_quote_unix)` | series missing for 30 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_fx_feed_absent) |
-| `stellarindex_external_fx_primary_down` | newest standby `external_fx_last_quote_unix` minus `massive`'s (0 if absent) | > 21600 s (6h) for 2 h (standby hides a primary outage from feed_stale) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_fx_primary_down) |
+| `stellarindex_external_fx_primary_down` | `max(external_fx_standby_active)` | == 1 for 2 h (every refresh served from a standby; it hides a primary outage from feed_stale) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_fx_primary_down) |
 | `stellarindex_external_fx_rate_rejections` | `increase(external_fx_rate_rejected_total[3h])`, excl. `*_stuck` reasons | > 2, for 30 min (ticker wedged on last accepted rate) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_external_fx_rate_rejections) |
 | `stellarindex_fx_fixings_refresh_stale` | `time() - max(fx_fixings_last_refresh_unix)` | > 10800 s (3h) for 15 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_refresh_stale) |
-| `stellarindex_fx_fixings_series_stale` | `time() - max(fx_fixings_newest_bar_end_unix)` | > 14400 s (4h) while FX trades (Mon 02:00-Fri 22:00 UTC), for 15 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale) |
+| `stellarindex_fx_fixings_series_stale` | `time() - max(fx_fixings_newest_binds_at_unix)` (daily primary, pegs excluded), or `time() - max(fx_fixings_newest_bar_end_unix)` (hourly vendor) | daily: > 108000 s (30h) on any day; hourly: > 14400 s (4h) while FX trades (Mon 02:00-Fri 22:00 UTC); for 15 min | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale) |
 | `stellarindex_fx_fixings_quote_disagreement` | `fx_fixings_quote_disagrees` per ticker | == 1 for 2 h (hourly bars outside [0.5, 1.5] of daily rate) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_quote_disagreement) |
 | `stellarindex_fx_fixings_ticker_fetch_failing` | `increase(fx_fixings_fetch_errors_total[6h])` per ticker | >= 4 for 30 min (one ticker's hourly fetch fails most cycles) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_ticker_fetch_failing) |
 | `stellarindex_fx_fixings_ticker_bars_refused` | `increase(fx_fixings_bars_refused_total[6h])` per ticker | >= 4 for 30 min (the gate refuses a bar every cycle) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_ticker_bars_refused) |
@@ -148,6 +148,8 @@ its first link must be the rule's `runbook_url` page
 | `stellarindex_fx_daily_primary_fetch_failing` | `increase(fx_observation_fetches_total[6h])` by status | >= 3 failures and no 200, for 30 min (daily primary only) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_daily_primary_fetch_failing) |
 | `stellarindex_fx_peg_witness_departed` | `fx_peg_witness_departed` per ticker | == 1 for 1 h (witnesses refute the peg; no peg row written) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_peg_witness_departed) |
 | `stellarindex_fx_policy_unresolved` | `fx_policy_unresolved` | > 0 for 2 h (policy tickers with no rate at the newest value date) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_policy_unresolved) |
+| `stellarindex_fx_peg_witness_deviation` | `fx_peg_witness_departed` per ticker | == 0.5 for 6 h (a witness > 0.5% off a peg still served) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_peg_witness_deviation) |
+| `stellarindex_fx_fixings_late_insert` | `increase(fx_fixings_late_inserts_total[6h])` | > 0 for 5 min (a daily row committed after its binds_at + 3 h) | ticket | [external-pollers](runbooks/external-pollers.md#stellarindex_fx_fixings_late_insert) |
 
 ## Storage alerts
 

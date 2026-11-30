@@ -355,3 +355,25 @@ func TestAppendFixings_FallbackSnapshotQueriesNothing(t *testing.T) {
 		t.Fatalf("aggregates hits = %v, bars = %d; want none for a fallback snapshot", hits, len(rec.bars))
 	}
 }
+
+// TestStampNewestFixing_SplitsHourlyAndDaily: the hourly gauge follows bar_end of rows without binds_at, the daily gauge binds_at
+// of the daily primary's rows less USD pegs, which are written a day ahead.
+func TestStampNewestFixing_SplitsHourlyAndDaily(t *testing.T) {
+	d := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	w := &Worker{}
+	w.stampNewestFixing([]FXBar{
+		{Grain: GrainDay, BarStart: d, BarEnd: d.Add(16 * time.Hour), BindsAt: d.Add(16 * time.Hour), Source: FrankfurterSource},
+		{Grain: GrainDay, BarStart: d, BarEnd: d.Add(24 * time.Hour), BindsAt: d.Add(48 * time.Hour), Source: FrankfurterSource},
+		{Grain: GrainDay, BarStart: d.AddDate(0, 0, 3), BarEnd: d.AddDate(0, 0, 4), BindsAt: d.AddDate(0, 0, 3), Source: PegSource},
+	})
+	if got := testutil.ToFloat64(obs.FXFixingsNewestBindsAtUnix); got != float64(d.Add(48*time.Hour).Unix()) {
+		t.Errorf("daily gauge = %v, want the blend's binds_at, not the peg written ahead", got)
+	}
+	if !w.fixingNewest.IsZero() {
+		t.Errorf("hourly newest = %v, want unset by daily rows", w.fixingNewest)
+	}
+	w.stampNewestFixing([]FXBar{{Grain: GrainHour, BarStart: d, BarEnd: d.Add(time.Hour), Source: "massive"}})
+	if got := testutil.ToFloat64(obs.FXFixingsNewestBarEndUnix); got != float64(d.Add(time.Hour).Unix()) {
+		t.Errorf("hourly gauge = %v, want the bar_end", got)
+	}
+}

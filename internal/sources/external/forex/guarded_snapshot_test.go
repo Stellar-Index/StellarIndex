@@ -10,6 +10,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // The served in-memory snapshot and the fx sanity band: these tests drive [Worker.refreshOnce] against a fake of
@@ -333,6 +337,17 @@ func TestRefreshOnce_ECBFallbackJoinsAgainstPrimaryNames(t *testing.T) {
 	}
 	if got := w.sourceLabel(); got != "ecb" {
 		t.Errorf("source label = %q, want ecb", got)
+	}
+	if got := testutil.ToFloat64(obs.ExternalFXStandbyActive); got != 1 {
+		t.Errorf("standby gauge = %v after a standby refresh, want 1", got)
+	}
+	up.mu.Lock()
+	up.groupedStatus = 0
+	up.current = map[string]float64{"EUR": 0.8, "GBP": 0.68, "JPY": 128}
+	up.mu.Unlock()
+	w.refreshOnce(context.Background())
+	if got := testutil.ToFloat64(obs.ExternalFXStandbyActive); got != 0 {
+		t.Errorf("standby gauge = %v once the primary serves again, want 0", got)
 	}
 }
 

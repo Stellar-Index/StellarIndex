@@ -235,9 +235,27 @@ func (w *Worker) writeFixings(ctx context.Context, ticker string, accepted, refu
 		}
 		return
 	}
-	newest := accepted[len(accepted)-1].BarEnd
-	w.fixingNewest = laterOf(w.fixingNewest, newest)
-	obs.FXFixingsNewestBarEndUnix.Set(float64(w.fixingNewest.Unix()))
+	w.stampNewestFixing(accepted)
+}
+
+// stampNewestFixing advances the series-freshness gauges: the hourly vendor's newest bar_end, and the daily primary's newest
+// binds_at less USD pegs, which are written a day ahead and would mask a stalled series. Each stays unset under the other primary.
+func (w *Worker) stampNewestFixing(committed []FXBar) {
+	hourly, daily := w.fixingNewest, w.dailyNewest
+	for _, b := range committed {
+		switch {
+		case b.BindsAt.IsZero():
+			w.fixingNewest = laterOf(w.fixingNewest, b.BarEnd)
+		case b.Source != PegSource:
+			w.dailyNewest = laterOf(w.dailyNewest, b.BindsAt)
+		}
+	}
+	if !w.fixingNewest.Equal(hourly) {
+		obs.FXFixingsNewestBarEndUnix.Set(float64(w.fixingNewest.Unix()))
+	}
+	if !w.dailyNewest.Equal(daily) {
+		obs.FXFixingsNewestBindsAtUnix.Set(float64(w.dailyNewest.Unix()))
+	}
 }
 
 func laterOf(a, b time.Time) time.Time {

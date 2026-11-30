@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // FXFixing is one fx_fixings row (migration 0193): a vendor-time FX bar, units of Ticker per 1 USD. RateUSD is exact NUMERIC text on write and read.
@@ -70,13 +71,19 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 			providers[i] = &rows[i].Provider
 		}
 	}
+	// late counts new rows with a binds_at already more than the fixing lag behind the commit clock: a bucket end some region
+	// may have served before the row existed now binds it, so regions can disagree about that bucket.
 	const stmt = `
-		INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, generation, binds_at, provider)
-		SELECT u.ticker, u.grain, u.bar_start, u.bar_end, u.rate::numeric, u.source, $7::bigint, u.binds_at, u.provider
-		  FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[],
-		              $8::timestamptz[], $9::text[])
-		       AS u(ticker, grain, bar_start, bar_end, rate, source, binds_at, provider)
-		ON CONFLICT (ticker, grain, bar_start, generation) DO NOTHING
+		WITH ins AS (
+			INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, generation, binds_at, provider)
+			SELECT u.ticker, u.grain, u.bar_start, u.bar_end, u.rate::numeric, u.source, $7::bigint, u.binds_at, u.provider
+			  FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[],
+			              $8::timestamptz[], $9::text[])
+			       AS u(ticker, grain, bar_start, bar_end, rate, source, binds_at, provider)
+			ON CONFLICT (ticker, grain, bar_start, generation) DO NOTHING
+			RETURNING binds_at
+		)
+		SELECT count(*), count(*) FILTER (WHERE binds_at < now() - $10::interval) FROM ins
 	`
 	ctx, cancel := context.WithTimeout(ctx, fxFixingWriteTimeout)
 	defer cancel()
@@ -88,17 +95,15 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL statement_timeout = '%d'", fxFixingWriteTimeout.Milliseconds())); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch statement_timeout: %w", err)
 	}
-	res, err := tx.ExecContext(ctx, stmt, tickers, grains, starts, ends, rates, sources, s.deriveGeneration, binds, providers)
-	if err != nil {
+	var inserted, late int64
+	if err := tx.QueryRowContext(ctx, stmt, tickers, grains, starts, ends, rates, sources, s.deriveGeneration, binds, providers,
+		pgInterval(FXFixingLag)).Scan(&inserted, &late); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch: %w", err)
-	}
-	inserted, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("timescale: InsertFXFixingBatch rows affected: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch commit: %w", err)
 	}
+	obs.FXFixingsLateInsertsTotal.Add(float64(late))
 	return inserted, nil
 }
 
