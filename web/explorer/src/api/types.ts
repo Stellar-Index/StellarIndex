@@ -1914,6 +1914,10 @@ export interface paths {
          *
          *     A failed BLNT read serves the Blend rows alone with
          *     `flags.truncated: true`: the list is then a lower bound.
+         *     `flags.stale` carries a used reserves view's `flags.stale` (a
+         *     stale lake watermark, or every valued reserve stale-priced) or
+         *     a cached copy past its bound; a stale price on some reserves
+         *     only leaves them out of `summary` instead.
          */
         get: operations["listLendingPools"];
         put?: never;
@@ -1939,7 +1943,10 @@ export interface paths {
          *     is copied from the same per-pool view
          *     `/v1/lending/pools/{pool}/reserves` serves, so the two never
          *     disagree; see that endpoint for how amounts, APRs, USD values
-         *     and `price_stale` are derived.
+         *     and `price_stale` are derived. A row's `price_stale` marks its
+         *     USD values as a display-only estimate: it ranks as unpriced
+         *     under `sort=supplied_usd`, and it raises `flags.stale` only
+         *     when every valued reserve of its pool is stale-priced.
          *
          *     Rows are INCLUDED but marked `obtainable: false` when their APR
          *     is not a yield a new position can earn or pay: the pool is not
@@ -2123,7 +2130,11 @@ export interface paths {
          *     lists counts once, as Blend), taken from the same per-pool view
          *     `/v1/lending/pools/{pool}/reserves` serves, so they cannot
          *     disagree with it. A reserve counts only when it carries both
-         *     `supplied_usd` and `borrowed_usd`; `available_usd` is supplied
+         *     `supplied_usd` and `borrowed_usd` at a fresh price; one with
+         *     `price_stale` is named in `excluded` as `price_stale` and sets
+         *     `flags.stale` only when every valued reserve of its pool is
+         *     stale-priced; the totals are then null when nothing else is
+         *     left, with `lower_bound` set. `available_usd` is supplied
          *     minus borrowed over those reserves: the liquidity the pools still
          *     hold. `backstop` sums each pool's backstop tier balances per
          *     backstop token, in that token's base units.
@@ -2172,13 +2183,19 @@ export interface paths {
          *     the token's own declared decimals), null otherwise — the
          *     token-unit amounts + utilization + APR are always exact. A
          *     `tvl_usd` that leaves out a reserve without a USD value carries
-         *     `lower_bound: true`.
+         *     `lower_bound: true`. A reserve valued at a stale price keeps its
+         *     USD values and `price_stale: true` on its row but is left out of
+         *     `tvl_usd`, which is then a lower bound.
          *     Coverage = the live contract-storage capture window; a reserve
          *     with no captured entry is absent.
          *
          *     Freshness (ADR-0041): `as_of_ledger` is the lake watermark this
          *     current-state read is fresh to; `flags.stale` fires when the
-         *     watermark's close time trails now by more than 300s.
+         *     watermark's close time trails now by more than 300s, or the
+         *     watermark is unmeasured, or a cached copy is served past its
+         *     bound, or every valued reserve is stale-priced (the pool's
+         *     valuation as a whole is old). A stale price on some reserves
+         *     only is reported by `price_stale`, not by `flags.stale`.
          */
         get: operations["getLendingPoolReserves"];
         put?: never;
@@ -8421,10 +8438,10 @@ export interface components {
             /** @description Reserve token C-strkey for a `reserve`, `supply` or `borrow` exclusion; the backstop token for an account's `backstop` leg; the ticker for a `token` exclusion. */
             asset: string | null;
             /**
-             * @description For a `reserve` with no decoded state: `reserve_archived` when its entry or the pool instance is TTL-archived, `decode_failed` when the lake holds its entry but it did not decode, `not_captured` when the lake holds no entry for it (`no_decoded_reserve_state` is no longer emitted; kept for compatibility). For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded).
+             * @description For a `reserve` with no decoded state: `reserve_archived` when its entry or the pool instance is TTL-archived, `decode_failed` when the lake holds its entry but it did not decode, `not_captured` when the lake holds no entry for it (`no_decoded_reserve_state` is no longer emitted; kept for compatibility). For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`).
              * @enum {string}
              */
-            reason: "pool_list_read_failed" | "pool_read_failed" | "reserves_read_failed" | "reserves_read_failed_recently" | "reserves_read_timed_out" | "pool_lineage_unknown" | "no_decoded_reserve_state" | "reserve_archived" | "decode_failed" | "not_captured" | "no_usd_value" | "price_read_failed" | "backstop_reader_unavailable" | "backstop_read_failed" | "blend_v1_unsupported" | "pool_instance_unavailable" | "backstop_balance_unavailable" | "token_not_in_catalogue" | "token_read_failed" | "withheld" | "unpriced";
+            reason: "pool_list_read_failed" | "pool_read_failed" | "reserves_read_failed" | "reserves_read_failed_recently" | "reserves_read_timed_out" | "pool_lineage_unknown" | "no_decoded_reserve_state" | "reserve_archived" | "decode_failed" | "not_captured" | "no_usd_value" | "price_read_failed" | "price_stale" | "backstop_reader_unavailable" | "backstop_read_failed" | "blend_v1_unsupported" | "pool_instance_unavailable" | "backstop_balance_unavailable" | "token_not_in_catalogue" | "token_read_failed" | "withheld" | "unpriced";
         };
         /** @description A position set a pool's top-accounts ranking leaves out, and why. */
         LendingTopAccountsExclusion: {
@@ -20659,11 +20676,11 @@ export interface operations {
                             summary?: {
                                 /** @description Decimal USD, the reserves view's tvl_usd; null when no reserve is priced. */
                                 tvl_usd?: string | null;
-                                /** @description tvl_usd leaves out at least one unpriced or omitted reserve. */
+                                /** @description tvl_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when tvl_usd is null. */
                                 lower_bound?: boolean;
-                                /** @description Decimal USD sum of the reserves with a borrowed USD value; null when none has one. */
+                                /** @description Decimal USD sum of the reserves with a borrowed USD value at a fresh price; null when none has one. */
                                 borrowed_usd?: string | null;
-                                /** @description borrowed_usd leaves out at least one unpriced or omitted reserve. */
+                                /** @description borrowed_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when borrowed_usd is null. */
                                 borrowed_lower_bound?: boolean;
                                 /** @description Borrowed / supplied USD × 100 over the reserves priced on both sides. */
                                 utilization_pct?: number | null;
@@ -20671,7 +20688,7 @@ export interface operations {
                                 supply_apr?: number | null;
                                 /** @description Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate. */
                                 borrow_apr?: number | null;
-                                /** @description Reserves with both supplied and borrowed USD values. */
+                                /** @description Reserves with both supplied and borrowed USD values at a fresh price; utilization and APRs cover these. */
                                 priced_reserve_count?: number;
                                 /** @description The pool's reserves, including any the reserves view omits. */
                                 reserve_count?: number;
@@ -20696,7 +20713,7 @@ export interface operations {
                 /** @description Only this asset's reserves: a token contract C-strkey or a canonical asset id. Every alias matches, so `native`, `crypto:XLM` and the XLM SAC select the same rows. */
                 asset?: string;
                 protocol?: "blend" | "blnt";
-                /** @description `supply_apr` (default, highest first), `borrow_apr` (lowest first) or `supplied_usd` (largest first). Rows without the key sort last; ties by pool then asset. */
+                /** @description `supply_apr` (default, highest first), `borrow_apr` (lowest first) or `supplied_usd` (largest first). Rows without the key sort last; under `supplied_usd` a row with `price_stale: true` sorts with them, its served `supplied_usd` being a display-only estimate. Ties by pool then asset. */
                 sort?: "supply_apr" | "borrow_apr" | "supplied_usd";
                 /** @description The one window every row's realised yield is read over. */
                 window?: "24h" | "7d" | "30d";
@@ -21428,9 +21445,9 @@ export interface operations {
                     "application/json": components["schemas"]["EnvelopeMeta"] & {
                         data?: {
                             pool?: string;
-                            /** @description Σ supplied_usd across priced reserves; null when none priced. A lower bound when `lower_bound` is true. */
+                            /** @description Σ supplied_usd across reserves priced at a fresh price; null when none is. A lower bound when `lower_bound` is true. */
                             tvl_usd?: string | null;
-                            /** @description True when `tvl_usd` is rendered but leaves out at least one reserve with no USD value — the `reserves[]` entries whose `supplied_usd` is null — or a reserve named in `omitted_reserves` — so the pool holds at least `tvl_usd`. False when every reserve is priced or when `tvl_usd` is null. */
+                            /** @description True when `tvl_usd` is rendered but leaves out at least one reserve — a `reserves[]` entry whose `supplied_usd` is null or whose `price_stale` is true, or a reserve named in `omitted_reserves` — so the pool holds at least `tvl_usd`. A stale-priced reserve sets it even when `tvl_usd` is null because every valued reserve is stale-priced: the total is then unavailable, not zero. Otherwise false when every reserve is priced fresh or when `tvl_usd` is null. */
                             lower_bound?: boolean;
                             /** @description Reserve assets of the pool with no decoded state in the lake (archived or uncaptured storage). Absent when every reserve is listed in `reserves`. */
                             omitted_reserves?: string[];
@@ -21453,7 +21470,7 @@ export interface operations {
                                 supply_apr?: number | null;
                                 /** @description USD price per whole token that `supplied_usd` / `borrowed_usd` use, decimal string. Null whenever they are. */
                                 price_usd?: string | null;
-                                /** @description True when `price_usd` comes from a price the reader marked stale. False when `price_usd` is null. */
+                                /** @description True when `price_usd` comes from a price the reader marked stale: `supplied_usd` / `borrowed_usd` are then a display-only estimate that `tvl_usd`, the `/v1/lending/pools` summary and the `/v1/lending/protocols` totals leave out (reason `price_stale`). It sets `flags.stale` only when every valued reserve of the pool is stale-priced. False when `price_usd` is null. */
                                 price_stale?: boolean;
                                 /**
                                  * @description As `/v1/assets/{asset_id}` `price_basis`: present only when `price_usd` is not a direct market observation. `transitive`: derived through one intermediate hop with both legs substance-gated. Absent for a direct market price.

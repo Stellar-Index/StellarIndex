@@ -29,6 +29,7 @@ const (
 	exclusionNoUSDValue         = "no_usd_value"
 	exclusionPriceWithheld      = "withheld"
 	exclusionPriceReadFailed    = "price_read_failed"
+	exclusionPriceStale         = "price_stale"
 	exclusionBackstopNoReader   = "backstop_reader_unavailable"
 	exclusionBackstopReadFailed = "backstop_read_failed"
 	exclusionBackstopNoBalance  = "backstop_balance_unavailable"
@@ -303,8 +304,8 @@ func sumProtocolPools(st *LendingProtocolStats, reads []protocolPoolRead, vintag
 	}
 }
 
-// addProtocolReserves records one pool's omitted and unpriced reserves as exclusions and adds each fully priced reserve to the
-// running sums, returning how many it priced.
+// addProtocolReserves records one pool's omitted, unpriced and stale-priced reserves as exclusions and adds each reserve priced
+// fresh on both sides to the running sums, returning how many it priced.
 func addProtocolReserves(st *LendingProtocolStats, pool *string, v *LendingPoolReservesView, supplied, borrowed *big.Rat) int {
 	priced := 0
 	for _, a := range v.OmittedReserves {
@@ -315,6 +316,10 @@ func addProtocolReserves(st *LendingProtocolStats, pool *string, v *LendingPoolR
 		st.Excluded = append(st.Excluded, LendingStatsExclusion{Kind: "reserve", Pool: pool, Asset: strRef(a), Reason: reason})
 	}
 	for _, rv := range v.Reserves {
+		if rv.PriceStale {
+			st.Excluded = append(st.Excluded, LendingStatsExclusion{Kind: "reserve", Pool: pool, Asset: strRef(rv.Asset), Reason: exclusionPriceStale})
+			continue
+		}
 		sup, supOK := parseUSD(rv.SuppliedUSD)
 		bor, borOK := parseUSD(rv.BorrowedUSD)
 		if !supOK || !borOK {
