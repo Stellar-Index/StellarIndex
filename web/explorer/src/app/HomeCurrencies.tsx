@@ -25,6 +25,8 @@ interface CurrencyRow {
   price_type: PriceType | null;
   /** When the rate was OBSERVED (RFC 3339), off the row itself. */
   observed_at: string | null;
+  /** The day a daily reference rate is for (YYYY-MM-DD); absent on an hourly fixing. */
+  fx_value_date: string | null;
 }
 
 interface CurrencyStrip {
@@ -99,6 +101,7 @@ export function HomeCurrencies() {
           ...(Number.isFinite(change) ? { change_24h_pct: change } : {}),
           price_type: row.price_type ?? null,
           observed_at: row.observed_at ?? null,
+          fx_value_date: row.fx_value_date ?? null,
         };
         const ms = row.observed_at != null ? Date.parse(row.observed_at) : NaN;
         if (Number.isFinite(ms) && ms < oldestMs) {
@@ -198,6 +201,13 @@ export function HomeCurrencies() {
                   title="FX reference rate published by a rates provider — not an average of trades"
                 >
                   reference rate
+                  {/* A daily rate is for a day, not the moment it is read: name the day. */}
+                  {row.fx_value_date && (
+                    <span title="The day this daily reference rate is for">
+                      {' '}
+                      · {row.fx_value_date}
+                    </span>
+                  )}
                 </div>
               )}
               {row && (

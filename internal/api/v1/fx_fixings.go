@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/domain"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
@@ -35,6 +36,9 @@ type fxFixingCache struct {
 	// load filters them. policyOf reads the reader's current one: when it changes (forex.switch_at) the held rows are dropped.
 	policy   timescale.FXReadPolicy
 	policyOf func() timescale.FXReadPolicy
+	// sourcePolicies labels the daily primary's legs ([fxFixingCache.legPolicies]).
+	sourcePolicies       []domain.FXSourcePolicy
+	sourcePoliciesLoaded bool
 
 	mu       sync.Mutex
 	rows     map[string][]timescale.FXFixing
@@ -196,8 +200,8 @@ func fxResolutionOf(grain string) string {
 
 // bindFXFixings binds tickers at closed bucket end e. Absent a reader the
 // closed surfaces have no FX leg: they never fall back to the live snapshot. A fixing an exclusion covers fails the bind
-// with its withheld error.
-func (s *Server) bindFXFixings(ctx context.Context, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, error) {
+// with its withheld error. Under the daily primary every leg carries its policy basis, and a leg no policy row labels is a miss.
+func (s *Server) bindFXFixings(ctx context.Context, tickers []string, e time.Time) (map[string]fxLeg, error) {
 	if s.fxFixings == nil {
 		return nil, errFXLegMissing
 	}
@@ -205,14 +209,30 @@ func (s *Server) bindFXFixings(ctx context.Context, tickers []string, e time.Tim
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range tickers {
-		if b, ok := bound[t]; ok {
-			if err := s.fixingWithheld(ctx, t, b); err != nil {
-				return nil, err
-			}
-		}
+	daily, policies, err := s.fxFixings.legPolicies(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return bound, nil
+	out := make(map[string]fxLeg, len(bound))
+	for _, t := range tickers {
+		b, ok := bound[t]
+		if !ok {
+			continue
+		}
+		if err := s.fixingWithheld(ctx, t, b); err != nil {
+			return nil, err
+		}
+		leg := fxLeg{FXFixingBinding: b}
+		if daily {
+			basis, ok := policyBasis(policies, t, b)
+			if !ok {
+				return nil, errFXLegMissing
+			}
+			leg.basis = &basis
+		}
+		out[t] = leg
+	}
+	return out, nil
 }
 
 // fixingRate parses a bound fixing's NUMERIC text exactly.

@@ -765,7 +765,9 @@ export interface paths {
          *     5. USD-anchored cross for a non-fiat asset in a non-USD fiat
          *        (ADR-0051): the asset's USD price × the USD→CCY fixing bound
          *        at the USD bucket's end, `flags.triangulated=true`, with
-         *        `fx_rate`, `fx_as_of` and `usd_leg` on the row.
+         *        `fx_rate`, `fx_as_of` and `usd_leg` on the row, and for a
+         *        daily reference rate `fx_value_date`, `fx_rate_kind` and
+         *        `fx_confidence`.
          *
          *     Basis rule (ADR-0053): when step 1 finds a direct fiat book
          *     (e.g. `native/fiat:CHF`) served by a single venue, and the
@@ -15061,9 +15063,9 @@ export interface components {
             price: string;
             /**
              * @description How the price was derived. `reference_rate` is a fiat/fiat
-             *     cross (`fiat:EUR` in `fiat:USD`): one FX vendor's published
-             *     reference rates divided, the word `price_authority` uses for a
-             *     fiat listing row. It is not an average of trades; the feed is
+             *     cross (`fiat:EUR` in `fiat:USD`): published reference rates
+             *     divided, the word `price_authority` uses for a fiat listing
+             *     row. It is not an average of trades; the feed is
              *     named in `sources`, and on the closed surfaces the bound
              *     fixing's close is `fx_as_of`. A non-fiat asset converted into
              *     a fiat keeps its USD leg's type. A `stellar_issuance` answer keeps
@@ -15126,20 +15128,35 @@ export interface components {
              * @description Present only with `truncated: true`. Every trade after this instant is in the value; trades at or before it may be missing. With stablecoin-proxy legs, or the legs of a triangulated composite, it is the newest of the capped legs' cut-off points.
              */
             covered_from?: string;
-            /** @description Decimal string, quote units per 1 USD. Present only on a closed-surface USD-anchored fiat cross (`/v1/price`, `/v1/price/batch`, SEP-40): the vendor FX fixing the USD leg was converted at, verbatim. The fixing is the bar with the greatest close at or before the USD bucket's end minus 3 h, within the 76 h lookback, so the answer is the same whenever and wherever it is read. `/v1/price/tip` converts at the live rate and omits it. */
+            /** @description Decimal string, quote units per 1 USD. Present only on a closed-surface USD-anchored fiat cross (`/v1/price`, `/v1/price/batch`, SEP-40): the FX fixing the USD leg was converted at, verbatim. The fixing is the row that took effect last at or before the USD bucket's end minus 3 h, within the lookback (76 h for an hourly bar, 124 h for a daily reference rate, which takes effect once settled), so the answer is the same whenever and wherever it is read. `/v1/price/tip` converts at the live rate and omits it. */
             fx_rate?: string;
             /**
              * Format: date-time
-             * @description Close of the bound FX fixing (a vendor time). On a fiat/fiat cross, the older of the two legs' closes. Present only on a closed-surface fiat cross.
+             * @description Close of the bound FX fixing (an hourly bar's close, or a daily rate's publication time). On a fiat/fiat cross, the older of the two legs' closes. Present only on a closed-surface fiat cross.
              */
             fx_as_of?: string;
             /** @description Feed that published the bound FX fixing. Present only on a closed-surface USD-anchored fiat cross. */
             fx_source?: string;
             /**
-             * @description Grain of the bound FX fixing. `daily` before the hourly series begins for the currency; a daily fixing reports no FX staleness of its own. Present only on a closed-surface fiat cross.
+             * @description Grain of the bound FX fixing. `daily` for a daily central-bank reference rate, which carries `fx_value_date`, `fx_rate_kind` and `fx_confidence`, and for an hourly-vendor currency before its hourly series begins. A daily reference rate is stale once its next publication is 6 h overdue on its publisher's calendar (TARGET business days for the ECB series and pegs on an ECB currency, every day otherwise, never for a USD peg). Present only on a closed-surface fiat cross.
              * @enum {string}
              */
             fx_resolution?: "hourly" | "daily";
+            /**
+             * Format: date
+             * @description The day the bound daily reference rate is for (on a fiat/fiat cross, the older leg's). Present exactly when the rate is a daily central-bank reference rate, together with `fx_rate_kind` and `fx_confidence`; a currency with no published rate for a recent enough day is withheld (`fx_leg_unavailable`), never converted at a stand-in.
+             */
+            fx_value_date?: string;
+            /**
+             * @description How the bound daily rate is set: `reference` (a central-bank reference rate), `peg` (an official fixed exchange rate) or `official_dual_rate` (the official rate of a currency that also trades at a parallel-market rate; the parallel rate is not served). On a fiat/fiat cross, the less exact leg's. Present with `fx_value_date`.
+             * @enum {string}
+             */
+            fx_rate_kind?: "reference" | "peg" | "official_dual_rate";
+            /**
+             * @description `disputed` when the published reference rates for the currency disagree materially and the served one is the policy's choice among them; on a fiat/fiat cross, when either leg is. Present with `fx_value_date`.
+             * @enum {string}
+             */
+            fx_confidence?: "normal" | "disputed";
             /** @description The USD price a closed-surface USD-anchored fiat cross converted: `price` × `fx_rate` equals the served price up to its rendering (15 fractional digits, more for a very small rate, trailing zeros trimmed), and `observed_at` is the served `observed_at`. */
             usd_leg?: {
                 /** @description Decimal string. Never JSON number. */

@@ -367,6 +367,11 @@ type PriceSnapshot struct {
 	FXSource string `json:"fx_source,omitempty"`
 	// FXResolution is "hourly" or "daily": the grain of the bound fixing.
 	FXResolution string `json:"fx_resolution,omitempty"`
+	// FXValueDate, FXRateKind and FXConfidence label a daily reference rate (forex.primary = frankfurter): the day the rate is
+	// for and its fx_source_policy kind and confidence. Absent under the hourly vendor.
+	FXValueDate  string `json:"fx_value_date,omitempty"`
+	FXRateKind   string `json:"fx_rate_kind,omitempty"`
+	FXConfidence string `json:"fx_confidence,omitempty"`
 	// USDLeg is the USD price a closed cross converted.
 	USDLeg *USDLeg `json:"usd_leg,omitempty"`
 
@@ -1291,9 +1296,9 @@ func (s *Server) preferUSDAnchoredBasis(ctx context.Context, asset, quote canoni
 
 // convertAtFixing composes a USD price with a bound fixing in exact rationals (invariant 1).
 // observed_at stays the USD leg's; the fixing's own time is fx_as_of.
-func convertAtFixing(usd PriceSnapshot, usdSources []string, quote canonical.Asset, b timescale.FXFixingBinding) (PriceSnapshot, bool) {
+func convertAtFixing(usd PriceSnapshot, usdSources []string, quote canonical.Asset, b fxLeg) (PriceSnapshot, bool) {
 	usdRat, okU := new(big.Rat).SetString(usd.Price)
-	rate, okR := fixingRate(b)
+	rate, okR := fixingRate(b.FXFixingBinding)
 	if !okU || !okR {
 		return PriceSnapshot{}, false
 	}
@@ -1305,6 +1310,7 @@ func convertAtFixing(usd PriceSnapshot, usdSources []string, quote canonical.Ass
 	out.Price = formatCrossRate(new(big.Rat).Mul(usdRat, rate))
 	asOf := WireTime(b.BarEnd)
 	out.FXRate, out.FXAsOf, out.FXSource, out.FXResolution = b.RateUSD, &asOf, b.Source, b.Resolution
+	b.basis.stamp(&out)
 	out.USDLeg = &USDLeg{Price: usd.Price, ObservedAt: usd.ObservedAt, Sources: usdSources}
 	return out, true
 }
@@ -1330,7 +1336,7 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 		if code == "USD" {
 			return big.NewRat(1, 1), true
 		}
-		return fixingRate(bound[code])
+		return fixingRate(bound[code].FXFixingBinding)
 	}
 	rateAsset, okA := rateOf(asset.Code)
 	rateQuote, okQ := rateOf(quote.Code)
@@ -1339,6 +1345,7 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 	}
 	var sources []string
 	var asOf time.Time
+	var basis *fxBasis
 	resolution, stale := timescale.FXResolutionHourly, false
 	for _, t := range tickers {
 		b := bound[t]
@@ -1349,21 +1356,21 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 		if b.Resolution == timescale.FXResolutionDaily {
 			resolution = timescale.FXResolutionDaily
 		}
-		stale = stale || fxFixingStale(e, b)
+		basis = mergeBasis(basis, b.basis)
+		stale = stale || fxFixingStale(e, b.FXFixingBinding)
 	}
 	wireAsOf := WireTime(asOf)
-	return fallbackResult{
-		snap: PriceSnapshot{
-			AssetID:      asset.String(),
-			Quote:        quote.String(),
-			Price:        formatCrossRate(new(big.Rat).Quo(rateQuote, rateAsset)),
-			PriceType:    PriceTypeReferenceRate,
-			ObservedAt:   wireAsOf,
-			FXAsOf:       &wireAsOf,
-			FXResolution: resolution,
-		},
-		sources: sources, triangulated: true, ok: true, stale: stale,
+	snap := PriceSnapshot{
+		AssetID:      asset.String(),
+		Quote:        quote.String(),
+		Price:        formatCrossRate(new(big.Rat).Quo(rateQuote, rateAsset)),
+		PriceType:    PriceTypeReferenceRate,
+		ObservedAt:   wireAsOf,
+		FXAsOf:       &wireAsOf,
+		FXResolution: resolution,
 	}
+	basis.stamp(&snap)
+	return fallbackResult{snap: snap, sources: sources, triangulated: true, ok: true, stale: stale}
 }
 
 // tryUSDAnchoredFiatCross prices a NON-fiat asset in any fiat with an FX rate: price(asset, USD) x rate_usd[CCY] (ADR-0051); the tip's
