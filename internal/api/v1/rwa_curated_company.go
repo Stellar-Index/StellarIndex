@@ -39,7 +39,7 @@ const (
 )
 
 const (
-	rwaCuratedSubclassUnmatchedReason = "a subclass is the curator's own label over its private list; no stable identity binds it to verified assets"
+	rwaCuratedSubclassUnmatchedReason = "a subclass is the curator's own label; no stable identity binds it to verified assets"
 	rwaCuratedCompanyUnmatchedReason  = "no reviewed row binds this curator label to an issuer account or contract"
 )
 

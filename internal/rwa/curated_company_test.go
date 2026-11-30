@@ -12,7 +12,7 @@ import (
 // Every reviewed row names its evidence and only well-formed identities, and no identity is credited to two companies:
 // one verified figure must never be set beside two curator rows.
 func TestCuratedCompanyMatches_AreReviewedIdentities(t *testing.T) {
-	owner := map[string]string{}
+	boundTo := map[string]string{}
 	labels := map[string]bool{}
 	for _, m := range CuratedCompanyMatches() {
 		if m.Label == "" || m.Reason == "" {
@@ -36,10 +36,10 @@ func TestCuratedCompanyMatches_AreReviewedIdentities(t *testing.T) {
 			}
 		}
 		for _, id := range append(append([]string(nil), m.Issuers...), m.Contracts...) {
-			if prev, ok := owner[id]; ok {
+			if prev, ok := boundTo[id]; ok {
 				t.Errorf("%s is bound to both %s and %s", id, prev, m.Label)
 			}
-			owner[id] = m.Label
+			boundTo[id] = m.Label
 		}
 	}
 }
