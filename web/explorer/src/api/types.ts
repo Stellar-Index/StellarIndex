@@ -755,7 +755,8 @@ export interface paths {
          *     4. Fiat-vs-fiat cross-rate when both sides are `fiat:` typed
          *        (e.g. `?asset=fiat:EUR&quote=fiat:USD`), from the vendor FX
          *        fixings bound to the current minute (`/v1/price/tip`: the
-         *        live forex snapshot). Computed as
+         *        live forex snapshot, or under daily reference rates the
+         *        newest one in force). Computed as
          *        `rate_usd[Y] / rate_usd[X]`. Returned with
          *        `price_type: reference_rate` and `flags.triangulated=true`
          *        since the value is derived from reference rates rather than
@@ -855,7 +856,9 @@ export interface paths {
          *     unavailable", omitted and listed as withheld on
          *     `/v1/price/batch`. A failed FX read is a 503
          *     `price-unavailable`, and the batch row is omitted without being
-         *     listed. `/v1/price/tip` keeps the live rate.
+         *     listed. `/v1/price/tip` keeps the live rate, or under daily
+         *     reference rates the newest one in force, labelled with
+         *     `fx_value_date`, `fx_rate_kind` and `fx_confidence`.
          */
         get: operations["getPrice"];
         put?: never;
@@ -949,7 +952,12 @@ export interface paths {
          *     `price_type: reference_rate`. Since `flags.stale` cannot be set
          *     here, a snapshot rate older than 76 h is a `price-withheld` 404
          *     with `reason: fx_leg_unavailable`, as `/v1/price` answers when no
-         *     fixing binds within the same bound.
+         *     fixing binds within the same bound. Under daily reference rates
+         *     a fiat/fiat pair, and a non-fiat asset in a non-USD fiat,
+         *     convert at the newest daily rate in force, carry
+         *     `fx_value_date`, `fx_rate_kind` and `fx_confidence`, and a
+         *     currency with none is a `price-withheld` 404 with
+         *     `reason: fx_leg_unavailable`.
          */
         get: operations["getPriceTip"];
         put?: never;
@@ -15128,7 +15136,7 @@ export interface components {
              * @description Present only with `truncated: true`. Every trade after this instant is in the value; trades at or before it may be missing. With stablecoin-proxy legs, or the legs of a triangulated composite, it is the newest of the capped legs' cut-off points.
              */
             covered_from?: string;
-            /** @description Decimal string, quote units per 1 USD. Present only on a closed-surface USD-anchored fiat cross (`/v1/price`, `/v1/price/batch`, SEP-40): the FX fixing the USD leg was converted at, verbatim. The fixing is the row that took effect last at or before the USD bucket's end minus 3 h, within the lookback (76 h for an hourly bar, 124 h for a daily reference rate, which takes effect once settled), so the answer is the same whenever and wherever it is read. `/v1/price/tip` converts at the live rate and omits it. */
+            /** @description Decimal string, quote units per 1 USD. Present only on a closed-surface USD-anchored fiat cross (`/v1/price`, `/v1/price/batch`, SEP-40): the FX fixing the USD leg was converted at, verbatim. The fixing is the row that took effect last at or before the USD bucket's end minus 3 h, within the lookback (76 h for an hourly bar, 124 h for a daily reference rate, which takes effect once settled), so the answer is the same whenever and wherever it is read. `/v1/price/tip` converts at the live rate (under daily reference rates, the newest one in force) and omits it. */
             fx_rate?: string;
             /**
              * Format: date-time
