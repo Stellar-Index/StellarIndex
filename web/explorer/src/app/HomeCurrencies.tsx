@@ -192,6 +192,14 @@ export function HomeCurrencies() {
                   declared peg
                 </div>
               )}
+              {row?.price_type === 'reference_rate' && (
+                <div
+                  className="text-ink-muted text-[11px] tracking-wider uppercase"
+                  title="FX reference rate published by a rates provider — not an average of trades"
+                >
+                  reference rate
+                </div>
+              )}
               {row && (
                 <div className="flex items-baseline justify-between gap-2">
                   <span

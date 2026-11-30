@@ -825,7 +825,7 @@ describe('RWAView — contract arm', () => {
     );
 
     // A stated refusal: "we will not" must read differently from "we forgot".
-    await screen.findAllByTitle(/nothing binds a contract address/);
+    await screen.findAllByTitle(/no reviewed binding ties its address/);
     absent('$1.32M');
     atLeast('$1.28M', 1);
   });

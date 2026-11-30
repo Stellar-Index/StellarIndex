@@ -68,6 +68,8 @@ func TestIsOnChain_Partition(t *testing.T) {
 		"chainlink": true,
 		// fund NAV vendor API
 		"tiingo": true,
+		// issuer NAV APIs
+		"spiko": true, "etherfuse": true,
 	}
 	for name := range Registry {
 		got := IsOnChain(name)

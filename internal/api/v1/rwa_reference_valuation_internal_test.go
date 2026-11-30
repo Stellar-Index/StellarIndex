@@ -271,6 +271,10 @@ func TestRWAReferenceDropActors_CoverEveryStatusARowCanCarry(t *testing.T) {
 		RWAPremiumReferenceExpired:     {},
 		RWAPremiumReferenceNotPositive: {},
 		RWAReferenceValuationNoSupply:  {},
+		// An issuer NAV 3x or more from the token's listing price.
+		RWAPremiumReferenceOutsideListingBound: {},
+		// A listing-corroborated contract feed with no usable listing price to check it.
+		RWAPremiumReferenceUncorroborated: {},
 		// An operator exclusion covering the reading's source.
 		RWAPremiumReferenceSourceExcluded: {},
 		// A declared ISIN contradicting the constant-NAV table.

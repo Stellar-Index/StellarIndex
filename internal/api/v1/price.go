@@ -84,8 +84,9 @@ const (
 	// PriceWithheldManipulationGuard: the serving-sanity guard could not validate the bucket at
 	// the requested instant ([ErrPriceAtGuarded]).
 	PriceWithheldManipulationGuard PriceWithheldReason = "manipulation_guard"
-	// PriceWithheldFXLeg: a closed-bucket fiat cross found no vendor FX fixing in the lookback.
-	// The live rate is no substitute: the closed answer would depend on when it was read.
+	// PriceWithheldFXLeg: a closed-bucket fiat cross found no vendor FX fixing in the lookback, or the tip's fiat/fiat cross
+	// found its forex snapshot past the same bound. The live rate is no substitute on a closed answer, which would depend on
+	// when it was read.
 	PriceWithheldFXLeg PriceWithheldReason = "fx_leg_unavailable"
 	// PriceWithheldDecimalsMismatch: asset payloads only. A successful decimals read contradicts the scale the market
 	// price was normalised on, so the per-whole-token figure would be off by a power of ten.
@@ -253,8 +254,8 @@ func priceWithheldWording(pair string, reason PriceWithheldReason) (title, detai
 				" and no clean bucket falls within the lookback, so no price is published"
 	case PriceWithheldFXLeg:
 		return "Price withheld — FX leg unavailable",
-			"no FX fixing binds " + pair + " at the bucket's close within the lookback, so no converted price is published" +
-				" — /v1/price/tip converts at the live rate"
+			"no FX rate for " + pair + " is recent enough to serve (a closed bucket binds a vendor fixing at its close within the" +
+				" lookback; /v1/price/tip needs a live forex snapshot within the same bound), so no converted price is published"
 	case PriceWithheldSourceExcluded:
 		return "Price withheld — contributing source excluded",
 			"the latest price for " + pair + " includes, or may include, a source an operator has excluded" +
@@ -301,6 +302,11 @@ func mustParseAsset(s string) canonical.Asset {
 	return a
 }
 
+// PriceTypeReferenceRate labels a fiat/fiat cross, as price_authority reference_rate labels a fiat listing row: a vendor's FX
+// reference rates divided, never a volume-weighted average of trades, so never "vwap". A cross whose rate is past the age bound
+// is withheld (fx_leg_unavailable) or flagged stale, never served unflagged.
+const PriceTypeReferenceRate = "reference_rate"
+
 // PriceSnapshot is the neutral shape returned by [PriceReader]; the handler wraps it in [Envelope].
 type PriceSnapshot struct {
 	// AssetID + Quote canonical strings match the request parameters.
@@ -311,7 +317,7 @@ type PriceSnapshot struct {
 	// Computed by the reader from the underlying trade or CAGG row.
 	Price string `json:"price"`
 
-	// PriceType is one of "vwap", "twap", "last_trade", "peg"; the reader picks the best available
+	// PriceType is one of "vwap", "twap", "last_trade", "peg", [PriceTypeReferenceRate]; the reader picks the best available
 	// (VWAP > TWAP > last_trade). "peg" is the ONLY non-observation: the operator's standing 1:1
 	// declaration, served when the direct fiat:USD read AND the XLM cross both missed.
 	PriceType string `json:"price_type"`
@@ -1351,7 +1357,7 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 			AssetID:      asset.String(),
 			Quote:        quote.String(),
 			Price:        formatCrossRate(new(big.Rat).Quo(rateQuote, rateAsset)),
-			PriceType:    "vwap",
+			PriceType:    PriceTypeReferenceRate,
 			ObservedAt:   wireAsOf,
 			FXAsOf:       &wireAsOf,
 			FXResolution: resolution,
@@ -1908,8 +1914,8 @@ func (s *Server) declaredPegSnapshot(asset, quote canonical.Asset) PriceSnapshot
 
 // tryFiatCrossRate synthesises a fiat-vs-fiat price from the CurrenciesReader's USD-base snapshot, the last resort (rate_usd[X] is "1 USD
 // = N X", so 1 X in Y = rate_usd[Y] / rate_usd[X]).
-// PriceType is "vwap" (the forex feed is volume-weighted); ok=false when a side isn't fiat, the reader is cold, or a rate is missing or
-// zero. A rate an exclusion covers withholds the cross (err).
+// PriceType is [PriceTypeReferenceRate]; ok=false when a side isn't fiat, the reader is cold, or a rate is missing or zero. A rate an
+// exclusion covers, or one older than [Server.fxCrossMaxAge], withholds the cross (err): the tip has no stale flag to carry it.
 func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.Asset) (PriceSnapshot, []string, bool, error) {
 	if asset.Type != canonical.AssetFiat || quote.Type != canonical.AssetFiat {
 		return PriceSnapshot{}, nil, false, nil
@@ -1962,7 +1968,7 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 	// [Cache.Latest] never expires, so without this bound a forex outage would serve the last fetch
 	// forever. observedAt is the older leg's, so one check covers a dead worker and a held ticker.
 	if fxCrossStale(observedAt, s.fxCrossMaxAge) {
-		return PriceSnapshot{}, nil, false, nil
+		return PriceSnapshot{}, nil, false, newPriceWithheld(PriceWithheldFXLeg)
 	}
 	// Exact big.Rat, not float64 (ADR-0003); each float64 rate goes via its shortest round-trip decimal.
 	rateQuoteRat, okQ := new(big.Rat).SetString(strconv.FormatFloat(rateQuote, 'f', -1, 64))
@@ -1979,7 +1985,7 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 		AssetID:    asset.String(),
 		Quote:      quote.String(),
 		Price:      priceStr,
-		PriceType:  "vwap",
+		PriceType:  PriceTypeReferenceRate,
 		ObservedAt: WireTime(observedAt),
 	}, sources, true, nil
 }

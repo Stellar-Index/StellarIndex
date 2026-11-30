@@ -667,16 +667,33 @@ and the section below.
 ### Contract-issued members are refused by name
 
 A contract member has a supply from the certified lake and its own declared
-decimals, and is still **not** reference-valued. Nothing binds a contract
-**address** to an oracle feed.
+decimals, and is **not** reference-valued on an oracle unless a reviewed
+binding ties its exact **address** to a feed. Three do: XAUm (`rwa:XAUm`),
+deJTRSY (`rwa:deJTRSY`) and deJAAA (`rwa:deJAAA`), each RedStone's per-token
+value of that contract's own token, served as
+`definition.bound_contract_instruments[].feed`. Such a row follows the oracle
+arm's rules (labelled stale at 72 hours, refused past 7 days, refused when the
+oracle read did not answer) and is refused as `reference_outside_listing_bound`
+when the feed sits outside the served guard's band of the address's own listing
+price, which catches a unit slip such as an ounce value on a gram token. XAUm
+has no other check, so with no usable listing price it is refused as
+`reference_uncorroborated`. Every bound feed, classic or contract, is read from
+one pinned oracle (RedStone); another publisher of the same code, such as
+Chainlink's XAUm rate, is ignored. A feed-bound contract is also the only kind
+of contract member `/v1/rwa/history` can value, on the feed's daily closes,
+under the same listing check, the same scam tags re-read at each build, and the
+point-in-time supply choice (held balances above the flow-log net make the
+series `supply_incomplete`). The others are counted there as
+`contract_not_bound`. Days under an operator source exclusion are dropped from
+the series for every member.
 
-The available join is refused deliberately. A contract admitted on
+For every other contract the available join is refused deliberately. A contract admitted on
 `contract_oracle_rwa_feed` got in on its self-authored SEP-41 symbol, and
 pricing by it is the code-keyed join
 [this whole section refuses](#the-binding-is-on-the-pair-never-on-the-code),
 with a *weaker* key. The [curated contract set](#c4--real-world-instrument)
-records instrument and class rather than a feed, and the funds bound there have
-no oracle feed to bind to.
+records a feed only where one prices that exact address; the other funds bound
+there have no oracle feed to bind to.
 
 So a row nothing else priced carries `reference_contract_not_bound`, its own
 status and not the `reference_not_bound` that names a `(code, issuer)` pair a
@@ -702,7 +719,8 @@ served reference carries a `provenance`:
 | `provenance` | what it values | what it rests on |
 |---|---|---|
 | `oracle_instrument_nav` | the **instrument** | an oracle's published valuation, plus the issuer's domain-bound declaration that one token is one unit of it |
-| `fund_nav` | the **fund share** | the fund's own SEC-reported daily NAV per share, relayed by Tiingo, for a token bound on the exact `(code, issuer)`; taken only when no oracle binding exists, and ahead of any listing price or prospectus NAV |
+| `issuer_nav_api` | the **fund share** | the NAV per share the issuer publishes through its own keyless API (Spiko, Etherfuse), for a token bound on its exact contract address or `(code, issuer)` in `internal/rwa/issuer_nav.go`, converted to dollars at the served FX rate; taken only when no oracle binding exists, ahead of any fund NAV, listing price or prospectus NAV |
+| `fund_nav` | the **fund share** | the fund's own SEC-reported daily NAV per share, relayed by Tiingo, for a token bound on the exact `(code, issuer)`; taken only when no oracle binding or issuer NAV exists, and ahead of any listing price or prospectus NAV |
 | `listing_platform_price` | the **token** | a listing platform's aggregate of what the token trades at on the venues it tracks |
 | `prospectus_constant_nav` | the **share class** | the issuer's published NAV for a constant-NAV share class, bound on the exact `(code, issuer)`; taken only when no oracle binding, fund NAV or usable listing price exists |
 | `curator_uploaded_price` | the **token** | a curator's uploaded price per token. Curated rows are served apart, in `curated_assets`, and never enter `summary.reference_valuation` |
@@ -725,6 +743,38 @@ Monday's NAV lands. A fund NAV older than five calendar days is refused as
 `reference_expired`. When a row carries an oracle NAV and its fund's own NAV is
 also fresh, the oracle figure is served and `nav_disagreement: true` marks a
 gap of more than half a cent; the values are never swapped.
+
+**An issuer NAV is the primary source, read from the issuer.** Spiko's
+`/net-asset-values/{symbol}` is struck once per business day for the class
+currency (EUR, USD, GBP, CHF); `as_of` is that valuation day. Etherfuse's
+`tokenPriceDecimal` accrues continuously in the bond's own currency (MXN, EUR,
+GBP, BRL, USD, KRW); `as_of` is its `calculatedAt`. `issuer_nav` carries the
+published figure, its currency, the endpoint and the FX rate and date used, so
+`value_usd` = supply × `issuer_nav.value` × `fx_rate_usd`. It ranks **below**
+the oracle arm because the on-chain oracle relays the same issuer figure with a
+ledger timestamp and is the only class a premium may be measured against; where
+both exist the oracle figure is served and the issuer NAV, if it differs by more
+than 0.5% in dollars, sets `nav_disagreement`; a non-dollar NAV is compared only
+through an FX rate dated within a day of the oracle push, since a week's move in
+the peso or the real alone exceeds 0.5%. It is served `stale: true` when more
+than one weekday lies between its day and today (a Friday NAV is current through
+Monday, with one holiday more), refused as `reference_expired` past five days,
+and refused as `reference_not_usd_denominated` when its currency has no FX rate
+younger than six days: never converted at an old rate. One threshold governs a
+bound row: once its series leaves the 7-day oracle-stream window it is refused as
+`no_reference_feed`, never handed to the listing price; only an oracle read that
+did not answer leaves it to the lower arms. A NAV is bounded twice: the poller
+refuses one more than 20% from the series' previous recorded NAV (the funds are
+money-market and short sovereign-bond funds moving well under 1% a day; 20% still
+refuses a slipped decimal), and the API refuses one outside 1/3x to 3x of the
+token's listing price (`reference_outside_listing_bound`), which covers the first
+NAV after a restart, when the poller has no previous one. A row dated in the
+future is never recorded. A bond past its `endOfLifeAt` has matured: the poller
+records no NAV for it although the API still lists a redemption price. No premium
+is published against an issuer NAV (`reference_is_an_issuer_nav`): the FX
+conversion's timing would read as a market finding. The issuer's own Stellar
+supply (Etherfuse publishes one per chain; Spiko's `/totals` is not split by
+network) is a metric beside our on-chain supply, never a replacement for it.
 
 `summary.reference_valuation.provenances` lists the distinct kinds in the
 total, and the basis prose is **derived from the rows that contributed**.

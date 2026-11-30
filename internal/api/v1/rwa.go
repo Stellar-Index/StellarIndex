@@ -313,6 +313,8 @@ type RWABoundContractInstrument struct {
 	ContractID string `json:"contract_id"`
 	Instrument string `json:"instrument"`
 	Class      string `json:"class"`
+	// Feed is the oracle feed (canonical `rwa:` form) bound to this exact address; absent when none is.
+	Feed string `json:"feed,omitempty"`
 }
 
 // rwaBoundContractInstruments projects the curated contract set (internal/rwa) onto the wire type.
@@ -320,9 +322,11 @@ func rwaBoundContractInstruments() []RWABoundContractInstrument {
 	src := rwa.ContractInstrumentBindings()
 	out := make([]RWABoundContractInstrument, 0, len(src))
 	for _, b := range src {
-		out = append(out, RWABoundContractInstrument{
-			ContractID: b.ContractID, Instrument: b.Instrument, Class: b.Class,
-		})
+		row := RWABoundContractInstrument{ContractID: b.ContractID, Instrument: b.Instrument, Class: b.Class}
+		if b.Feed != "" {
+			row.Feed = "rwa:" + b.Feed
+		}
+		out = append(out, row)
 	}
 	return out
 }
@@ -1791,7 +1795,7 @@ func rwaReferenceProvenanceProse(provenances []string) string {
 		strings.Join(kinds, "")
 }
 
-var rwaReferenceKindCount = map[int]string{2: "TWO", 3: "THREE", 4: "FOUR"}
+var rwaReferenceKindCount = map[int]string{2: "TWO", 3: "THREE", 4: "FOUR", 5: "FIVE"}
 
 // rwaReferenceProvenanceProseOrder is every provenance a verified row can carry into the summary
 // total, in basis order. Curated rows never enter that total, so the curator provenance is absent.
@@ -1800,6 +1804,11 @@ var rwaReferenceProvenanceProseOrder = []struct{ provenance, prose string }{
 		"of the BACKING is worth, multiplied by the tokens in circulation, resting on the issuer's own domain-bound " +
 		"declaration that one token is one unit of that instrument. On those rows nobody was seen paying it: it is an " +
 		"assertion about the value of the backing, and no gate on this platform can corroborate an assertion. "},
+	{RWAReferenceIssuerNAV, "Issuer-NAV rows (`provenance: issuer_nav_api`) are the net asset value per share the issuer itself publishes " +
+		"through its own API, for a token bound on its exact contract address or (code, issuer), converted to dollars at the " +
+		"served FX rate (`issuer_nav`) and multiplied by the tokens in circulation. It is the issuer's own statement, dated " +
+		"the day it values (`as_of`); nobody independent measured it. No premium is published against it, because the FX " +
+		"conversion's timing would read as a market finding. "},
 	{RWAReferenceFundNAV, "Fund-NAV rows (`provenance: fund_nav`) are the net asset value per share a registered fund publishes daily, " +
 		"relayed by a market-data vendor, for a token bound on the exact (code, issuer) as one share of that fund, " +
 		"multiplied by the tokens in circulation. It is the fund's own statement of its value, published to the cent " +

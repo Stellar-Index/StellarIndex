@@ -247,14 +247,14 @@ func TestRWAReduceFeedSeries_RefusesNonOracleAndNonPositive(t *testing.T) {
 
 // TestRWAReduceFeedSeries_TieBreaksOnSourceName keeps the pick from
 // depending on map iteration order when two publishers cover the same
-// number of days.
+// number of days. iBENJI: a bound feed is pinned to one source, so only an unbound code has two.
 func TestRWAReduceFeedSeries_TieBreaksOnSourceName(t *testing.T) {
 	rows := []timescale.OracleDayPoint{
-		oracleDay("redstone", "GILTS", 1, 100000000, 8),
-		oracleDay("band", "GILTS", 1, 200000000, 8),
+		oracleDay("redstone", "iBENJI", 1, 100000000, 8),
+		oracleDay("band", "iBENJI", 1, 200000000, 8),
 	}
 	for i := 0; i < 50; i++ {
-		if s := rwaReduceFeedSeries(rows)["GILTS"]; s.source != "band" {
+		if s := rwaReduceFeedSeries(rows)["iBENJI"]; s.source != "band" {
 			t.Fatalf("source = %q on run %d, want band every time", s.source, i)
 		}
 	}

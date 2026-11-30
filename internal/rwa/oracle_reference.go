@@ -20,7 +20,12 @@ type instrumentBinding struct {
 	Issuer string
 	// Feed is the ADR-0028 instrument code, spelled as [canonical.KnownRWACodes] spells it.
 	Feed string
+	// Source is the one oracle whose rows for Feed are read; another publisher of the same code is ignored.
+	Source string
 }
+
+// FeedSourceRedStone is the oracle every current binding reads.
+const FeedSourceRedStone = "redstone"
 
 // etherfuseIssuer issues the Stablebond line. Its SEP-1 declares CETES, USTRY and TESOURO
 // as bonds and the directory attributes it to Etherfuse; all three are price-proved against
@@ -41,18 +46,49 @@ const franklinTempletonIssuer = "GBHNGLLIE3KWGKCHIKMHJ5HVZHYIK7WTBE4QF5PLAKL4CJG
 // evidence grade is stated per entry so it travels with the row a reviewer reads.
 var instrumentBindings = []instrumentBinding{
 	// Price-proved against the token's own SDEX VWAP — see etherfuseIssuer.
-	{Code: "CETES", Issuer: etherfuseIssuer, Feed: "CETES"},
-	{Code: "USTRY", Issuer: etherfuseIssuer, Feed: "USTRY"},
-	{Code: "TESOURO", Issuer: etherfuseIssuer, Feed: "TESOURO"},
+	{Code: "CETES", Issuer: etherfuseIssuer, Feed: "CETES", Source: FeedSourceRedStone},
+	{Code: "USTRY", Issuer: etherfuseIssuer, Feed: "USTRY", Source: FeedSourceRedStone},
+	{Code: "TESOURO", Issuer: etherfuseIssuer, Feed: "TESOURO", Source: FeedSourceRedStone},
 	// WEAKER: attribution-only; no Stellar market price corroborates it. Challenge first.
-	{Code: "USDY", Issuer: ondoIssuer, Feed: "USDY"},
+	{Code: "USDY", Issuer: ondoIssuer, Feed: "USDY", Source: FeedSourceRedStone},
 	// WEAKER per row: same account evidence, but no Stellar market price.
-	{Code: "GILTS", Issuer: etherfuseIssuer, Feed: "GILTS"},
-	{Code: "KTB", Issuer: etherfuseIssuer, Feed: "KTB"},
+	{Code: "GILTS", Issuer: etherfuseIssuer, Feed: "GILTS", Source: FeedSourceRedStone},
+	{Code: "KTB", Issuer: etherfuseIssuer, Feed: "KTB", Source: FeedSourceRedStone},
 	// WEAKEST GRADE and largest figure: challenge first. No market price, and a pegged 1.00
 	// feed cannot prove itself the way a drifting one does. Twenty-six BENJI assets exist on
 	// lookalike domains; binding on the pair is what keeps them out.
-	{Code: "BENJI", Issuer: franklinTempletonIssuer, Feed: "BENJI"},
+	{Code: "BENJI", Issuer: franklinTempletonIssuer, Feed: "BENJI", Source: FeedSourceRedStone},
+}
+
+// feedSourceIndex pins each bound feed code to its one source, across the classic and contract tables; a code bound to two
+// sources, or to none, fails at init.
+var feedSourceIndex = func() map[string]string {
+	m := map[string]string{}
+	pin := func(feed, source string) {
+		if source == "" {
+			panic("rwa: feed " + feed + " is bound without a source")
+		}
+		if prev, ok := m[feed]; ok && prev != source {
+			panic("rwa: feed " + feed + " is bound to two sources")
+		}
+		m[feed] = source
+	}
+	for _, b := range instrumentBindings {
+		pin(b.Feed, b.Source)
+	}
+	for _, b := range contractInstruments {
+		if b.Feed != "" {
+			pin(b.Feed, b.FeedSource)
+		}
+	}
+	return m
+}()
+
+// FeedSource returns the one source a bound feed code is read from; pinned is false for a code no binding names, which no
+// row is ever valued on.
+func FeedSource(feed string) (source string, pinned bool) {
+	source, pinned = feedSourceIndex[feed]
+	return source, pinned
 }
 
 // bindingIndex is instrumentBindings keyed for lookup. Built once; the

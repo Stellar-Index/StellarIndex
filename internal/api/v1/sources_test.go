@@ -215,8 +215,9 @@ func TestSources_EveryRegistryNameClassified(t *testing.T) {
 		"binance": true, "kraken": true, "bitstamp": true, "coinbase": true, "poloniex_via_btc": true, // CEX
 		"massive": true, "exchangeratesapi": true, "ecb": true, // FX
 		"coingecko": true, "coinmarketcap": true, "cryptocompare": true, "coingecko_daily": true, // aggregators
-		"chainlink": true, // EVM oracle, read off-chain
-		"tiingo":    true, // fund NAV vendor
+		"chainlink": true,                    // EVM oracle, read off-chain
+		"tiingo":    true,                    // fund NAV vendor
+		"spiko":     true, "etherfuse": true, // issuer NAV APIs
 	}
 	for name := range external.Registry {
 		if !sourcenet.Known(name) && !offChain[name] {

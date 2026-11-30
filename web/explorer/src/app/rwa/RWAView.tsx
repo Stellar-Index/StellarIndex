@@ -148,7 +148,7 @@ const PREMIUM_REASON: Record<string, string> = {
 const REFERENCE_VALUE_REASON: Record<string, string> = {
   ...PREMIUM_REASON,
   reference_contract_not_bound:
-    'This token is issued by a contract, and nothing binds a contract address to an oracle feed. The only available join is the symbol the contract declares about itself, and pricing a token by a self-declared ticker is exactly what this page refuses to do with a code.',
+    'This token is issued by a contract, and no reviewed binding ties its address to an oracle feed. The only available join is the symbol the contract declares about itself, and pricing a token by a self-declared ticker is exactly what this page refuses to do with a code.',
   supply_unavailable:
     'An independent valuation of the instrument exists, but no circulating-supply reading does, so there is no float to value.',
   reference_not_positive:
@@ -245,6 +245,8 @@ const FUNNEL_DROP_PROSE: Record<string, string> = {
   reference_not_usd_denominated: 'The feed is quoted in a reserve asset',
   no_reference_feed: 'Bound, but no oracle is publishing it',
   reference_expired: 'The feed has been silent for over a week',
+  reference_outside_listing_bound: 'The value is 3x away from the listing price',
+  reference_uncorroborated: 'No listing price to check the feed against',
   reference_not_positive: 'The oracle published a non-positive value',
   supply_unavailable: 'No circulating-supply reading',
   ...REFUSAL_PROSE,
@@ -1270,10 +1272,11 @@ function oracleOnly(provenances: ReferenceProvenances): boolean {
 
 /** The value-of-backing definition once the total mixes provenances. */
 const MIXED_REFERENCE_PROSE =
-  "the published reference value of one unit — an oracle's valuation of the underlying instrument, the fund's own published NAV per share, a listing platform's price for the token, or the NAV the fund's prospectus fixes, depending on the row";
+  "the published reference value of one unit — an oracle's valuation of the underlying instrument, the NAV per share the issuer publishes through its own API, the fund's own published NAV per share, a listing platform's price for the token, or the NAV the fund's prospectus fixes, depending on the row";
 
 const PROVENANCE_SOURCE_PROSE: Record<string, string> = {
   oracle_instrument_nav: 'oracle feeds',
+  issuer_nav_api: 'NAVs the issuer publishes through its own API',
   fund_nav: 'fund NAVs published to the cent',
   listing_platform_price: 'listing-platform prices for the token',
   prospectus_constant_nav: 'constant NAV fixed by the fund’s prospectus',
@@ -2153,6 +2156,8 @@ function referenceValueWhose(ref: RWAAsset['reference']): string {
       return 'the NAV fixed by the fund’s prospectus';
     case 'fund_nav':
       return `the fund’s published NAV per share (via ${ref.source})`;
+    case 'issuer_nav_api':
+      return `${issuerNAVWhose(ref)} NAV per share as it publishes it${ref.issuer_nav && ref.issuer_nav.currency !== 'USD' ? `, ${ref.issuer_nav.value} ${ref.issuer_nav.currency} converted at ${ref.issuer_nav.fx_rate_usd ?? '?'} USD` : ''}`;
     case 'listing_platform_price':
       return `${ref.source}’s price for the token`;
     default:
@@ -2171,11 +2176,18 @@ function referenceCaption(ref: NonNullable<RWAAsset['reference']>): string {
   switch (ref.provenance) {
     case 'prospectus_constant_nav':
       return 'prospectus NAV';
+    case 'issuer_nav_api':
+      return `${issuerNAVWhose(ref)} NAV of ${ref.as_of.slice(0, 10)}`;
     case 'listing_platform_price':
       return `${ref.source}’s price for the token`;
     default:
       return ref.source;
   }
+}
+
+/** The issuer an issuer-NAV row names, by its credit (the vendor name) rather than the source key. */
+function issuerNAVWhose(ref: NonNullable<RWAAsset['reference']>): string {
+  return `${ref.credit ?? ref.source}’s`;
 }
 
 function ReferenceCell({ asset }: { asset: RWAAsset }) {
@@ -2191,7 +2203,11 @@ function ReferenceCell({ asset }: { asset: RWAAsset }) {
         {ref.stale && (
           <span
             className="text-ink-muted ml-1"
-            title="Older than 72 hours — the longest ordinary gap between two strikes of a real-world instrument's value. Shown, not withheld: a value struck last week is still the last one published."
+            title={
+              ref.provenance === 'issuer_nav_api'
+                ? 'More than one business day has passed since the NAV’s date with no newer NAV published, or the binding is past its review date. Shown, not withheld: past five days it is refused.'
+                : "Older than 72 hours — the longest ordinary gap between two strikes of a real-world instrument's value. Shown, not withheld: a value struck last week is still the last one published."
+            }
           >
             stale
           </span>

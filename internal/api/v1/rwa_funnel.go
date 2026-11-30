@@ -217,6 +217,8 @@ var rwaReferenceRefusalOrder = []string{
 	RWAPremiumReferenceNotUSD,
 	RWAPremiumNoReference,
 	RWAPremiumReferenceExpired,
+	RWAPremiumReferenceOutsideListingBound,
+	RWAPremiumReferenceUncorroborated,
 	RWAPremiumReferenceNotPositive,
 	RWAReferenceValuationNoSupply,
 	RWAReferenceValuationDecimalsUnknown,
@@ -236,7 +238,11 @@ var rwaReferenceDropActors = map[string]string{
 	RWAPremiumNoReference:          rwaActorOperator,
 	RWAPremiumReferenceUnavailable: rwaActorOperator,
 	RWAPremiumReferenceExpired:     rwaActorOperator,
-	RWAReferenceValuationNoSupply:  rwaActorOperator,
+	// The operator's: the issuer feed published a figure the listing price contradicts by 3x or more.
+	RWAPremiumReferenceOutsideListingBound: rwaActorOperator,
+	// The operator's: the listing read that is this feed's only check returned no usable price.
+	RWAPremiumReferenceUncorroborated: rwaActorOperator,
+	RWAReferenceValuationNoSupply:     rwaActorOperator,
 	// The operator's own kill switch on the reading's source.
 	RWAPremiumReferenceSourceExcluded: rwaActorOperator,
 	// The operator's: the constant-NAV binding must be re-read against the issuer's page and

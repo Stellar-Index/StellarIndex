@@ -19,7 +19,7 @@ import (
 
 func TestRedistributionBarred_RegistryFacts(t *testing.T) {
 	for src, want := range map[string]bool{
-		"coinmarketcap": true, "cryptocompare": true, "tiingo": true,
+		"coinmarketcap": true, "cryptocompare": true, "tiingo": true, "spiko": false, "etherfuse": false,
 		"coingecko": false, "reflector-dex": false, "not-registered": false,
 	} {
 		if got := external.RedistributionBarred(src); got != want {

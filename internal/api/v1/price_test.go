@@ -805,7 +805,7 @@ func TestPrice_FiatCrossRate_EURUSD(t *testing.T) {
 		t.Fatalf("status = %d, want 200 (fiat cross-rate fallback): %s", status, body)
 	}
 	// The digits past 1.086 depend on strconv.FormatFloat's shortest round-trip form.
-	checkBody(t, body, []string{`"asset_id":"fiat:EUR"`, `"quote":"fiat:USD"`, `"price_type":"vwap"`, `"triangulated":true`, `"price":"1.086`}, nil)
+	checkBody(t, body, []string{`"asset_id":"fiat:EUR"`, `"quote":"fiat:USD"`, `"price_type":"reference_rate"`, `"triangulated":true`, `"price":"1.086`}, nil)
 }
 
 // SDEX writes `native` and CEX writes `crypto:XLM`; the public surface must

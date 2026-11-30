@@ -377,7 +377,8 @@ func (m MetadataConfig) HomeDomainFor(issuer string) (string, bool) {
 	return h, true
 }
 
-// ExternalConfig controls off-chain connectors (internal/sources/external/); each venue is off by default so a fresh deployment makes no network egress, and pair lists are code, not config.
+// ExternalConfig controls off-chain connectors (internal/sources/external/); each venue is off by default so a fresh deployment makes no
+// network egress, except the keyless issuer NAV APIs, and pair lists are code, not config.
 type ExternalConfig struct {
 	Binance           ExternalStreamerConfig      `toml:"binance"          doc:"Binance spot WebSocket aggTrade streamer. Pair list: internal/sources/external/binance/pairs.yaml."`
 	Kraken            ExternalStreamerConfig      `toml:"kraken"           doc:"Kraken v2 WebSocket trade streamer. Pair list: internal/sources/external/kraken/pairs.go."`
@@ -389,6 +390,8 @@ type ExternalConfig struct {
 	CryptoCompare     CryptoCompareVenueConfig    `toml:"cryptocompare"    doc:"CryptoCompare /data/pricemultifull poller (rows stamped with upstream LASTUPDATE). Class=aggregator. Paid API key via Authorization header."`
 	ECB               ExternalVenueConfig         `toml:"ecb"              doc:"European Central Bank daily FX reference rates. Class=authority_sanity (daily anchor, not VWAP). Free, no auth."`
 	Tiingo            TiingoVenueConfig           `toml:"tiingo"           doc:"Tiingo end-of-day poller for the published daily NAV of the bound tokenized funds (tickers come from internal/rwa's fund bindings). Class=oracle, off-chain, no VWAP contribution; read only by the RWA reference surface. Free tier: 50 req/h, 1,000 req/day; hourly polling of 12 tickers is 288/day, 8,928/month."`
+	Spiko             IssuerNAVVenueConfig        `toml:"spiko"            doc:"Spiko public API poller for the daily NAV of the bound share classes (internal/rwa issuer NAV bindings). Keyless; one request per class per poll. Class=oracle, off-chain, no VWAP contribution; read only by the RWA reference surface."`
+	Etherfuse         IssuerNAVVenueConfig        `toml:"etherfuse"        doc:"Etherfuse lookup API poller for the token price of the bound Stablebonds. Keyless; one request per poll. Class=oracle, off-chain, no VWAP contribution; read only by the RWA reference surface."`
 	Massive           MassiveConfig               `toml:"massive"           doc:"massive.com forex rates behind /v1/currencies, fetched every refresh_interval (default hourly) by stellarindex-api."`
 	OpenExchangeRates OpenExchangeRatesConfig     `toml:"openexchangerates" doc:"Open Exchange Rates hourly USD-base board, built by stellarindex-api's forex worker when enabled. Not in the serving chain: the worker holds it but neither fetches nor serves it yet."`
 	Dune              DuneConfig                  `toml:"dune"              doc:"Dune API read by the curated-rwa-sync ops command."`
@@ -411,6 +414,13 @@ type ExchangeRatesApiVenueConfig struct {
 	Enabled bool   `toml:"enabled" doc:"Whether this connector runs. Off by default." default:"false"`
 	APIKey  string `toml:"api_key" doc:"ExchangeRatesApi access key. Prefer env var; TOML fallback exists for local-dev convenience." env:"EXCHANGERATESAPI_KEY" default:""`
 	Base    string `toml:"base" doc:"Base currency (USD, EUR, GBP, …). Defaults to USD. Free tier locked to EUR; paid tier accepts any allow-listed fiat." default:"USD"`
+}
+
+// IssuerNAVVenueConfig is the toggle for a keyless issuer NAV API whose NAV may be served; unlike other venues it is ON by
+// default, since the issuer is the primary source of its own NAV and the call needs no credential.
+type IssuerNAVVenueConfig struct {
+	Enabled      bool          `toml:"enabled" doc:"Whether this connector runs. On by default: keyless, and the issuer's own NAV outranks the listing price." default:"true"`
+	PollInterval time.Duration `toml:"poll_interval" doc:"Override the connector's hourly default. Empty/zero uses the connector default." default:""`
 }
 
 // TiingoVenueConfig is [ExternalVenueConfig] plus the Tiingo API key.
@@ -1467,5 +1477,7 @@ func defaultExternalConfig() ExternalConfig {
 		CryptoCompare:    CryptoCompareVenueConfig{Enabled: false},
 		ECB:              ExternalVenueConfig{Enabled: false},
 		Tiingo:           TiingoVenueConfig{Enabled: false},
+		Spiko:            IssuerNAVVenueConfig{Enabled: true},
+		Etherfuse:        IssuerNAVVenueConfig{Enabled: true},
 	}
 }

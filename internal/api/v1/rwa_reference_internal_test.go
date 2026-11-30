@@ -270,15 +270,15 @@ func TestRWAReference_StaleReferenceIsLabelledNotHidden(t *testing.T) {
 
 // TestRWAReference_PicksTheMostRecentDeterministically. Several oracles
 // may price one instrument. The served figure must not depend on the
-// order the scan happened to return rows.
+// order the scan happened to return rows. iBENJI: a bound feed is pinned to one source, so only an unbound code has two.
 func TestRWAReference_PicksTheMostRecentDeterministically(t *testing.T) {
 	now := time.Now()
-	older := refUpdate(t, "redstone", "rwa:USTRY", "fiat:USD", "100000000", 8, now.Add(-2*time.Hour))
-	newer := refUpdate(t, "band", "rwa:USTRY", "fiat:USD", "107403800", 8, now.Add(-time.Minute))
+	older := refUpdate(t, "redstone", "rwa:iBENJI", "fiat:USD", "100000000", 8, now.Add(-2*time.Hour))
+	newer := refUpdate(t, "band", "rwa:iBENJI", "fiat:USD", "107403800", 8, now.Add(-time.Minute))
 
 	for _, order := range [][]canonical.OracleUpdate{{older, newer}, {newer, older}} {
 		snap := rwaReferenceSnapshotFrom(order)
-		got := snap.byFeed["USTRY"]
+		got := snap.byFeed["iBENJI"]
 		if got.source != "band" || got.wire != "1.07403800" {
 			t.Errorf("picked %s/%s, want the most recent (band/1.07403800)", got.source, got.wire)
 		}

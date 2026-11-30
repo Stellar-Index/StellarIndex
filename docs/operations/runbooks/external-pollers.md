@@ -90,9 +90,21 @@ Run the shared log grep and decode the latest error:
 
 `(time() - stellarindex_external_poller_last_success_unix{source="exchangeratesapi"}) > 7200` (2 h), `for: 10m`, P3. Poll interval is 1 h, the plan's refresh; the plan's 10,000 calls a month are shared with another service, so never poll faster. Causes: API down or throttling, access key expired, monthly quota exhausted, or lost outbound HTTPS. Check and fix as [`stellarindex_external_poller_stale`](#stellarindex_external_poller_stale) with `<source>` = `exchangeratesapi`.
 
+## stellarindex_external_poller_stale_issuer_nav
+
+`(time() - stellarindex_external_poller_last_success_unix{source=~"spiko|etherfuse"}) > 7200` (2 h), `for: 10m`, ticket. The issuer's keyless NAV API failed every poll for a whole hourly cycle. `/v1/rwa/assets` keeps serving the last NAV read (its `as_of` shows the age) and refuses it past five days, so nothing wrong is served meanwhile. Causes: the issuer's API is down or changed shape (`malformed response` in the indexer log), or lost outbound HTTPS. Check `sum by (outcome) (increase(stellarindex_external_poller_polls_total{source="<source>"}[1h]))` and the log; a changed shape needs a poller fix, not a retry.
+
+## stellarindex_issuer_nav_stale
+
+`(time() - stellarindex_issuer_nav_as_of_unix) > 345600` (4 days), `for: 1h`, ticket. The newest NAV the poller recorded for one series values a day more than four days ago. The gauge starts at 0 for every bound series when the indexer starts, so a series that published nothing since before a restart fires too. For Etherfuse the gauge is the last time the bond's price changed, since `calculatedAt` stamps the whole response: a frozen price ages although the API answers. `/v1/rwa/assets` labels the NAV `stale`, refuses it at five days (`reference_expired`) and, once it leaves the 7-day stream window, keeps refusing the row (`no_reference_feed`); the row never falls to the listing price while the binding exists. Check the series on the issuer's API (Spiko: `/v0/net-asset-values/<symbol>/latest`; Etherfuse: `/lookup/stablebonds`, `endOfLifeAt` for a matured bond). A matured bond drops out of the gauge by design; to stop valuing a series, remove its binding in `internal/rwa/issuer_nav.go`.
+
+## stellarindex_issuer_nav_refused
+
+`sum by (source, reason) (increase(stellarindex_external_poller_refused_entries_total{source=~"spiko|etherfuse",reason=~"nav_step|nav_malformed"}[3h])) >= 2`, `for: 30m`, ticket. The poller refused an issuer NAV in two or more hourly polls. `nav_step`: the NAV is more than 20% from the series' last recorded one (`external.NAVStepBound`), the shape of a slipped decimal or a changed unit; the refused value is not stored and does not become the previous NAV, so the series keeps its last accepted value and ages. `nav_malformed`: the price is null, not a decimal, or carries more digits than the 8 dp scale; only that series is skipped. Find the series in the indexer log (`issuer NAV departs from the previous one` or `issuer NAV unusable`) and compare it with the issuer's API. A genuine re-basing (a split, a unit change) needs the binding reviewed; the guard's memory resets on restart, after which `/v1/rwa/assets` bounds the first NAV against the listing price (`reference_outside_listing_bound` past 3x).
+
 ## stellarindex_external_poller_never_succeeded
 
-`stellarindex_external_poller_started_unix` older than the source's staleness budget (30 min; 2 h for `tiingo` and `exchangeratesapi`; 12 h for `ecb`) with no `stellarindex_external_poller_last_success_unix` series, `for: 10m`, ticket. The poller has run since the process started without one successful poll, so the staleness alerts have nothing to judge.
+`stellarindex_external_poller_started_unix` older than the source's staleness budget (30 min; 2 h for `tiingo`, `exchangeratesapi`, `spiko` and `etherfuse`; 12 h for `ecb`) with no `stellarindex_external_poller_last_success_unix` series, `for: 10m`, ticket. The poller has run since the process started without one successful poll, so the staleness alerts have nothing to judge.
 
 `sum by (outcome) (increase(stellarindex_external_poller_polls_total{source="<source>"}[1h]))` says why:
 

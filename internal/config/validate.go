@@ -458,6 +458,8 @@ var OracleSourceNames = map[string]struct{}{
 	"ecb":               {},
 	"exchangeratesapi":  {},
 	"tiingo":            {},
+	"spiko":             {},
+	"etherfuse":         {},
 }
 
 // validateStalenessOverrides rejects overrides that would silently do nothing: a row naming a source nothing
