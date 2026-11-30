@@ -14015,6 +14015,14 @@ export interface components {
              *     the SLA-truth endpoint without out-of-band knowledge.
              */
             status_root?: string;
+            /**
+             * @description The one-time post-start warm of the explorer build's reads:
+             *     `running`, `done`, or `off` when this deployment does not
+             *     self-warm. Informational only: it never changes `status` or
+             *     the HTTP code. Absent from a build without the warm.
+             * @enum {string}
+             */
+            warm?: "running" | "done" | "off";
         };
         ReadyEnvelope: components["schemas"]["EnvelopeMeta"] & {
             data: components["schemas"]["ReadyResponse"];

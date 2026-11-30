@@ -15,6 +15,7 @@ import {
   buildWarmUp,
   failBuild,
 } from '@/lib/buildFetch';
+import { BUILD_WARM_SET, buildWarmPath } from '@/lib/buildWarmSet';
 import {
   changePct,
   formatCompact,
@@ -334,7 +335,7 @@ function getBuildCoinsCache(): Promise<BuildCoinsCache | null> {
     // API. Double timeout — the heaviest listing call of the build.
     const data = await buildFetchData<
       { coins?: CoinSummary[] } | CoinSummary[]
-    >('/v1/assets?limit=500&include=sparkline24h,sparkline7d', {
+    >(BUILD_WARM_SET.assetListing, {
       timeoutMs: 16_000,
     });
     if (!data) return null; // CI stub (a 4xx here is caught by generateStaticParams' fail-hard check)
@@ -572,7 +573,7 @@ export async function fetchAssetDetail(
 }
 
 function assetDetailPath(assetId: string): string {
-  return `/v1/assets/${encodeURIComponent(assetId)}`;
+  return buildWarmPath(BUILD_WARM_SET.assetDetail, { asset: assetId });
 }
 
 // The API's per-asset response cache holds ≈580 assets' keys: warming more

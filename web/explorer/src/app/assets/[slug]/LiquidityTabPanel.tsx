@@ -24,6 +24,7 @@ import {
 // the shared alias in src/api/hooks.ts).
 import type { Pool as PoolRow } from '@/api/hooks';
 import { buildFetchEnvelope } from '@/lib/buildFetch';
+import { BUILD_WARM_SET, buildWarmPath } from '@/lib/buildWarmSet';
 import { assetIdentityLabel } from '@/lib/asset-label';
 import { LiquidityVenueBars } from './LiquidityVenueBars';
 import { bakedAtDeploy } from './priceProvenance';
@@ -31,7 +32,7 @@ import { withheldNote } from './headerNotes';
 
 /** poolsForAssetPath is the panel's /v1/pools read, shared with the build warm-up. */
 export function poolsForAssetPath(assetID: string): string {
-  return `/v1/pools?asset=${encodeURIComponent(assetID)}&limit=100&order_by=volume_24h_usd_desc`;
+  return buildWarmPath(BUILD_WARM_SET.assetPools, { asset: assetID });
 }
 
 /**
