@@ -29,6 +29,7 @@ const REASON_TEXT: Record<Exclusion['reason'], string> = {
   not_captured: 'reserve state not captured',
   no_usd_value: 'no reliable price',
   price_read_failed: 'price could not be read',
+  price_stale: 'price is stale',
   backstop_reader_unavailable: 'backstop not readable',
   backstop_read_failed: 'backstop could not be read',
   blend_v1_unsupported: 'Blend v1 pool not supported',
@@ -51,20 +52,26 @@ export function reasonText(reason: string | null | undefined): string {
 const PRICE_REASONS = new Set(['no_usd_value', 'unpriced', 'withheld']);
 // An archived entry is the chain's state, read correctly, not a failed read.
 const STATE_REASONS = new Set(['reserve_archived']);
+// A stale price was read; the value is only too old to sum.
+const STALE_REASONS = new Set(['price_stale']);
 
 /**
- * One line for a lower bound ("12 reserves have no reliable price, 2 are
- * archived on-chain, 24 could not be read") and the excluded names grouped by
- * reason for a disclosure.
+ * One line for a lower bound ("12 reserves have no reliable price, 1 has a
+ * stale price, 2 are archived on-chain, 24 could not be read") and the
+ * excluded names grouped by reason for a disclosure.
  */
 export function exclusionGroups(
   excluded: readonly Exclusion[],
   name: (e: Exclusion) => string,
 ): { line: string; groups: { reason: string; names: string[] }[] } {
   const unpriced = excluded.filter((e) => PRICE_REASONS.has(e.reason));
+  const stale = excluded.filter((e) => STALE_REASONS.has(e.reason));
   const archived = excluded.filter((e) => STATE_REASONS.has(e.reason));
   const unread = excluded.filter(
-    (e) => !PRICE_REASONS.has(e.reason) && !STATE_REASONS.has(e.reason),
+    (e) =>
+      !PRICE_REASONS.has(e.reason) &&
+      !STALE_REASONS.has(e.reason) &&
+      !STATE_REASONS.has(e.reason),
   );
   const noun = (es: Exclusion[]) =>
     es.every((e) => e.asset) ? 'reserve' : 'item';
@@ -76,6 +83,7 @@ export function exclusionGroups(
         ];
   const line = [
     ...count(unpriced, ['has no reliable price', 'have no reliable price']),
+    ...count(stale, ['has a stale price', 'have a stale price']),
     ...count(archived, ['is archived on-chain', 'are archived on-chain']),
     ...count(unread, ['could not be read', 'could not be read']),
   ].join(', ');

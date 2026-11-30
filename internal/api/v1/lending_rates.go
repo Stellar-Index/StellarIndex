@@ -419,11 +419,19 @@ func compareRateKey(a, b LendingRate, by lendingRatesSort) int {
 	case sortBorrowAPR:
 		return nilsLast(a.BorrowAPR, b.BorrowAPR, func(x, y *float64) int { return cmp.Compare(*x, *y) })
 	case sortSuppliedUSD:
-		x, _ := parseUSD(a.SuppliedUSD) // nil when absent or unparseable
-		y, _ := parseUSD(b.SuppliedUSD)
-		return nilsLast(x, y, func(x, y *big.Rat) int { return y.Cmp(x) })
+		return nilsLast(rankedSuppliedUSD(a), rankedSuppliedUSD(b), func(x, y *big.Rat) int { return y.Cmp(x) })
 	}
 	return 0
+}
+
+// rankedSuppliedUSD is the row's supplied USD for ordering: nil when absent, unparseable or at a stale price, so a stale
+// estimate ranks with the unpriced rows.
+func rankedSuppliedUSD(r LendingRate) *big.Rat {
+	if r.PriceStale {
+		return nil
+	}
+	v, _ := parseUSD(r.SuppliedUSD)
+	return v
 }
 
 // nilsLast compares two optional values with cmpFn, ordering a missing value after any present one.
