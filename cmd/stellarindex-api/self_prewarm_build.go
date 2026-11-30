@@ -59,6 +59,8 @@ const (
 	buildWarmEmptyListingTries = 3
 	// buildWarmDonePercent is the share of reads that must answer 200 for the verdict to be done.
 	buildWarmDonePercent = 98
+	// buildWarmClientErrorPercent is the share of reads past which client errors make the verdict incomplete.
+	buildWarmClientErrorPercent = 2
 	// buildRewarmPeriod spaces the re-warm's cycles start to start, half the asset-detail TTL so a cycle may overrun it and still
 	// refresh each entry before it lapses.
 	buildRewarmPeriod = v1.AssetDetailCacheTTL / 2
@@ -160,7 +162,8 @@ func (w *buildWarmer) run(ctx context.Context) string {
 		}
 	}
 	state := v1.BuildWarmIncomplete
-	if ctx.Err() == nil && assets.listingOK && markets.listingOK && ok*100 >= buildWarmDonePercent*(total-clientErrors) {
+	tooMany := w.warnClientErrors("explorer build warm: client errors past their share", final, total)
+	if ctx.Err() == nil && assets.listingOK && markets.listingOK && !tooMany && ok*100 >= buildWarmDonePercent*(total-clientErrors) {
 		state = v1.BuildWarmDone
 	}
 	// The build runs after an incomplete warm too, so a listing's reads stay warm whenever it answered.
@@ -251,6 +254,8 @@ func (w *buildWarmer) rewarmLoop(ctx context.Context, rr rewarmReads) {
 			totals[c] += n
 		}
 		cycles++
+		w.warnClientErrors("explorer build rewarm cycle: client errors past their share", counts, 1+len(paths),
+			"reads", rr.name, "cycle", cycles)
 		took := w.now().Sub(start)
 		longest = max(longest, took)
 		w.logger.Debug("explorer build rewarm cycle", "reads", rr.name, "cycle", cycles, "paths", 1+len(paths),
@@ -282,6 +287,23 @@ func (w *buildWarmer) rewarmListing(ctx context.Context, lanes chan struct{}, li
 // chart is withheld. It is answered, so never retried.
 func clientError(code int) bool {
 	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
+}
+
+// warnClientErrors logs msg at WARN with the per-status counts when the [clientError] statuses in counts are over
+// [buildWarmClientErrorPercent] of total reads (the API refusing the warm's own spellings, not a few withheld rows), and
+// reports whether they were. attrs lead the log line.
+func (w *buildWarmer) warnClientErrors(msg string, counts map[int]int, total int, attrs ...any) bool {
+	errs, n := map[int]int{}, 0
+	for code, c := range counts {
+		if clientError(code) {
+			errs[code], n = c, n+c
+		}
+	}
+	if n == 0 || n*100 <= buildWarmClientErrorPercent*total {
+		return false
+	}
+	w.logger.Warn(msg, append(attrs, "client_errors", n, "paths", total, "status", statusBreakdown(errs))...)
+	return true
 }
 
 // phase reads one listing, then asks the reads its rows fill in passes until every one answered 200 or a [clientError], or the

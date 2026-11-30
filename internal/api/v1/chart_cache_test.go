@@ -1,8 +1,10 @@
 package v1_test
 
 import (
+	"io"
 	"math/big"
 	"net/http"
+	"strings"
 	"testing"
 
 	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
@@ -37,10 +39,42 @@ func TestChartCache_ReplaysAPriceSeriesNotAMarketCap(t *testing.T) {
 		t.Errorf("repeat read: cache=%q, %d more store reads; want a replay with none", got, len(store.pointCalls)-reads)
 	}
 
+	assertSharedGrain(t, ts.URL, store)
+
 	getChart(t, ts.URL+holedChartQ+"&price_type=market_cap")
 	reads = len(store.pointCalls)
 	resp := mustGet(t, ts.URL+holedChartQ+"&price_type=market_cap")
 	if resp.Header.Get("X-Stellarindex-Cache") == "HIT" || len(store.pointCalls) == reads {
 		t.Errorf("market_cap replayed (%d more store reads), want it built every time", len(store.pointCalls)-reads)
+	}
+}
+
+// assertSharedGrain: 1y at 1m is coarsened to the 15m it shares with 1y at 15m, so the second is a byte-identical replay; 1y at
+// 1h is served on its own grain and builds.
+func assertSharedGrain(t *testing.T, base string, store *chartOHLCStore) {
+	t.Helper()
+	const yearQ = "/v1/chart?asset=native&quote=fiat:USD&timeframe=1y&granularity="
+	read := func(gran string) (*http.Response, string) {
+		resp := mustGet(t, base+yearQ+gran)
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, string(body)
+	}
+	_, coarsened := read("1m")
+	if !strings.Contains(coarsened, `"granularity":"15m"`) {
+		t.Fatalf("1y at 1m not served at 15m: %s", coarsened)
+	}
+	reads := len(store.pointCalls)
+	resp, body := read("15m")
+	if resp.Header.Get("X-Stellarindex-Cache") != "HIT" || body != coarsened || len(store.pointCalls) != reads {
+		t.Errorf("1y at 15m: cache=%q, %d store reads, same body %t; want a byte-identical replay of 1y at 1m",
+			resp.Header.Get("X-Stellarindex-Cache"), len(store.pointCalls)-reads, body == coarsened)
+	}
+	resp, body = read("1h")
+	if resp.Header.Get("X-Stellarindex-Cache") == "HIT" || len(store.pointCalls) == reads || !strings.Contains(body, `"granularity":"1h"`) {
+		t.Errorf("1y at 1h shared the 15m entry (cache=%q), want its own build", resp.Header.Get("X-Stellarindex-Cache"))
 	}
 }
