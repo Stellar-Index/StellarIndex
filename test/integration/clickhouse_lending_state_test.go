@@ -1295,8 +1295,19 @@ func TestChEntryHistoryLending_InterestPass(t *testing.T) {
 		last_ledger, derived_at) VALUES (?, 'blnt', 'CSTALE', ?, ?, ?, '2026-01-01 00:00:00')`, pool, at(12, 0), base+4, base+4); err != nil {
 		t.Fatal(err)
 	}
+	// The pool's coverage row gone, as for a pool the watermark passed before the registry held it: the re-derive
+	// brings it up to the watermark first instead of refusing.
+	if err := conn.Exec(ctx, `ALTER TABLE stellar.entry_history_watermark DELETE WHERE name = ? SETTINGS mutations_sync = 2`,
+		"lending_interest:"+pool); err != nil {
+		t.Fatal(err)
+	}
 	if err := liRun(t, addr, base, "-interest-only", "-from", liU(base+3), "-to", liU(base+5)); err != nil {
-		t.Fatalf("re-derive: %v", err)
+		t.Fatalf("re-derive with an uncovered pool: %v", err)
+	}
+	var poolThru uint32
+	if err := conn.QueryRow(ctx, `SELECT max(thru_ledger) FROM stellar.entry_history_watermark WHERE name = ?`,
+		"lending_interest:"+pool).Scan(&poolThru); err != nil || poolThru != base+9 {
+		t.Fatalf("uncovered pool's row after the re-derive = %d (%v), want the watermark %d", poolThru, err, base+9)
 	}
 	var stale uint64
 	if err := conn.QueryRow(ctx, `SELECT count() FROM stellar.lending_interest_hourly FINAL WHERE asset = 'CSTALE'`).Scan(&stale); err != nil || stale != 0 {
