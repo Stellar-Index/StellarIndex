@@ -14,12 +14,15 @@ The proof's verdict is not changed here; only how a release reads it:
       a. every availability row passes;
       b. every missed latency row (p95 or p99) was over its target for at most
          1.0 % of the window;
-      c. no endpoint that misses here missed any row in the preceding proof
-         (no preceding proof: nothing repeats);
+      c. the preceding proof is the older one whose window ends within 1 hour
+         of this window's start; it must exist with a valid record whenever
+         any older proof exists (no older proof at all: nothing repeats), list
+         the same endpoints, and show no miss on an endpoint that misses here;
       d. the window is clean (coverage at or above the proof's own floor, no
          series gap, liveness bounds held, no unevaluated or uncovered cell);
-      e. the record is present, schema-versioned, internally consistent, agrees
-         with the document's verdict, and its missed rows are the only cause.
+      e. the record is present, schema-versioned, internally consistent (every
+         number finite, every share in [0, 100]), agrees with the document's
+         verdict and digest lines, and its missed rows are the only cause.
     Anything else BLOCKs.
   - a BLOCK on the verdict passes with a warning when SLA_PROOF_OVERRIDE_REASON
     is non-blank; the reason is echoed.
@@ -29,6 +32,7 @@ Exit codes: 0 PASS, 3 PASS WITH WARNING, 1 BLOCK (2 is argparse's usage error).
 import argparse
 import datetime
 import json
+import math
 import os
 import re
 import sys
@@ -38,6 +42,10 @@ MAX_MISS_SHARE_PCT = 1.0
 LATENCY_ROWS = ("p95", "p99")
 PROOF_RE = re.compile(r"^sla-proof-(\d{4}-\d{2}-\d{2})\.md$")
 VERDICT_RE = re.compile(r"^\*\*Verdict: (.*)\.\*\*$")
+DIGEST_RE = re.compile(r"^digest: (sha256:[0-9a-f]+)$")
+TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# Back-to-back weekly windows: the preceding proof ends where this one starts.
+MAX_WINDOW_JOIN = datetime.timedelta(hours=1)
 
 PASS, WARN, BLOCK = 0, 3, 1
 
@@ -55,8 +63,29 @@ def verdict_line(md_path):
     return None
 
 
+def digest_line(md_path):
+    with open(md_path, encoding="utf-8") as fh:
+        for line in fh:
+            m = DIGEST_RE.match(line.rstrip("\n"))
+            if m:
+                return m.group(1)
+    return None
+
+
 def is_num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # json.load accepts NaN, Infinity and 1e400; none of them is a measurement.
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def is_share(v):
+    return v is None or (is_num(v) and 0.0 <= v <= 100.0)
+
+
+def parse_ts(v):
+    try:
+        return datetime.datetime.strptime(v, TS_FORMAT)
+    except (TypeError, ValueError):
+        return None
 
 
 def need(cond, msg):
@@ -84,6 +113,11 @@ def load_record(md_path):
          % (name, rec.get("document"), os.path.basename(md_path)))
     need(rec.get("verdict") in ("PROVEN", "NOT PROVEN"),
          "%s has verdict %r" % (name, rec.get("verdict")))
+    doc_digest = digest_line(md_path)
+    need(doc_digest is not None, "%s has no digest line" % os.path.basename(md_path))
+    need(rec.get("document_digest") == doc_digest,
+         "%s document_digest %r is not its document's %s"
+         % (name, rec.get("document_digest"), doc_digest))
 
     targets = rec.get("targets")
     need(isinstance(targets, dict)
@@ -93,6 +127,10 @@ def load_record(md_path):
     win = rec.get("window")
     need(isinstance(win, dict), "%s has no window" % name)
     need(isinstance(win.get("clean"), bool), "%s window.clean is not a boolean" % name)
+    start, end = parse_ts(win.get("start")), parse_ts(win.get("end"))
+    need(start is not None and end is not None and start < end,
+         "%s window start/end %r/%r are not two ordered %s times"
+         % (name, win.get("start"), win.get("end"), TS_FORMAT))
     need(is_num(win.get("coverage")) and is_num(win.get("min_coverage")),
          "%s window coverage or its floor is not a number" % name)
     need(isinstance(win.get("series_gaps"), int) and not isinstance(win.get("series_gaps"), bool),
@@ -111,8 +149,8 @@ def load_record(md_path):
             val, bound, ok = row.get("worst_run_ms"), row.get("bound_ms"), row.get("pass")
             share = row.get("window_over_target_pct")
             need(val is None or is_num(val), "%s %s %s worst_run_ms is not a number" % (name, ep, fam))
-            need(share is None or is_num(share),
-                 "%s %s %s window_over_target_pct is not a number" % (name, ep, fam))
+            need(is_share(share), "%s %s %s window_over_target_pct is not a finite "
+                 "percentage in [0, 100]" % (name, ep, fam))
             need(bound == bounds[fam], "%s %s %s bound %r is not the target %r"
                  % (name, ep, fam, bound, bounds[fam]))
             need(isinstance(ok, bool), "%s %s %s pass is not a boolean" % (name, ep, fam))
@@ -122,6 +160,9 @@ def load_record(md_path):
         need(isinstance(row, dict), "%s %s has no availability row" % (name, ep))
         val, bound, ok = row.get("window_pct"), row.get("bound_pct"), row.get("pass")
         need(val is None or is_num(val), "%s %s availability window_pct is not a number" % (name, ep))
+        need(is_share(row.get("window_below_target_pct")),
+             "%s %s availability window_below_target_pct is not a finite percentage in [0, 100]"
+             % (name, ep))
         need(bound == targets["availability_pct"],
              "%s %s availability bound %r is not the target" % (name, ep, bound))
         need(isinstance(ok, bool), "%s %s availability pass is not a boolean" % (name, ep))
@@ -142,18 +183,28 @@ def missed_rows(rec):
             for fam in LATENCY_ROWS + ("availability",) if not rows[fam]["pass"]]
 
 
-def missed_endpoints(md_path):
-    """Endpoints with any missed row in a proof; Unaccounted when unknowable."""
-    rec = load_record(md_path)
-    if rec is None:
-        need(verdict_line(md_path) == "PROVEN",
-             "%s is not PROVEN and has no record, so the endpoints it missed are unknown"
-             % os.path.basename(md_path))
-        return set()
-    return {ep for ep, _, _ in missed_rows(rec)}
+def preceding(rec, older):
+    """(path, record) of the older proof whose window ends where rec's starts.
+
+    None when there is no older proof at all; Unaccounted when older proofs
+    exist but none has a valid record whose window joins this one.
+    """
+    if not older:
+        return None
+    start = parse_ts(rec["window"]["start"])
+    for path in reversed(older):
+        try:
+            prev = load_record(path)
+        except Unaccounted:
+            continue
+        if prev is not None and abs(start - parse_ts(prev["window"]["end"])) <= MAX_WINDOW_JOIN:
+            return path, prev
+    raise Unaccounted("%s: no older proof has a valid record whose window ends within %s of "
+                      "this window's start %s, so a repeated miss cannot be ruled out"
+                      % (rec["document"], MAX_WINDOW_JOIN, rec["window"]["start"]))
 
 
-def tolerated(md_path, prev_path):
+def tolerated(md_path, older):
     """Warning lines for a NOT PROVEN proof the release may ship on."""
     name = os.path.basename(md_path)
     rec = load_record(md_path)
@@ -188,10 +239,17 @@ def tolerated(md_path, prev_path):
         lines.append("%s %s worst-run %.1f ms > %g ms bound, %.3f %% of the window over target"
                      % (ep, fam, row["worst_run_ms"], row["bound_ms"], share))
 
-    if prev_path is not None:
-        repeat = sorted({ep for ep, _, _ in misses} & missed_endpoints(prev_path))
+    found = preceding(rec, older)
+    if found is not None:
+        prev_path, prev = found
+        prev_name = os.path.basename(prev_path)
+        need(set(prev["endpoints"]) == set(rec["endpoints"]),
+             "%s: its endpoints differ from the preceding proof %s (%s), so a repeated miss "
+             "cannot be ruled out" % (name, prev_name, ", ".join(
+                 sorted(set(prev["endpoints"]) ^ set(rec["endpoints"])))))
+        repeat = sorted({ep for ep, _, _ in misses} & {ep for ep, _, _ in missed_rows(prev)})
         need(not repeat, "%s: %s also missed in the preceding proof %s"
-             % (name, ", ".join(repeat), os.path.basename(prev_path)))
+             % (name, ", ".join(repeat), prev_name))
     return lines
 
 
@@ -209,7 +267,7 @@ def main(argv):
               "(docs/operations/sla-proof-procedure.md)." % args.dir, file=sys.stderr)
         return BLOCK
     date, newest = proofs[-1]
-    prev = proofs[-2][1] if len(proofs) > 1 else None
+    older = [path for _, path in proofs[:-1]]
     try:
         today = (datetime.date.fromisoformat(args.today) if args.today
                  else datetime.datetime.now(datetime.timezone.utc).date())
@@ -230,7 +288,7 @@ def main(argv):
                  "%s says PROVEN but its record says %s" % (newest, rec and rec["verdict"]))
             print("  OK (%s, %dd old)" % (newest, age))
             return PASS
-        lines = tolerated(newest, prev)
+        lines = tolerated(newest, older)
         for line in lines:
             print("WARN: newest SLA proof %s is NOT PROVEN; shipping on a tolerated miss: %s"
                   % (newest, line), file=sys.stderr)
@@ -238,6 +296,9 @@ def main(argv):
         return WARN
     except Unaccounted as exc:
         reason = str(exc)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        # A shape the validation above did not anticipate still refuses, readably.
+        reason = "the proof could not be evaluated (%s: %s)" % (type(exc).__name__, exc)
 
     override = os.environ.get("SLA_PROOF_OVERRIDE_REASON", "")
     if override.strip():

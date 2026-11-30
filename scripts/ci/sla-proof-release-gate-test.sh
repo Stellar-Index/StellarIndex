@@ -14,8 +14,9 @@ trap 'rm -rf "$TMP"' EXIT
 
 # Each case is a directory of proofs. Newest is 2026-11-29, the preceding one
 # 2026-11-22; a spec of None writes the document with no record beside it.
+# Each record's window ends at 10:00Z on its date and starts seven days earlier.
 python3 - "$TMP" <<'PY'
-import copy
+import datetime
 import json
 import os
 import sys
@@ -29,9 +30,19 @@ def row(val, bound, share=0.0):
             "window_over_target_pct": share}
 
 
-def rec(date, misses=(), avail_miss=(), **window):
+def ts(date, minutes=0):
+    t = datetime.datetime.strptime(date, "%Y-%m-%d") + datetime.timedelta(hours=10, minutes=minutes)
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def week_before(date):
+    d = datetime.datetime.strptime(date, "%Y-%m-%d") - datetime.timedelta(days=7)
+    return d.strftime("%Y-%m-%d")
+
+
+def rec(date, misses=(), avail_miss=(), eps_names=EPS, **window):
     eps = {}
-    for ep in EPS:
+    for ep in eps_names:
         eps[ep] = {"p95": row(20.0, 200.0), "p99": row(90.0, 500.0),
                    "availability": {"window_pct": 100.0, "bound_pct": 99.9, "pass": True,
                                     "worst_run_pct": 100.0, "window_below_target_pct": 0.0}}
@@ -39,7 +50,7 @@ def rec(date, misses=(), avail_miss=(), **window):
         eps[ep][fam] = row(val, eps[ep][fam]["bound_ms"], share)
     for ep in avail_miss:
         eps[ep]["availability"].update(window_pct=99.5, **{"pass": False})
-    win = {"start": "x", "end": "y", "effective_seconds": 604788, "coverage": 0.9994,
+    win = {"start": ts(week_before(date)), "end": ts(date), "effective_seconds": 604788, "coverage": 0.9994,
            "min_coverage": 0.95, "series_gaps": 0, "no_pass_max_seconds": 960,
            "max_no_pass_seconds": 1800, "unit_failed_fraction": 0.0092,
            "max_unit_failed_fraction": 0.05, "clean": True}
@@ -53,12 +64,14 @@ def rec(date, misses=(), avail_miss=(), **window):
             "window": win, "unevaluated": [], "uncovered": [], "endpoints": eps}
 
 
-def proof(case, date, record, verdict=None, raw=None):
+def proof(case, date, record, verdict=None, raw=None, digest="sha256:0"):
     d = os.path.join(tmp, case)
     os.makedirs(d, exist_ok=True)
     if verdict is None:
         verdict = record["verdict"] if record else "PROVEN"
     with open(os.path.join(d, "sla-proof-%s.md" % date), "w") as fh:
+        if digest:
+            fh.write("---\ndigest: %s\n---\n" % digest)
         fh.write("# SLA proof report\n\n**Verdict: %s.**\n" % verdict)
     if raw is not None:
         with open(os.path.join(d, "sla-proof-%s.json" % date), "w") as fh:
@@ -114,6 +127,40 @@ r = rec(N, small); r["document"] = "sla-proof-2026-11-28.md"
 proof("wrong_document", N, r); proof("wrong_document", P, rec(P))
 proof("k6_fail", N, None, "FAIL"); proof("k6_fail", P, rec(P))
 os.makedirs(os.path.join(tmp, "empty"))
+
+# Which older proof is "preceding": the one whose window ends where this starts.
+proof("skipped_week", N, rec(N, small)); proof("skipped_week", "2026-11-15", rec("2026-11-15"))
+r = rec("2026-11-28", start=ts("2026-11-21"), end=ts("2026-11-28"))
+proof("overlap_rerun", N, rec(N, small)); proof("overlap_rerun", "2026-11-28", r)
+# A newer re-run that does not join is skipped for the contiguous one behind it.
+r = rec("2026-11-25", [("diagnostics-cursors", "p95", 260.0, 0.2)])
+proof("pick_contiguous", N, rec(N, small)); proof("pick_contiguous", P, rec(P)); proof("pick_contiguous", "2026-11-25", r)
+r = rec("2026-11-25")
+proof("pick_contiguous_repeat", N, rec(N, small)); proof("pick_contiguous_repeat", "2026-11-25", r)
+proof("pick_contiguous_repeat", P, rec(P, [("diagnostics-cursors", "p99", 600.0, 0.2)]))
+proof("join_59m", N, rec(N, small)); proof("join_59m", P, rec(P, end=ts(P, -59)))
+proof("join_61m", N, rec(N, small)); proof("join_61m", P, rec(P, end=ts(P, -61)))
+proof("bad_times", N, rec(N, small, start="last week")); proof("bad_times", P, rec(P))
+proof("prev_bad_times", N, rec(N, small)); proof("prev_bad_times", P, rec(P, end="soon"))
+renamed = ("diagnostics-cursors-v2", "healthz", "price")
+proof("renamed", N, rec(N, small)); proof("renamed", P, rec(P, [("diagnostics-cursors-v2", "p95", 260.0, 0.2)], eps_names=renamed))
+proof("dropped_endpoint", N, rec(N, small)); proof("dropped_endpoint", P, rec(P, eps_names=EPS[:2]))
+
+# Values json.load accepts that are not measurements, and the digest binding.
+for case, share in (("share_nan", "NaN"), ("share_inf", "Infinity"), ("share_huge", "1e400"),
+                    ("share_negative", "-0.5"), ("share_over_100", "150"), ("share_string", '"0.1"')):
+    raw = json.dumps(rec(N, small)).replace('"window_over_target_pct": 0.151', '"window_over_target_pct": ' + share)
+    proof(case, N, rec(N, small), raw=raw); proof(case, P, rec(P))
+raw = json.dumps(rec(N, small)).replace('"worst_run_ms": 204.8', '"worst_run_ms": NaN')
+proof("worst_nan", N, rec(N, small), raw=raw); proof("worst_nan", P, rec(P))
+raw = json.dumps(rec(N, small)).replace('"coverage": 0.9994', '"coverage": Infinity')
+proof("coverage_inf", N, rec(N, small), raw=raw); proof("coverage_inf", P, rec(P))
+raw = json.dumps(rec(N, small)).replace('"series_gaps": 0', '"series_gaps": 1e999')
+proof("gaps_inf", N, rec(N, small), raw=raw); proof("gaps_inf", P, rec(P))
+r = rec(N, small); r["endpoints"]["healthz"] = ["not", "an", "object"]
+proof("odd_row", N, r); proof("odd_row", P, rec(P))
+proof("digest_mismatch", N, rec(N, small), digest="sha256:1"); proof("digest_mismatch", P, rec(P))
+proof("digest_absent", N, rec(N, small), digest=None); proof("digest_absent", P, rec(P))
 PY
 
 pass=0
@@ -130,8 +177,8 @@ check() {
     printf '%s\n' "$out" | sed 's/^/    /' >&2
     fail=$((fail + 1)); return
   fi
-  if ! grep -qF -- "$sub" <<<"$out"; then
-    echo "FAIL: $case — output missing '$sub'" >&2
+  if ! grep -qF -- "$sub" <<<"$out" || grep -qF 'Traceback' <<<"$out"; then
+    echo "FAIL: $case — output missing '$sub' or carrying a traceback" >&2
     printf '%s\n' "$out" | sed 's/^/    /' >&2
     fail=$((fail + 1)); return
   fi
@@ -152,9 +199,31 @@ check repeat                  1 'diagnostics-cursors also missed in the precedin
 check repeat_avail            1 'diagnostics-cursors also missed in the preceding proof'
 check different               3 'diagnostics-cursors p95 worst-run 204.8 ms'
 check no_prev                 3 'diagnostics-cursors p95 worst-run 204.8 ms'
-check prev_norecord_proven    3 'diagnostics-cursors p95 worst-run 204.8 ms'
-check prev_norecord_notproven 1 'the endpoints it missed are unknown'
-check prev_malformed          1 'is not readable JSON'
+check prev_norecord_proven    1 'no older proof has a valid record whose window ends within 1:00:00'
+check prev_norecord_notproven 1 'no older proof has a valid record whose window ends within 1:00:00'
+check prev_malformed          1 'no older proof has a valid record whose window ends within 1:00:00'
+check skipped_week            1 'no older proof has a valid record whose window ends within 1:00:00'
+check overlap_rerun           1 'no older proof has a valid record whose window ends within 1:00:00'
+check pick_contiguous         3 'diagnostics-cursors p95 worst-run 204.8 ms'
+check pick_contiguous_repeat  1 'diagnostics-cursors also missed in the preceding proof sla-proof-2026-11-22.md'
+check join_59m                3 'diagnostics-cursors p95 worst-run 204.8 ms'
+check join_61m                1 'no older proof has a valid record whose window ends within 1:00:00'
+check bad_times               1 "window start/end 'last week'"
+check prev_bad_times          1 'no older proof has a valid record whose window ends within 1:00:00'
+check renamed                 1 'endpoints differ from the preceding proof sla-proof-2026-11-22.md (diagnostics-cursors, diagnostics-cursors-v2)'
+check dropped_endpoint        1 'endpoints differ from the preceding proof'
+check share_nan               1 'window_over_target_pct is not a finite percentage in [0, 100]'
+check share_inf               1 'window_over_target_pct is not a finite percentage in [0, 100]'
+check share_huge              1 'window_over_target_pct is not a finite percentage in [0, 100]'
+check share_negative          1 'window_over_target_pct is not a finite percentage in [0, 100]'
+check share_over_100          1 'window_over_target_pct is not a finite percentage in [0, 100]'
+check share_string            1 'window_over_target_pct is not a finite percentage in [0, 100]'
+check worst_nan               1 'diagnostics-cursors p95 worst_run_ms is not a number'
+check coverage_inf            1 'window coverage or its floor is not a number'
+check gaps_inf                1 'window.series_gaps is not an integer'
+check odd_row                 1 'endpoint healthz is not an object'
+check digest_mismatch         1 "document_digest 'sha256:0' is not its document's sha256:1"
+check digest_absent           1 'has no digest line'
 check missing_record          1 'has no machine-readable record'
 check malformed               1 'is not readable JSON'
 check unknown_schema          1 'schema_version 2; this gate reads 1'

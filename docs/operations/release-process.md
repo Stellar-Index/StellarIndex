@@ -72,7 +72,8 @@ A failure found mid-release wastes a tag and forces a `.N+1` cut.
    is `NOT PROVEN` only through latency misses its JSON record shows to be
    tolerable (every availability row held, each missed p95/p99 row over
    target for at most 1.0 % of the window, no missed endpoint repeating
-   from the preceding proof, a clean window), which passes with a `WARN`
+   from the preceding proof — the proof whose window ends where this one
+   starts, with the same endpoints — and a clean window), which passes with a `WARN`
    naming each miss. Any other verdict refuses unless
    `SLA_PROOF_OVERRIDE_REASON` carries a non-empty reason, which the
    script echoes ([the rule](sla-proof-procedure.md#the-release-gates-reading-of-a-proof)); and

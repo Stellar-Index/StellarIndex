@@ -185,13 +185,17 @@ proof (rc 0 pass, 3 pass with a warning, 1 refuse):
 - `NOT PROVEN`: pass with a `WARN` naming each missed endpoint, its bound, worst-run value and
   share of the window over target, only when the record accounts for the whole verdict and
   every availability row held; each missed latency row (p95 or p99) was over target for at
-  most 1.0 % of the window; no missed endpoint also missed any row in the preceding proof (with
-  no preceding proof, nothing repeats); and the window is clean with coverage at or above its
-  floor and no unevaluated or uncovered cell.
+  most 1.0 % of the window; no missed endpoint also missed any row in the preceding proof; and
+  the window is clean with coverage at or above its floor and no unevaluated or uncovered cell.
+  The **preceding proof** is the older proof whose record's window ends within one hour of this
+  window's start: the previous back-to-back week. It must list the same endpoints. With no
+  older proof at all nothing can repeat, so a first miss passes; when older proofs exist but
+  none joins this window (a skipped week, an overlapping re-run, no record, unreadable times),
+  the gate refuses.
 - anything else refuses: an availability miss, a repeat, a larger share, an unclean window, a
-  missing, unreadable or unknown-schema record, a record inconsistent with itself or with the
-  document's verdict line, a preceding proof that is `NOT PROVEN` with no record, or a verdict
-  other than `PROVEN`/`NOT PROVEN`. `SLA_PROOF_OVERRIDE_REASON` with a non-blank reason is the
+  changed endpoint set, a missing, unreadable or unknown-schema record, a non-finite number or a
+  share outside [0, 100], a record inconsistent with itself or with the document's verdict and
+  `digest:` lines, or a verdict other than `PROVEN`/`NOT PROVEN`. `SLA_PROOF_OVERRIDE_REASON` with a non-blank reason is the
   only way past such a refusal, and the reason is echoed.
 
 A record for a proof rendered before the generator wrote records is transcribed from the

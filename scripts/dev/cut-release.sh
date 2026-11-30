@@ -23,7 +23,8 @@
 #      or is NOT PROVEN only through latency misses its JSON record shows to be
 #      tolerable: every availability row held, each missed p95/p99 row was over
 #      target for at most 1.0 % of the window, no missed endpoint also missed in
-#      the preceding proof, and the window is clean (printed as a WARN). Any
+#      the preceding proof (the one whose window ends where this one starts),
+#      and the window is clean (printed as a WARN). Any
 #      other verdict refuses unless SLA_PROOF_OVERRIDE_REASON gives a non-empty
 #      reason (echoed). Rule: scripts/ci/sla-proof-release-gate.py.
 #   5c. Dispatch the full ci.yml run release.yml requires on this commit, so it
