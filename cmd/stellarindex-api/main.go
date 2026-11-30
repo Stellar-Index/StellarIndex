@@ -292,7 +292,7 @@ func run(cfgPath string, dryRun bool) error { //nolint:gocognit,funlen,gocyclo /
 		rateLimit = middleware.RateLimitBySubject(
 			anonBucket,
 			authBucket,
-			middleware.SkipHealthAndMetrics,
+			middleware.SkipRateLimit,
 			logger.With("component", "ratelimit"),
 		)
 		backend := "redis"
@@ -1392,7 +1392,7 @@ func run(cfgPath string, dryRun bool) error { //nolint:gocognit,funlen,gocyclo /
 	if selfPrewarmAdmitted(cfg.API.AuthMode) {
 		apiSrv.SetBuildWarm(v1.BuildWarmRunning)
 		go selfPrewarmAssetEndpoints(rootCtx, logger.With("component", "self-prewarm"), cfg.API.ListenAddr, verifiedAssetIDs,
-			func() { apiSrv.SetBuildWarm(v1.BuildWarmDone) })
+			apiSrv.SetBuildWarm)
 	} else {
 		apiSrv.SetBuildWarm(v1.BuildWarmOff)
 		logger.Warn("self-prewarm disabled: auth_mode requires a credential the self-call does not carry",

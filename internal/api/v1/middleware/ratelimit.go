@@ -438,6 +438,12 @@ func SkipHealthAndMetrics(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, "/errors/")
 }
 
+// SkipRateLimit is the API's Skip predicate: [SkipHealthAndMetrics] plus the API's own prewarm ([IsSelfPrewarm]), which otherwise
+// spends the loopback IP's anonymous budget (its post-start warm alone asks ~1000 reads in a minute).
+func SkipRateLimit(r *http.Request) bool {
+	return SkipHealthAndMetrics(r) || IsSelfPrewarm(r)
+}
+
 // rlProblem is a minimal RFC 9457 body duplicated here because v1 imports middleware (cycle).
 type rlProblem struct {
 	Type     string `json:"type"`

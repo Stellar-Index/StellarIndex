@@ -90,7 +90,7 @@ type Health struct {
 	// StatusRoot points at /v1/status — the SLA-truth rollup
 	// covering ingest lag, freshness, and per-pair latency.
 	StatusRoot string `json:"status_root,omitempty"`
-	// Warm is /readyz's post-start warm state (running, done, off); informational, never part of Status.
+	// Warm is /readyz's post-start warm state (running, done, incomplete, off); informational, never part of Status.
 	Warm string `json:"warm,omitempty"`
 }
 

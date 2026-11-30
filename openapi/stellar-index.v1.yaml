@@ -25439,12 +25439,15 @@ components:
             the SLA-truth endpoint without out-of-band knowledge.
         warm:
           type: string
-          enum: [running, done, off]
+          enum: [running, done, incomplete, off]
           description: |
             The one-time post-start warm of the explorer build's reads:
-            `running`, `done`, or `off` when this deployment does not
-            self-warm. Informational only: it never changes `status` or
-            the HTTP code. Absent from a build without the warm.
+            `running`; `done` once every listing it enumerates returned
+            rows and at least 98% of its reads answered 200;
+            `incomplete` when its retry budget ended short of that; or
+            `off` when this deployment does not self-warm. Informational
+            only: it never changes `status` or the HTTP code. Absent from
+            a build without the warm.
       required: [status, uptime]
 
     ReadyEnvelope:

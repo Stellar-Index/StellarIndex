@@ -498,6 +498,52 @@ func TestSkipHealthAndMetrics(t *testing.T) {
 	}
 }
 
+// TestRateLimitBySubject_SelfPrewarmOffTheAnonymousBudget: the API's own prewarm (loopback peer carrying this process's prewarm
+// token) does not spend the loopback IP's anonymous budget. The prewarm User-Agent without the token, the token from a remote peer
+// or through a proxy, and a wrong token are all still throttled.
+func TestRateLimitBySubject_SelfPrewarmOffTheAnonymousBudget(t *testing.T) {
+	rdb, _ := newRLRedis(t)
+	h := middleware.RateLimitBySubject(ratelimit.New(rdb, 1, time.Minute, frozenClock), nil, middleware.SkipRateLimit, nil)(okHandler())
+	token := middleware.PrewarmToken()
+	req := func(remote, tok string, forward ...string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/v1/pools?asset=native", nil)
+		r.RemoteAddr, r.Header["User-Agent"] = remote, []string{"stellarindex-prewarm/1"}
+		if tok != "" {
+			r.Header.Set(middleware.HeaderPrewarmToken, tok)
+		}
+		for _, h := range forward {
+			r.Header.Set(h, "203.0.113.9")
+		}
+		return r
+	}
+	for i := range 3 {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req("127.0.0.1:5000", token))
+		if w.Code != http.StatusOK {
+			t.Fatalf("loopback prewarm read %d with the token: status %d, want 200", i+1, w.Code)
+		}
+	}
+	if len(token) < 32 {
+		t.Fatalf("prewarm token %d chars, want a random credential", len(token))
+	}
+	cases := map[string]*http.Request{
+		"forged UA, no token":      req("127.0.0.1:5001", ""),
+		"wrong token":              req("127.0.0.1:5002", token[:len(token)-1]+"x"),
+		"token from a remote peer": req("198.51.100.7:5003", token),
+	}
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Forwarded"} {
+		cases["token through a proxy ("+h+")"] = req("127.0.0.1:5004", token, h)
+	}
+	for name, r := range cases {
+		first, second := httptest.NewRecorder(), httptest.NewRecorder()
+		h.ServeHTTP(first, r)
+		h.ServeHTTP(second, r.Clone(r.Context()))
+		if second.Code != http.StatusTooManyRequests {
+			t.Errorf("%s: second read status %d, want 429 (still throttled)", name, second.Code)
+		}
+	}
+}
+
 // TestRateLimitBySubject_SkipsWhenSkipReturnsTrue exercises the skip block on
 // RateLimitBySubject, the only entry point production wires, with the real
 // SkipHealthAndMetrics predicate. The RateLimit skip test covers a constructor production never

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
 )
 
 // TestExplorerBuildWarmSet_MatchesExplorer: the warm asks exactly the reads the explorer build makes. The build takes its paths
@@ -43,73 +47,282 @@ func TestExplorerBuildWarmSet_MatchesExplorer(t *testing.T) {
 	}
 }
 
-// TestWarmExplorerBuildSet_WarmsEveryBuildRead: each listed asset gets its detail and pools reads, each listed market its pools
-// read, spelled as the explorer spells them so they share the handler's cache key.
-func TestWarmExplorerBuildSet_WarmsEveryBuildRead(t *testing.T) {
-	const usdc = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
-	var (
-		mu  sync.Mutex
-		got []string
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.RequestURI() {
-		case explorerBuildWarmSet["assetListing"]:
-			_, _ = w.Write([]byte(`{"data":[{"asset_id":"native"},{"asset_id":"` + usdc + `"},{"asset_id":""}]}`))
-		case explorerBuildWarmSet["marketListing"]:
-			_, _ = w.Write([]byte(`{"data":[{"base":"native","quote":"` + usdc + `"},{"base":"crypto:BTC","quote":"fiat:USD"},{"base":"","quote":"x"}]}`))
-		default:
-			mu.Lock()
-			got = append(got, r.URL.RequestURI())
-			mu.Unlock()
-			if strings.Contains(r.URL.RawQuery, "BTC") {
-				w.WriteHeader(http.StatusServiceUnavailable)
+const testUSDC = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+
+const (
+	testAssetRows  = `{"data":[{"asset_id":"native"},{"asset_id":"` + testUSDC + `"},{"asset_id":""}]}`
+	testMarketRows = `{"data":[{"base":"native","quote":"` + testUSDC + `"},{"base":"crypto:BTC","quote":"fiat:USD"},{"base":"","quote":"x"}]}`
+)
+
+var testBuildReads = []string{
+	"/v1/assets/native",
+	"/v1/assets/" + testUSDC,
+	"/v1/pools?asset=native&limit=100&order_by=volume_24h_usd_desc",
+	"/v1/pools?asset=" + testUSDC + "&limit=100&order_by=volume_24h_usd_desc",
+	"/v1/pools?base=native&quote=" + testUSDC + "&limit=50",
+	"/v1/pools?base=crypto%3ABTC&quote=fiat%3AUSD&limit=50",
+}
+
+// fakeAPI answers each path from a script: the i-th ask of a path gets script[path][i] (the last entry repeats), where an entry is
+// a status (body: the listing rows for a listing path) or a literal body served 200. Unscripted paths answer 200, except fill-backed
+// ones (/v1/pools, the /v1/markets listing) under fillFor, which models the markets cache: a cold ask starts a fill lasting fillFor and answers 503 (the request gave up),
+// an ask during it joins it (503), an ask after it answers 200.
+type fakeAPI struct {
+	mu      sync.Mutex
+	script  map[string][]any
+	asks    map[string]int
+	header  http.Header
+	fillFor time.Duration
+	now     func() time.Time
+
+	fillEnd           map[string]time.Time
+	filled            map[string]bool
+	inFlight, maxFill int
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.RequestURI()
+	f.mu.Lock()
+	n := f.asks[path]
+	f.asks[path]++
+	entries := f.script[path]
+	var entry any = http.StatusOK
+	if len(entries) > 0 {
+		entry = entries[min(n, len(entries)-1)]
+	} else if f.fillFor > 0 && fillBacked(path) {
+		entry = f.fillLocked(path)
+	}
+	f.mu.Unlock()
+	for k, v := range f.header {
+		w.Header()[k] = v
+	}
+	switch e := entry.(type) {
+	case string:
+		_, _ = w.Write([]byte(e))
+	case int:
+		w.WriteHeader(e)
+		if e == http.StatusOK {
+			switch path {
+			case explorerBuildWarmSet["assetListing"]:
+				_, _ = w.Write([]byte(testAssetRows))
+			case explorerBuildWarmSet["marketListing"]:
+				_, _ = w.Write([]byte(testMarketRows))
 			}
 		}
-	}))
-	defer srv.Close()
-
-	sent, notOK := warmExplorerBuildSet(context.Background(), slog.Default(), testGet(t, srv))
-
-	want := []string{
-		"/v1/assets/native",
-		"/v1/assets/" + usdc,
-		"/v1/pools?asset=native&limit=100&order_by=volume_24h_usd_desc",
-		"/v1/pools?asset=" + usdc + "&limit=100&order_by=volume_24h_usd_desc",
-		"/v1/pools?base=native&quote=" + usdc + "&limit=50",
-		"/v1/pools?base=crypto%3ABTC&quote=fiat%3AUSD&limit=50",
-	}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("warmed\n%v\nwant\n%v", got, want)
-	}
-	if sent != len(want) || notOK != 1 {
-		t.Errorf("sent=%d not_ok=%d, want %d and 1", sent, notOK, len(want))
 	}
 }
 
-func TestWarmExplorerBuildSet_SkipsAFailedListingsReads(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.RequestURI() {
-		case explorerBuildWarmSet["assetListing"], explorerBuildWarmSet["marketListing"]:
-			w.WriteHeader(http.StatusServiceUnavailable)
-		default:
-			t.Errorf("unexpected warm of %s after failed listings", r.URL.RequestURI())
+func (f *fakeAPI) fillLocked(path string) int {
+	now := f.now()
+	for p, end := range f.fillEnd {
+		if !now.Before(end) {
+			delete(f.fillEnd, p)
+			f.filled[p] = true
+			f.inFlight--
 		}
-	}))
-	defer srv.Close()
-	if sent, _ := warmExplorerBuildSet(context.Background(), slog.Default(), testGet(t, srv)); sent != 0 {
-		t.Errorf("sent %d reads, want 0", sent)
 	}
+	switch {
+	case f.filled[path]:
+		return http.StatusOK
+	case !f.fillEnd[path].IsZero():
+		return http.StatusServiceUnavailable
+	}
+	f.fillEnd[path] = now.Add(f.fillFor)
+	f.inFlight++
+	f.maxFill = max(f.maxFill, f.inFlight)
+	return http.StatusServiceUnavailable
 }
 
-func testGet(t *testing.T, srv *httptest.Server) func(string) *http.Response {
-	return func(path string) *http.Response {
+func (f *fakeAPI) asked(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asks[path]
+}
+
+// runWarm runs a buildWarmer against f on a fake clock that advances by each sleep, returning the verdict, the log and the sleeps.
+func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
+	t.Helper()
+	var (
+		logs   bytes.Buffer
+		mu     sync.Mutex
+		clock  = time.Unix(0, 0)
+		sleeps []time.Duration
+	)
+	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	f.asks, f.now, f.fillEnd, f.filled = map[string]int{}, now, map[string]time.Time{}, map[string]bool{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	w := newBuildWarmer(slog.New(slog.NewTextHandler(&syncWriter{w: &logs}, nil)), func(path string) *http.Response {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Errorf("GET %s: %v", path, err)
 			return nil
 		}
 		return resp
+	})
+	w.now = now
+	w.sleep = func(_ context.Context, d time.Duration) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(d)
+		sleeps = append(sleeps, d)
+		return true
+	}
+	state := w.run(context.Background())
+	return state, logs.String(), sleeps
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+// TestBuildWarmer_WarmsEveryBuildRead: each listed asset gets its detail and pools reads, each listed market its pools read,
+// spelled as the explorer spells them so they share the handler's cache key; all 200 is done.
+func TestBuildWarmer_WarmsEveryBuildRead(t *testing.T) {
+	f := &fakeAPI{}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone {
+		t.Fatalf("state %q, want done; log:\n%s", state, logs)
+	}
+	for _, p := range testBuildReads {
+		if f.asked(p) != 1 {
+			t.Errorf("%s asked %d times, want 1", p, f.asked(p))
+		}
+	}
+	if got := len(f.asks); got != len(testBuildReads)+2 {
+		t.Errorf("asked %d distinct paths, want %d reads + 2 listings: %v", got, len(testBuildReads), f.asks)
+	}
+}
+
+// TestBuildWarmer_HoldsAtMostTwoFills: a cold /v1/pools or /v1/markets fill outlives its request (503 at once, filled 30 s
+// later), the markets listing's included. The warm
+// re-asks the same path until it fills rather than starting another, so it never has more than two fills running and leaves the
+// rest of the markets cache's six fill slots to real clients.
+func TestBuildWarmer_HoldsAtMostTwoFills(t *testing.T) {
+	f := &fakeAPI{fillFor: 30 * time.Second, header: http.Header{"Retry-After": {"5"}}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone {
+		t.Fatalf("state %q, want done; log:\n%s", state, logs)
+	}
+	if f.maxFill > 2 || f.maxFill == 0 {
+		t.Errorf("warm ran up to %d fills at once, want 1..2", f.maxFill)
+	}
+}
+
+// TestBuildWarmer_RetriesAListingUntilItHasRows: a listing refused (503) at start is asked again until it has rows, so its
+// per-row reads are warmed rather than skipped.
+func TestBuildWarmer_RetriesAListingUntilItHasRows(t *testing.T) {
+	markets := explorerBuildWarmSet["marketListing"]
+	f := &fakeAPI{script: map[string][]any{markets: {http.StatusServiceUnavailable, `{"data":[]}`, http.StatusOK}}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone || f.asked(markets) != 3 {
+		t.Fatalf("state %q after %d listing asks, want done after 3; log:\n%s", state, f.asked(markets), logs)
+	}
+	if f.asked("/v1/pools?base=crypto%3ABTC&quote=fiat%3AUSD&limit=50") != 1 {
+		t.Error("the market's pools read was not warmed once its listing filled")
+	}
+}
+
+// TestBuildWarmer_EmptyListingIsDone: a listing that answers 200 with no rows three times is legitimately empty (a network with
+// no markets), so the warm is done once the other listing's reads are.
+func TestBuildWarmer_EmptyListingIsDone(t *testing.T) {
+	markets := explorerBuildWarmSet["marketListing"]
+	f := &fakeAPI{script: map[string][]any{markets: {`{"data":[]}`}}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone || f.asked(markets) != buildWarmEmptyListingTries {
+		t.Fatalf("state %q after %d listing asks, want done after %d; log:\n%s", state, f.asked(markets), buildWarmEmptyListingTries, logs)
+	}
+}
+
+// TestBuildWarmer_RetriesAReadUntil200: a read refused at start is asked again until it answers 200, and each pass logs its
+// status counts.
+func TestBuildWarmer_RetriesAReadUntil200(t *testing.T) {
+	read := "/v1/assets/native"
+	f := &fakeAPI{script: map[string][]any{read: {http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusOK}}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone || f.asked(read) != 3 {
+		t.Fatalf("state %q after %d asks of %s, want done after 3; log:\n%s", state, f.asked(read), read, logs)
+	}
+	if !strings.Contains(logs, `listing=assetListing pass=1 paths=4 status="200=3 503=1"`) ||
+		!strings.Contains(logs, `listing=assetListing pass=3 paths=1 status="200=1"`) {
+		t.Errorf("pass status breakdown not logged:\n%s", logs)
+	}
+}
+
+// TestBuildWarmer_PersistentFailureIsIncomplete: a read that never answers 200 is retried until the budget ends and the verdict is
+// incomplete (5 of 6 is under 98%), with the final breakdown naming it.
+func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
+	read := "/v1/assets/native"
+	f := &fakeAPI{script: map[string][]any{read: {http.StatusServiceUnavailable}}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmIncomplete {
+		t.Fatalf("state %q, want incomplete; log:\n%s", state, logs)
+	}
+	if f.asked(read) < 5 {
+		t.Errorf("%s asked %d times within the budget, want repeated retries", read, f.asked(read))
+	}
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=6 ok=5`) ||
+		!strings.Contains(logs, `status="-1=1 200=5"`) {
+		t.Errorf("final breakdown not logged:\n%s", logs)
+	}
+}
+
+// TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes: two /v1/pools reads that never answer (a scan outlasting its fill) are
+// handed back to the next pass after one fill's worth of re-asks, so the other fill-backed reads still get the lanes and the
+// verdict counts only the two.
+func TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes(t *testing.T) {
+	f := &fakeAPI{script: map[string][]any{
+		testBuildReads[2]: {http.StatusServiceUnavailable},
+		testBuildReads[3]: {http.StatusServiceUnavailable},
+		// The markets listing answers after a retry, so its reads queue behind the stuck ones.
+		explorerBuildWarmSet["marketListing"]: {http.StatusServiceUnavailable, http.StatusOK},
+	}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=6 ok=4") {
+		t.Fatalf("state %q, want incomplete with paths=6 ok=4; log:\n%s", state, logs)
+	}
+	// Handed back: later passes retry them, rather than one pass re-asking them for the whole budget.
+	if !strings.Contains(logs, "listing=assetListing pass=3 paths=2") {
+		t.Errorf("the stuck reads were not handed back to later passes:\n%s", logs)
+	}
+	for _, p := range testBuildReads[4:] {
+		if f.asked(p) != 1 {
+			t.Errorf("%s asked %d times, want 1 beside the stuck reads", p, f.asked(p))
+		}
+	}
+}
+
+// TestBuildWarmer_ListingNeverAnswersIsIncomplete: a listing still refused at the end of the budget is incomplete, and does not
+// hold back the other listing's reads, which are warmed meanwhile.
+func TestBuildWarmer_ListingNeverAnswersIsIncomplete(t *testing.T) {
+	f := &fakeAPI{script: map[string][]any{explorerBuildWarmSet["marketListing"]: {http.StatusServiceUnavailable}}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "market_listing_ok=false") {
+		t.Fatalf("state %q, want incomplete with market_listing_ok=false; log:\n%s", state, logs)
+	}
+	for _, p := range testBuildReads[:4] {
+		if f.asked(p) != 1 {
+			t.Errorf("asset read %s asked %d times, want 1 while the markets listing is refused", p, f.asked(p))
+		}
+	}
+}
+
+// TestBuildWarmer_HonoursRetryAfter: a lane refused with 429 or 503 holds off for the server's Retry-After before its next ask.
+func TestBuildWarmer_HonoursRetryAfter(t *testing.T) {
+	read := "/v1/assets/native"
+	f := &fakeAPI{script: map[string][]any{read: {http.StatusTooManyRequests, http.StatusOK}}, header: http.Header{"Retry-After": {"7"}}}
+	state, logs, sleeps := runWarm(t, f)
+	if state != v1.BuildWarmDone {
+		t.Fatalf("state %q, want done; log:\n%s", state, logs)
+	}
+	if !slices.Contains(sleeps, 7*time.Second) {
+		t.Errorf("sleeps %v, want a 7 s hold-off from Retry-After", sleeps)
 	}
 }

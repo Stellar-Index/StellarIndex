@@ -68,6 +68,11 @@ if [ "$RC" -eq 0 ] && [ "$POLLS" -eq 3 ] && [[ "$OUT" == *"::warning::build warm
   ok "past the cap it warns and proceeds"
 else bad "capped (rc=$RC polls=$POLLS out=$OUT)"; fi
 
+run_case incomplete "$(body running)" "$(body incomplete)"
+if [ "$RC" -eq 0 ] && [ "$POLLS" -eq 2 ] && [[ "$OUT" == *"::warning::build warm ended incomplete"* ]]; then
+  ok "incomplete warns and proceeds at once, like a timeout"
+else bad "incomplete (rc=$RC polls=$POLLS out=$OUT)"; fi
+
 run_case absent "$(body)"
 if [ "$RC" -eq 0 ] && [ "$POLLS" -eq 1 ] && [[ "$OUT" == *"::warning::"*"no warm field"* ]]; then
   ok "an API without the field is not waited on"
