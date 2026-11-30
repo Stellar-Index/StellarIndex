@@ -82,7 +82,10 @@ func TestFXFlipJudge_Thresholds(t *testing.T) {
 		{"unlisted dual rate under gross", dual, "XYZ", 4900, false, false},
 		{"unlisted dual rate gross", dual, "XYZ", 5100, false, true},
 		{"ECB judged elsewhere", ecb, "EUR", 900, false, false},
-		{"peg judged by witnesses", peg, "SAR", 900, false, false},
+		{"peg 2.6% from the stored rate (SVC)", peg, "SVC", 260, false, false},
+		{"peg 4.5% from the stored rate (TMT)", peg, "TMT", -448, false, false},
+		{"peg constant past 5% from the stored rate", peg, "SAR", -667, false, true},
+		{"peg constant past 5% from the stored rate, accepted", peg, "SAR", -667, true, false},
 	}
 	for _, c := range cases {
 		got := fxFlipJudge(c.p, c.ticker, big.NewRat(c.gapPct, 10000), c.accept)
@@ -95,13 +98,19 @@ func TestFXFlipJudge_Thresholds(t *testing.T) {
 	}
 }
 
-// TestFXFlipAccept_OnlyReviewTickers: -accept-review takes review tickers in any case and refuses any other name.
-func TestFXFlipAccept_OnlyReviewTickers(t *testing.T) {
+// TestFXFlipAccept_OnlyReviewTickersAndPegs: -accept-review takes review tickers and pegs in any case and refuses any other
+// name.
+func TestFXFlipAccept_OnlyReviewTickersAndPegs(t *testing.T) {
 	t.Parallel()
-	if got, err := fxFlipAccept(" dop,SCR, "); err != nil || !got["DOP"] || !got["SCR"] || len(got) != 2 {
-		t.Errorf("accept = %v, %v; want DOP and SCR", got, err)
+	current := map[string]forex.SourcePolicy{
+		"SAR": {Kind: forex.PolicyPeg},
+		"SDG": {Kind: forex.PolicyBlend, RateKind: "official_dual_rate"},
 	}
-	if _, err := fxFlipAccept("DOP,SDG"); err == nil || !strings.Contains(err.Error(), "SDG") {
+	got := fxFlipAccept(" dop,SCR, sar ")
+	if err := fxFlipAcceptable(got, current); err != nil || !got["DOP"] || !got["SCR"] || !got["SAR"] || len(got) != 3 {
+		t.Errorf("accept = %v, %v; want DOP, SCR and the peg SAR", got, err)
+	}
+	if err := fxFlipAcceptable(fxFlipAccept("DOP,SDG"), current); err == nil || !strings.Contains(err.Error(), "SDG") {
 		t.Errorf("accepting a listed, non-review ticker: err = %v, want it refused by name", err)
 	}
 }
@@ -152,6 +161,22 @@ func TestFXFlipPegs_ProductionRule(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "UNWITNESSED\tCVE") {
 		t.Errorf("output %q does not note the unwitnessed CVE", out.String())
+	}
+}
+
+// TestFXFlipPegs_WrongConstantThinWitnesses: a mistyped constant (SAR 3.575, not 3.75) with one home observation and two other
+// witnesses cannot depart by the production rule, but any single witness past 2% fails it.
+func TestFXFlipPegs_WrongConstantThinWitnesses(t *testing.T) {
+	t.Parallel()
+	resolved := map[string]forex.Resolved{"SAR": {Rate: big.NewRat(3575, 1000), Policy: forex.SourcePolicy{Kind: forex.PolicyPeg}}}
+	at := func(w string) forex.PegWitnessObs {
+		return forex.PegWitnessObs{Witness: w, AsOf: "2026-11-27", Rate: "3.75"}
+	}
+	w := fakeWitnesses{"SAR": {home: []forex.PegWitnessObs{at("SAMA")}, others: []forex.PegWitnessObs{at("IMF"), at("BIS")}}}
+	var out bytes.Buffer
+	problems := fxFlipPegs(&out, w, resolved)
+	if len(problems) != 1 || !strings.Contains(problems[0], "SAR") || !strings.Contains(problems[0], "4.895%") {
+		t.Errorf("problems = %q, want SAR failing on a witness 4.895%% away", problems)
 	}
 }
 

@@ -48,17 +48,14 @@ const fxFlipBase = "USD"
 func fxFlipCheck(args []string) error {
 	fs := flag.NewFlagSet("fx-flip-check", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to TOML config file (required)")
-	review := fs.String("accept-review", "", "Comma-separated review tickers (DOP, MUR, SCR) whose printed deviation was checked and accepted")
+	review := fs.String("accept-review", "", "Comma-separated review tickers (DOP, MUR, SCR) or pegs whose printed deviation from the stored rate was checked and accepted")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *cfgPath == "" {
 		return fmt.Errorf("-config is required")
 	}
-	accept, err := fxFlipAccept(*review)
-	if err != nil {
-		return err
-	}
+	accept := fxFlipAccept(*review)
 	cfg, err := config.LoadWithEnv(*cfgPath)
 	if err != nil {
 		return err
@@ -121,6 +118,9 @@ func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, 
 	}
 	policies := forex.PoliciesFromRows(rows)
 	current := forex.PolicyAt(policies, now)
+	if err := fxFlipAcceptable(accept, current); err != nil {
+		return nil, err
+	}
 	stored, err := store.LatestFXQuotes(ctx, now.AddDate(0, 0, -10))
 	if err != nil {
 		return nil, err
@@ -188,7 +188,14 @@ func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored 
 // broke. A review ticker passes only when accepted, and never past the gross-error bound.
 func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat, accepted bool) string {
 	dev := new(big.Rat).Abs(signed)
-	if p.Kind == forex.PolicyPeg || (p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB") {
+	if p.Kind == forex.PolicyPeg {
+		// Thin witnesses cannot refute a wrong constant; the stored vendor rate still can.
+		if dev.Cmp(fxFlipMaxDeviation) > 0 && !accepted {
+			return "peg constant past 5% from the stored rate; check it, then pass -accept-review " + ticker
+		}
+		return ""
+	}
+	if p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB" {
 		return ""
 	}
 	if dev.Cmp(fxFlipGrossError) > 0 {
@@ -232,6 +239,8 @@ func fxFlipPegs(out io.Writer, w fxFlipWitnesses, resolved map[string]forex.Reso
 		switch {
 		case departed:
 			problems = append(problems, fmt.Sprintf("peg %s %s: its witnesses departed: %s", t, r.RateString(), fxFlipWitnessList(obs, r.Rate)))
+		case fxFlipWitnessPast(obs, r.Rate, forex.PegMedianLimit()):
+			problems = append(problems, fmt.Sprintf("peg %s %s: a witness is past %s: %s", t, r.RateString(), pct(forex.PegMedianLimit()), fxFlipWitnessList(obs, r.Rate)))
 		case warn:
 			_, _ = fmt.Fprintf(out, "PEG-WARN\t%s\t%s\t%s\n", t, r.RateString(), fxFlipWitnessList(obs, r.Rate))
 		}
@@ -244,14 +253,34 @@ func fxFlipPegs(out io.Writer, w fxFlipWitnesses, resolved map[string]forex.Reso
 	return problems
 }
 
+// fxFlipWitnessDev is |witness − peg| ÷ peg; nil when the witness rate is not a decimal.
+func fxFlipWitnessDev(o forex.PegWitnessObs, peg *big.Rat) *big.Rat {
+	v, ok := new(big.Rat).SetString(o.Rate)
+	if !ok {
+		return nil
+	}
+	d := v.Sub(v, peg)
+	return d.Abs(d).Quo(d, peg)
+}
+
+// fxFlipWitnessPast reports whether any single witness, home or other, is past limit from peg: a constant mistyped where the
+// witnesses are too few for the production rule to refute it.
+func fxFlipWitnessPast(obs []forex.PegWitnessObs, peg, limit *big.Rat) bool {
+	for _, o := range obs {
+		if d := fxFlipWitnessDev(o, peg); d != nil && d.Cmp(limit) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // fxFlipWitnessList is each observation as "witness as-of rate (deviation from peg)".
 func fxFlipWitnessList(obs []forex.PegWitnessObs, peg *big.Rat) string {
 	parts := make([]string, 0, len(obs))
 	for _, o := range obs {
 		dev := "?"
-		if v, ok := new(big.Rat).SetString(o.Rate); ok {
-			d := new(big.Rat).Sub(v, peg)
-			dev = pct(d.Abs(d).Quo(d, peg))
+		if d := fxFlipWitnessDev(o, peg); d != nil {
+			dev = pct(d)
 		}
 		parts = append(parts, fmt.Sprintf("%s %s %s (%s)", o.Witness, o.AsOf, o.Rate, dev))
 	}
