@@ -16,6 +16,7 @@ import {
 } from '@/lib/buildFetch';
 import { shortAssetText } from '@/lib/asset-label';
 import { CURRENT_NETWORK, USDC_ASSET_ID } from '@/lib/networks';
+import { BUILD_WARM_SET } from '@/lib/buildWarmSet';
 
 const PAIR_SEPARATOR = '~';
 
@@ -50,7 +51,7 @@ export async function generateStaticParams() {
   // The top 100 of the listing /markets/[pair] builds from, so the two share
   // one request and every embed pair is in its price batch.
   const markets = await buildFetchOptional<Market[]>(
-    '/v1/markets?limit=500&order_by=volume_24h_usd_desc',
+    BUILD_WARM_SET.marketListing,
   );
   const out = (markets ?? [])
     .slice(0, 100)

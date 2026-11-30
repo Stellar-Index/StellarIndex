@@ -50,6 +50,8 @@
 # The filename is DERIVED from the last sample in the effective window, never
 # passed in: a name that disagrees with the window measured is the mislabelling
 # this script exists to prevent. The written path is the last line of stdout.
+# Beside it goes sla-proof-<YYYY-MM-DD>.json, the schema-versioned record of the
+# same verdict, rows and window that scripts/ci/sla-proof-release-gate.py reads.
 #
 # Required provenance (environment variables, every one non-empty; none is
 # recoverable from the series, and the numbers are meaningless without each):
@@ -1134,6 +1136,63 @@ if body.count(digest_line) != 1:
 body = body.replace(digest_line, "digest: sha256:%s" % digest, 1)
 with open(out_path, "w") as fh:
     fh.write(body)
+
+
+# The machine-readable record beside the document. Release tooling
+# (scripts/ci/sla-proof-release-gate.py) reads this, never the tables above.
+def num(value):
+    return value if evaluable(value) else None
+
+
+def pct_of(frac):
+    return frac * 100.0 if evaluable(frac) else None
+
+
+def latency_row(ep, value, target, over):
+    return {"worst_run_ms": num(value), "bound_ms": target,
+            "pass": cell_verdict(ep, value, target) == "PROVEN",
+            "window_over_target_pct": pct_of(over)}
+
+
+record = {
+    "schema_version": 1,
+    "generator": "scripts/ops/sla-proof-from-probe.sh",
+    "derivation": "rendered",
+    "document": os.path.basename(out_path),
+    "document_digest": "sha256:%s" % digest,
+    "verdict": overall,
+    "targets": {"p95_ms": P95_TARGET_MS, "p99_ms": P99_TARGET_MS,
+                "availability_pct": AVAILABILITY_TARGET_PCT},
+    "window": {
+        "start": iso(first_ts), "end": iso(last_ts),
+        "effective_seconds": eff_secs,
+        "coverage": num(coverage), "min_coverage": min_coverage,
+        "series_gaps": len(gaps),
+        "no_pass_max_seconds": num(no_pass_max),
+        "max_no_pass_seconds": max_no_pass_sec,
+        "unit_failed_fraction": num(unit_failed_frac),
+        "max_unit_failed_fraction": max_unit_failed_frac,
+        "clean": window_clean,
+    },
+    "unevaluated": unevaluated,
+    "uncovered": sorted(uncovered),
+    "endpoints": {
+        ep: {
+            "p95": latency_row(ep, p95_max.get(ep), P95_TARGET_MS, p95_over.get(ep)),
+            "p99": latency_row(ep, p99_max.get(ep), P99_TARGET_MS, p99_over.get(ep)),
+            "availability": {
+                "window_pct": num(avail_window.get(ep)),
+                "bound_pct": AVAILABILITY_TARGET_PCT,
+                "pass": cell_verdict(ep, avail_window.get(ep), AVAILABILITY_TARGET_PCT,
+                                     False) == "PROVEN",
+                "worst_run_pct": num(avail_min.get(ep)),
+                "window_below_target_pct": pct_of(avail_under.get(ep)),
+            },
+        } for ep in endpoints
+    },
+}
+with open(out_path[:-len(".md")] + ".json", "w") as fh:
+    fh.write(json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n")
 
 print("sla-proof-from-probe: %s — wrote %s (sha256 %s)"
       % (overall, out_path, digest[:16]))
