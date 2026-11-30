@@ -1311,6 +1311,7 @@ func defaultAPIConfig() APIConfig {
 
 // RetiredKeys lists dotted config paths removed from the schema; LoadReader warns on them instead of failing boot, so add an entry in the commit that removes a field.
 var RetiredKeys = map[string]string{
+	"external.dune":                                   "unread — the curated RWA series is no longer ingested",
 	"external.chainlink":                              "Ethereum Chainlink poller retired — Chainlink is read on Stellar via oracle.chainlink_stellar",
 	"divergence.chainlink":                            "Ethereum Chainlink reference retired — divergence.chainlink_stellar replaces it",
 	"aggregate.vwap_window_seconds":                   "GH-1129: unread — windows come from aggregate.windows via AggregatorWindows()",
