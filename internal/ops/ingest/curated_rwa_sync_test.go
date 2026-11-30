@@ -320,6 +320,64 @@ func TestCuratedRWAParse_CountsEveryUnreadableRow(t *testing.T) {
 	}
 }
 
+// The per-company result (query 6961846). Its row shape is hand-written to mirror the subclass query's documented
+// {month_end, <label>, market_cap_usd} columns with `company` as the label; the decoder stays strict, so a different real
+// column set refuses the series rather than being guessed at.
+func TestCuratedRWAParse_ByCompanyShape(t *testing.T) {
+	var counts curatedRWACounts
+	rows := parseCuratedRWAMonthlyByCompany(duneQueryResult{
+		ExecutedAt: time.Date(2026, 9, 17, 5, 0, 0, 0, time.UTC),
+		Rows: rawRows(t, []map[string]any{
+			{"month_end": "2025-09-30", "company": " Spiko ", "market_cap_usd": json.Number("1605012345.678901234567")},
+			{"month_end": "2025-08-31 00:00:00.000 UTC", "company": "Ondo", "market_cap_usd": json.Number("5.356e8")},
+			{"month_end": "2025-09-30", "company": "", "market_cap_usd": json.Number("1")},
+			{"month_end": "2025-09-30", "asset_subclass": "Spiko", "market_cap_usd": json.Number("1")},
+			{"month_end": "2025-09-30", "company": "Etherfuse", "market_cap_usd": "n/a"},
+		}),
+	}, &counts)
+	if counts.Rows != 5 || counts.Kept != 2 || counts.Malformed != 3 {
+		t.Fatalf("counts = %+v, want 2 kept and 3 unreadable of 5", counts)
+	}
+	if rows[0].Subclass != "Ondo" || rows[0].ValueUSD != "535600000" || rows[1].Subclass != "Spiko" {
+		t.Errorf("rows = %+v, want Ondo (August) then Spiko (September), oldest first", rows)
+	}
+	// Every digit of the printed literal: a float64 keeps ~16 significant digits of this 22-digit figure.
+	if rows[1].ValueUSD != "1605012345.678901234567" {
+		t.Errorf("Spiko value = %q, want the printed literal verbatim", rows[1].ValueUSD)
+	}
+	for _, r := range rows {
+		if r.Series != timescale.CuratedRWASeriesMonthlyByCompany || r.SourceQuery != curatedRWAQueryMonthlyByCompany || r.ExecutedAt.IsZero() {
+			t.Errorf("row %+v: want the by-company series from query %d with its execution time", r, curatedRWAQueryMonthlyByCompany)
+		}
+	}
+}
+
+// A by-company result this run can read only in part, or not at all, fails that series alone and is reported as an error.
+func TestCuratedRWAFetchByCompany_WholeResultOrError(t *testing.T) {
+	good := []map[string]any{
+		{"month_end": "2025-09-30", "company": "Spiko", "market_cap_usd": json.Number("1605000000")},
+		{"month_end": "2025-09-30", "company": "Ondo", "market_cap_usd": json.Number("535600000")},
+		{"month_end": "2025-09-30", "company": "Etherfuse", "market_cap_usd": json.Number("17500000")},
+	}
+	srv, gets, _ := stubDuneResults(t, map[int64][]map[string]any{curatedRWAQueryMonthlyByCompany: good}, "QUERY_STATE_COMPLETED")
+	var counts curatedRWACounts
+	rows, err := newCuratedRWAClient(srv.URL, "k").fetchByCompany(context.Background(), &counts)
+	if err != nil || len(rows) != 3 || gets.Load() != 2 || counts.Datapoints != 9 {
+		t.Fatalf("fetchByCompany = %d rows, %v after %d GETs, %d datapoints; want 3 rows over two pages, 9 datapoints", len(rows), err, gets.Load(), counts.Datapoints)
+	}
+
+	partial := append([]map[string]any{{"month_end": "2025-09-30", "issuer": "Spiko", "market_cap_usd": 1}}, good...)
+	srv, _, _ = stubDuneResults(t, map[int64][]map[string]any{curatedRWAQueryMonthlyByCompany: partial}, "QUERY_STATE_COMPLETED")
+	if rows, err := newCuratedRWAClient(srv.URL, "k").fetchByCompany(context.Background(), &curatedRWACounts{}); err == nil || rows != nil {
+		t.Errorf("partially parsed by-company result = %d rows, %v; want refused whole", len(rows), err)
+	}
+
+	srv, _, _ = stubDuneResults(t, map[int64][]map[string]any{}, "QUERY_STATE_COMPLETED")
+	if _, err := newCuratedRWAClient(srv.URL, "k").fetchByCompany(context.Background(), &curatedRWACounts{}); err == nil {
+		t.Error("unreadable by-company query: err = nil")
+	}
+}
+
 // rawRows renders fixture rows as the decoder receives them.
 func rawRows(t *testing.T, rows []map[string]any) []json.RawMessage {
 	t.Helper()
@@ -437,6 +495,9 @@ func TestCuratedRWASync_AFailedWriteStampsNothing(t *testing.T) {
 		curatedRWAQueryMonthlyBySubclass: {
 			{"month_end": "2025-08-31", "asset_subclass": "US Treasuries", "market_cap_usd": json.Number("3100000000")},
 			{"month_end": "2025-09-30", "asset_subclass": "US Treasuries", "market_cap_usd": json.Number("3900000000")},
+		},
+		curatedRWAQueryMonthlyByCompany: {
+			{"month_end": "2025-09-30", "company": "Spiko", "market_cap_usd": json.Number("1605000000")},
 		},
 	}
 	plain, gets, _ := stubDuneResults(t, byQuery, "QUERY_STATE_COMPLETED")

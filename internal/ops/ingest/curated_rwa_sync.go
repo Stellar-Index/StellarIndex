@@ -39,7 +39,7 @@ const (
 )
 
 // The dashboard's PUBLIC queries, by id and title as the curator names
-// them. A read of either needs any Dune API key and no execution.
+// them. A read of any needs any Dune API key and no execution.
 const (
 	// curatedRWAQueryMonthlyTotal is "RWAs on Stellar: RWA Mcap by Month": rows {month_end, total_rwa_market_cap_usd}, one per month; its
 	// latest row is the dashboard headline.
@@ -47,11 +47,14 @@ const (
 	// curatedRWAQueryMonthlyBySubclass is "RWAs on Stellar: Mcap by Month by Asset Subclass": rows {month_end, asset_subclass,
 	// market_cap_usd}, one per month and subclass.
 	curatedRWAQueryMonthlyBySubclass int64 = 6961847
+	// curatedRWAQueryMonthlyByCompany is "RWAs on Stellar: Mcap by Month by Company": rows {month_end, company,
+	// market_cap_usd}, one per month and company. Read apart from the other two (see fetchByCompany).
+	curatedRWAQueryMonthlyByCompany int64 = 6961846
 )
 
 // curatedRWACounts is one run's accounting, printed and emitted.
 type curatedRWACounts struct {
-	// Rows is every row the two results carried; Kept is what parsed;
+	// Rows is every row the results carried; Kept is what parsed;
 	// Malformed is the difference — and any of it refuses the run (see
 	// curatedRWAWholeResult), so a run that returns rows carries zero.
 	Rows      int
@@ -109,6 +112,11 @@ func curatedRWASync(args []string) error {
 	if err != nil {
 		return err
 	}
+	companyRows, companyErr := client.fetchByCompany(ctx, &counts)
+	if companyErr != nil {
+		fmt.Fprintf(os.Stderr, "curated-rwa-sync: WARN %v — the total and subclass series are still published; the per-company series keeps its last rows until they age out, and this run exits failed\n", companyErr)
+	}
+	rows = append(rows, companyRows...)
 	fmt.Printf("Read %d rows; kept %d (%d months on the total series, latest %s = %s USD, executed %s); %d unreadable, none of which a published run tolerates; %d datapoints metered.\n",
 		counts.Rows, counts.Kept, counts.Months, counts.LatestMonthEnd, counts.LatestTotalUSD,
 		counts.ExecutedAt.UTC().Format(time.RFC3339), counts.Malformed, counts.Datapoints)
@@ -116,7 +124,7 @@ func curatedRWASync(args []string) error {
 	if dryRun {
 		stampCuratedRWATextfile(*textfile, counts, false, false)
 		fmt.Println("Dry run — nothing written.")
-		return nil
+		return companyErr
 	}
 
 	// Stamped only once the cache write commits: a failed Open or replace
@@ -134,8 +142,12 @@ func curatedRWASync(args []string) error {
 		return err
 	}
 	stampCuratedRWATextfile(*textfile, counts, true, false)
-	fmt.Printf("Synced: %d rows replaced across %d series (curator=%s).\n", inserted, 2, curatedRWACuratorDune)
-	return nil
+	series := 2
+	if companyErr == nil {
+		series = 3
+	}
+	fmt.Printf("Synced: %d rows replaced across %d series (curator=%s).\n", inserted, series, curatedRWACuratorDune)
+	return companyErr
 }
 
 // ─── client ─────────────────────────────────────────────────────────
@@ -243,6 +255,26 @@ func (c *curatedRWAClient) fetch(ctx context.Context) ([]timescale.CuratedRWAPub
 	counts.LatestMonthEnd = last.MonthEnd.Format("2006-01-02")
 	counts.LatestTotalUSD = last.ValueUSD
 	return append(totalRows, splitRows...), counts, nil
+}
+
+// fetchByCompany reads the per-company result, held to the same whole-result rule as fetch. It is a separate call because the
+// cache replaces per series: its failure leaves the headline series publishable instead of withholding them too.
+func (c *curatedRWAClient) fetchByCompany(ctx context.Context, counts *curatedRWACounts) ([]timescale.CuratedRWAPublishedRow, error) {
+	res, err := c.readQueryResult(ctx, curatedRWAQueryMonthlyByCompany)
+	if err != nil {
+		return nil, err
+	}
+	counts.Datapoints += res.Datapoints
+	before := counts.Malformed
+	rows := parseCuratedRWAMonthlyByCompany(res, counts)
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("curated-rwa-sync: query %d printed no usable row (%d read, %d malformed)",
+			curatedRWAQueryMonthlyByCompany, len(res.Rows), counts.Malformed-before)
+	}
+	if err := curatedRWAWholeResult(curatedRWAQueryMonthlyByCompany, len(res.Rows), counts.Malformed-before); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // curatedRWAWholeResult refuses a result this run could only read in part: the cache is replaced series-whole, so publishing survivors would delete the dropped month and re-date the headline total older.
@@ -357,25 +389,54 @@ func parseCuratedRWAMonthlyTotal(res duneQueryResult, counts *curatedRWACounts) 
 	return out
 }
 
+type duneMonthlyByCompanyRow struct {
+	MonthEnd     string      `json:"month_end"`
+	Company      string      `json:"company"`
+	MarketCapUSD json.Number `json:"market_cap_usd"`
+}
+
 func parseCuratedRWAMonthlyBySubclass(res duneQueryResult, counts *curatedRWACounts) []timescale.CuratedRWAPublishedRow {
+	return parseCuratedRWALabelledSplit(res, counts, timescale.CuratedRWASeriesMonthlyBySubclass, curatedRWAQueryMonthlyBySubclass,
+		func(raw json.RawMessage) (month, label string, value json.Number, err error) {
+			var r duneMonthlyBySubclassRow
+			err = decodeStrict(raw, &r)
+			return r.MonthEnd, r.AssetSubclass, r.MarketCapUSD, err
+		})
+}
+
+func parseCuratedRWAMonthlyByCompany(res duneQueryResult, counts *curatedRWACounts) []timescale.CuratedRWAPublishedRow {
+	return parseCuratedRWALabelledSplit(res, counts, timescale.CuratedRWASeriesMonthlyByCompany, curatedRWAQueryMonthlyByCompany,
+		func(raw json.RawMessage) (month, label string, value json.Number, err error) {
+			var r duneMonthlyByCompanyRow
+			err = decodeStrict(raw, &r)
+			return r.MonthEnd, r.Company, r.MarketCapUSD, err
+		})
+}
+
+// parseCuratedRWALabelledSplit parses a {month, label, value} split series; an empty label is malformed, since it would collide
+// with the total series' key.
+func parseCuratedRWALabelledSplit(
+	res duneQueryResult, counts *curatedRWACounts, series string, query int64,
+	decode func(json.RawMessage) (month, label string, value json.Number, err error),
+) []timescale.CuratedRWAPublishedRow {
 	out := make([]timescale.CuratedRWAPublishedRow, 0, len(res.Rows))
 	for _, raw := range res.Rows {
 		counts.Rows++
-		var r duneMonthlyBySubclassRow
-		if err := decodeStrict(raw, &r); err != nil {
+		rawMonth, rawLabel, rawValue, err := decode(raw)
+		if err != nil {
 			counts.Malformed++
 			continue
 		}
-		month, ok := curatedRWAMonthEnd(r.MonthEnd)
-		value, okV := curatedRWADecimal(r.MarketCapUSD)
-		subclass := strings.TrimSpace(r.AssetSubclass)
-		if !ok || !okV || subclass == "" {
+		month, ok := curatedRWAMonthEnd(rawMonth)
+		value, okV := curatedRWADecimal(rawValue)
+		label := strings.TrimSpace(rawLabel)
+		if !ok || !okV || label == "" {
 			counts.Malformed++
 			continue
 		}
 		out = append(out, timescale.CuratedRWAPublishedRow{
-			Series: timescale.CuratedRWASeriesMonthlyBySubclass, MonthEnd: month, Subclass: subclass, ValueUSD: value,
-			SourceQuery: curatedRWAQueryMonthlyBySubclass, ExecutedAt: res.ExecutedAt,
+			Series: series, MonthEnd: month, Subclass: label, ValueUSD: value,
+			SourceQuery: query, ExecutedAt: res.ExecutedAt,
 		})
 		counts.Kept++
 	}
@@ -517,7 +578,7 @@ func writeCuratedRWATextfile(path string, c curatedRWACounts, written, refused b
 	var b strings.Builder
 	lbl := fmt.Sprintf(`{curator=%q}`, curatedRWACuratorDune)
 	fmt.Fprintf(&b, "# HELP stellarindex_curated_rwa_sync_last_run_unix Unix time the most recent curated-RWA sync completed: a refusal, a dry run or a committed write. A failed read or write stamps nothing.\n# TYPE stellarindex_curated_rwa_sync_last_run_unix gauge\nstellarindex_curated_rwa_sync_last_run_unix%s %d\n", lbl, time.Now().Unix())
-	fmt.Fprintf(&b, "# HELP stellarindex_curated_rwa_sync_rows Rows of the curator's published series kept by the most recent sync (monthly totals plus the per-subclass split).\n# TYPE stellarindex_curated_rwa_sync_rows gauge\nstellarindex_curated_rwa_sync_rows%s %d\n", lbl, c.Kept)
+	fmt.Fprintf(&b, "# HELP stellarindex_curated_rwa_sync_rows Rows of the curator's published series kept by the most recent sync (monthly totals plus the per-subclass and per-company splits).\n# TYPE stellarindex_curated_rwa_sync_rows gauge\nstellarindex_curated_rwa_sync_rows%s %d\n", lbl, c.Kept)
 	fmt.Fprintf(&b, "# HELP stellarindex_curated_rwa_sync_datapoints_read Datapoints the curator's platform reported metering for the results the most recent sync read. Reads of a public query's latest result bill by datapoint (a fraction of a credit) and never execute the query; there is no execution cost to report.\n# TYPE stellarindex_curated_rwa_sync_datapoints_read gauge\nstellarindex_curated_rwa_sync_datapoints_read%s %d\n", lbl, c.Datapoints)
 	var executed int64
 	if !c.ExecutedAt.IsZero() {
