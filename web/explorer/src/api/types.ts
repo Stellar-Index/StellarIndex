@@ -11899,6 +11899,7 @@ export interface components {
              */
             curated_assets?: components["schemas"]["RWAAsset"][];
             curated?: components["schemas"]["RWACuratedSummary"];
+            face_value?: components["schemas"]["RWAFaceValue"];
             /**
              * @description How many candidate assets each requirement turned away, over
              *     the issuer-bound SEP-1 attestations that reached the ordered
@@ -13282,9 +13283,39 @@ export interface components {
              *     the two can differ. Present iff `by_subclass` is non-empty.
              */
             by_subclass_executed_at?: string;
+            /** @description True when `by_subclass_executed_at` is more than 48 hours old. Absent (false) otherwise. */
+            by_subclass_stale?: boolean;
+            /**
+             * @description The latest month's total split by the curator's own company
+             *     labels, largest first, each beside this index's verified
+             *     figure for the same company where a reviewed table binds the
+             *     label to issuer accounts or contracts (never a code or a name
+             *     search). The curator's figures are never added to any verified
+             *     total, price or ordering. Empty, with `by_company_unavailable`
+             *     naming why, when no row is published for `as_of` or the query
+             *     has not run in 7 days.
+             */
+            by_company: components["schemas"]["RWACuratedPublishedCompany"][];
+            /**
+             * Format: date-time
+             * @description When the curator's per-company query last ran (RFC 3339). Present iff `by_company` is non-empty.
+             */
+            by_company_executed_at?: string;
+            /** @description True when `by_company_executed_at` is more than 48 hours old. Absent (false) otherwise. */
+            by_company_stale?: boolean;
+            /**
+             * @description Why `by_company` is empty. `duplicate_labels`: two stored
+             *     labels are equal after trimming and case-folding, so the
+             *     split is not at one row per company and neither row is
+             *     served. Absent when it is served.
+             * @enum {string}
+             */
+            by_company_unavailable?: "not_published_for_as_of" | "not_run_within_7d" | "duplicate_labels";
+            /** @description Each series' public query, with a URL to open its result. */
+            sources: components["schemas"]["RWACuratedSource"][];
             /** @description The whole monthly total series, oldest month first; its last point is `as_of` / `total_usd`. */
             series: components["schemas"]["RWACuratedPublishedPoint"][];
-            /** @description The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847`. */
+            /** @description The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847 / 6961846`. */
             source: string;
             /**
              * @description `total_usd` minus this index's verified total on the same day
@@ -13302,6 +13333,95 @@ export interface components {
             subclass: string;
             /** @description A decimal string at 2dp. */
             value_usd: string;
+            /**
+             * @description Always `unmatched`; a subclass label has no stable identity binding it to verified assets.
+             * @enum {string}
+             */
+            match: "unmatched";
+            match_reason: string;
+        };
+        /** @description One company of the curator's split, in the curator's words, and the verified figure beside it. */
+        RWACuratedPublishedCompany: {
+            /** @description The curator's label, verbatim. */
+            company: string;
+            /** @description The curator's figure, a decimal string at 2dp. */
+            value_usd: string;
+            /**
+             * @description `matched` when a reviewed table row binds the label to issuer accounts or contracts.
+             * @enum {string}
+             */
+            match: "matched" | "unmatched";
+            /** @description The reviewed row's evidence, or why the label is unmatched. */
+            match_reason: string;
+            verified?: components["schemas"]["RWACuratedVerifiedFigure"];
+        };
+        /**
+         * @description This index's reference-basis total over the verified rows whose
+         *     issuer account or contract the reviewed binding names. Present
+         *     iff `match` is `matched`.
+         */
+        RWACuratedVerifiedFigure: {
+            assets: number;
+            assets_unvalued: number;
+            /** @description A decimal string at 2dp. Absent when no matched row carries a reference value, never "0.00". */
+            value_usd?: string;
+            /** @description True when a matched row is unvalued or valued from a floor supply, or a cap bound the verified set. */
+            lower_bound: boolean;
+        };
+        /** @description One public query a published series was read from. */
+        RWACuratedSource: {
+            /** @enum {string} */
+            series: "monthly_total" | "by_subclass" | "by_company";
+            /** Format: int64 */
+            query_id: number;
+            /** @description e.g. `dune query 6961846` */
+            label: string;
+            /** Format: uri */
+            url: string;
+        };
+        /**
+         * @description Members of the verified set valued on neither basis whose
+         *     issuer-bound SEP-1 entry declares a currency as `anchor_asset`,
+         *     totalled at one unit of that currency per token, per currency,
+         *     never converted. The unit is the issuer's declaration, unchecked
+         *     against any price, oracle or NAV: never part of `summary`,
+         *     `by_class`, `by_issuer` or any ordering. Only a plainly
+         *     unpriced member is summed: a fiat-anchored member whose market
+         *     cap a guard refused, or that lacks a supply or scale, is counted
+         *     in `excluded` under its reason instead. Absent when no member is
+         *     fiat-anchored and unvalued.
+         */
+        RWAFaceValue: {
+            /** @enum {string} */
+            label: "face value, unverified";
+            /** @enum {boolean} */
+            in_verified_total: false;
+            assets: number;
+            by_currency: {
+                /** @description ISO 4217 code. */
+                currency: string;
+                /** @description Exact decimal string in that currency's units. */
+                amount: string;
+                assets: number;
+                /** @description True when a summed supply is a provable floor, or anything is excluded. */
+                lower_bound: boolean;
+            }[];
+            /** @description True when any member may be missing from the totals (`excluded` is non-empty) or a summed supply is a floor. */
+            lower_bound: boolean;
+            /**
+             * @description What the totals leave out, per reason: a refused market-cap
+             *     reason (`decimals_mismatch`, `supply_stale`,
+             *     `ticker_collision`, `low_liquidity`, ...), a valuation status
+             *     other than `unpriced` / `price_unmeasured`,
+             *     `supply_unavailable`, `decimals_unavailable`, or
+             *     `membership_truncated` (count 1) when a cap or an unread
+             *     source bound the set.
+             */
+            excluded: {
+                reason: string;
+                assets: number;
+            }[];
+            basis: string;
         };
         /** @description One month of the curator's published total series. */
         RWACuratedPublishedPoint: {

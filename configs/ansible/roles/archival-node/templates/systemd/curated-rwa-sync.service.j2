@@ -4,14 +4,16 @@
 # about tokenized real-world assets on Stellar — first curator: the
 # Stellar team's public "RWAs on Stellar" Dune dashboard — into
 # curated_rwa_published_series (migration 0162) for the RWA surface's
-# curated arm. A run READS the latest result of two of that dashboard's
+# curated arm. A run READS the latest result of three of that dashboard's
 # public queries by GET (/api/v1/query/{id}/results — ids 6961845, the
-# monthly RWA market-cap total, and 6961847, that total split by the
-# curator's asset-subclass labels), paged 1,000 rows at a time to the
+# monthly RWA market-cap total, 6961847, that total split by the
+# curator's asset-subclass labels, and 6961846, split by the curator's
+# company labels; a failed company read leaves the other two written
+# and fails the unit), paged 1,000 rows at a time to the
 # row count the result declares, at most 5,000 rows per query. It never
 # executes SQL: a read of a public query's latest result is billed by
 # datapoint (a fraction of a credit), and what the platform metered for
-# the two reads is emitted as the gauge
+# the reads is emitted as the gauge
 # stellarindex_curated_rwa_sync_datapoints_read, so the price of this
 # arm is a metric. The run also stamps
 # stellarindex_curated_rwa_sync_executed_at_unix — when the curator's

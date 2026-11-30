@@ -22965,6 +22965,8 @@ components:
           items: { $ref: "#/components/schemas/RWAAsset" }
         curated:
           $ref: "#/components/schemas/RWACuratedSummary"
+        face_value:
+          $ref: "#/components/schemas/RWAFaceValue"
         refused:
           type: array
           description: |
@@ -24447,7 +24449,7 @@ components:
         inside its recognition bound, or when `executed_at` is more than
         7 days old: the curator's own query has not run in a week,
         however recently this index read its result.
-      required: [total_usd, as_of, executed_at, by_subclass, series, source]
+      required: [total_usd, as_of, executed_at, by_subclass, by_company, sources, series, source]
       properties:
         total_usd:
           type: string
@@ -24483,13 +24485,47 @@ components:
             When the curator's split query last ran (RFC 3339). The split
             is a separate query execution from `executed_at`'s total, so
             the two can differ. Present iff `by_subclass` is non-empty.
+        by_subclass_stale:
+          type: boolean
+          description: True when `by_subclass_executed_at` is more than 48 hours old. Absent (false) otherwise.
+        by_company:
+          type: array
+          description: |
+            The latest month's total split by the curator's own company
+            labels, largest first, each beside this index's verified
+            figure for the same company where a reviewed table binds the
+            label to issuer accounts or contracts (never a code or a name
+            search). The curator's figures are never added to any verified
+            total, price or ordering. Empty, with `by_company_unavailable`
+            naming why, when no row is published for `as_of` or the query
+            has not run in 7 days.
+          items: { $ref: "#/components/schemas/RWACuratedPublishedCompany" }
+        by_company_executed_at:
+          type: string
+          format: date-time
+          description: When the curator's per-company query last ran (RFC 3339). Present iff `by_company` is non-empty.
+        by_company_stale:
+          type: boolean
+          description: True when `by_company_executed_at` is more than 48 hours old. Absent (false) otherwise.
+        by_company_unavailable:
+          type: string
+          enum: [not_published_for_as_of, not_run_within_7d, duplicate_labels]
+          description: |
+            Why `by_company` is empty. `duplicate_labels`: two stored
+            labels are equal after trimming and case-folding, so the
+            split is not at one row per company and neither row is
+            served. Absent when it is served.
+        sources:
+          type: array
+          description: Each series' public query, with a URL to open its result.
+          items: { $ref: "#/components/schemas/RWACuratedSource" }
         series:
           type: array
           description: The whole monthly total series, oldest month first; its last point is `as_of` / `total_usd`.
           items: { $ref: "#/components/schemas/RWACuratedPublishedPoint" }
         source:
           type: string
-          description: The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847`.
+          description: The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847 / 6961846`.
         gap_vs_verified_usd:
           type: string
           description: |
@@ -24504,10 +24540,105 @@ components:
     RWACuratedPublishedSplit:
       type: object
       description: One line of the curator's subclass split, in the curator's vocabulary.
-      required: [subclass, value_usd]
+      required: [subclass, value_usd, match, match_reason]
       properties:
         subclass: { type: string }
         value_usd: { type: string, description: A decimal string at 2dp. }
+        match:
+          type: string
+          enum: [unmatched]
+          description: Always `unmatched`; a subclass label has no stable identity binding it to verified assets.
+        match_reason: { type: string }
+
+    RWACuratedPublishedCompany:
+      type: object
+      description: One company of the curator's split, in the curator's words, and the verified figure beside it.
+      required: [company, value_usd, match, match_reason]
+      properties:
+        company: { type: string, description: "The curator's label, verbatim." }
+        value_usd: { type: string, description: "The curator's figure, a decimal string at 2dp." }
+        match:
+          type: string
+          enum: [matched, unmatched]
+          description: "`matched` when a reviewed table row binds the label to issuer accounts or contracts."
+        match_reason: { type: string, description: "The reviewed row's evidence, or why the label is unmatched." }
+        verified: { $ref: "#/components/schemas/RWACuratedVerifiedFigure" }
+
+    RWACuratedVerifiedFigure:
+      type: object
+      description: |
+        This index's reference-basis total over the verified rows whose
+        issuer account or contract the reviewed binding names. Present
+        iff `match` is `matched`.
+      required: [assets, assets_unvalued, lower_bound]
+      properties:
+        assets: { type: integer }
+        assets_unvalued: { type: integer }
+        value_usd:
+          type: string
+          description: A decimal string at 2dp. Absent when no matched row carries a reference value, never "0.00".
+        lower_bound:
+          type: boolean
+          description: True when a matched row is unvalued or valued from a floor supply, or a cap bound the verified set.
+
+    RWACuratedSource:
+      type: object
+      description: One public query a published series was read from.
+      required: [series, query_id, label, url]
+      properties:
+        series: { type: string, enum: [monthly_total, by_subclass, by_company] }
+        query_id: { type: integer, format: int64 }
+        label: { type: string, description: "e.g. `dune query 6961846`" }
+        url: { type: string, format: uri }
+
+    RWAFaceValue:
+      type: object
+      description: |
+        Members of the verified set valued on neither basis whose
+        issuer-bound SEP-1 entry declares a currency as `anchor_asset`,
+        totalled at one unit of that currency per token, per currency,
+        never converted. The unit is the issuer's declaration, unchecked
+        against any price, oracle or NAV: never part of `summary`,
+        `by_class`, `by_issuer` or any ordering. Only a plainly
+        unpriced member is summed: a fiat-anchored member whose market
+        cap a guard refused, or that lacks a supply or scale, is counted
+        in `excluded` under its reason instead. Absent when no member is
+        fiat-anchored and unvalued.
+      required: [label, in_verified_total, assets, by_currency, lower_bound, excluded, basis]
+      properties:
+        label: { type: string, enum: ["face value, unverified"] }
+        in_verified_total: { type: boolean, enum: [false] }
+        assets: { type: integer }
+        by_currency:
+          type: array
+          items:
+            type: object
+            required: [currency, amount, assets, lower_bound]
+            properties:
+              currency: { type: string, description: ISO 4217 code. }
+              amount: { type: string, description: Exact decimal string in that currency's units. }
+              assets: { type: integer }
+              lower_bound: { type: boolean, description: "True when a summed supply is a provable floor, or anything is excluded." }
+        lower_bound:
+          type: boolean
+          description: True when any member may be missing from the totals (`excluded` is non-empty) or a summed supply is a floor.
+        excluded:
+          type: array
+          description: |
+            What the totals leave out, per reason: a refused market-cap
+            reason (`decimals_mismatch`, `supply_stale`,
+            `ticker_collision`, `low_liquidity`, ...), a valuation status
+            other than `unpriced` / `price_unmeasured`,
+            `supply_unavailable`, `decimals_unavailable`, or
+            `membership_truncated` (count 1) when a cap or an unread
+            source bound the set.
+          items:
+            type: object
+            required: [reason, assets]
+            properties:
+              reason: { type: string }
+              assets: { type: integer }
+        basis: { type: string }
 
     RWACuratedPublishedPoint:
       type: object

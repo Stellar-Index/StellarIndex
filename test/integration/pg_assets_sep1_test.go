@@ -119,6 +119,13 @@ func TestCuratedRWAPublished_ReplacePerSeriesAndRead(t *testing.T) {
 			SourceQuery: 6961847, ExecutedAt: splitExecuted,
 		}
 	}
+	companyExecuted := executed.Add(-2 * time.Hour)
+	company := func(mo time.Time, name, v string) timescale.CuratedRWAPublishedRow {
+		return timescale.CuratedRWAPublishedRow{
+			Series: timescale.CuratedRWASeriesMonthlyByCompany, MonthEnd: mo, Subclass: name, ValueUSD: v,
+			SourceQuery: 6961846, ExecutedAt: companyExecuted,
+		}
+	}
 
 	// ── run 1: two months of total, a split for each ──
 	n, err := store.ReplaceCuratedRWAPublished(ctx, curator, []timescale.CuratedRWAPublishedRow{
@@ -128,12 +135,14 @@ func TestCuratedRWAPublished_ReplacePerSeriesAndRead(t *testing.T) {
 		split(month(2025, 7, 31), "Private Credit", "900000000.00"),
 		split(month(2025, 8, 31), "US Treasuries", "3100000000.00"),
 		split(month(2025, 8, 31), "Private Credit", "904795860.00"),
+		company(month(2025, 8, 31), "Spiko", "1605012345.678901234567"),
+		company(month(2025, 8, 31), "Ondo", "535600000"),
 	})
 	if err != nil {
 		t.Fatalf("replace run 1: %v", err)
 	}
-	if n != 6 {
-		t.Errorf("run 1 inserted %d rows, want 6", n)
+	if n != 8 {
+		t.Errorf("run 1 inserted %d rows, want 8", n)
 	}
 
 	got, err := store.LatestCuratedPublished(ctx, curator)
@@ -161,9 +170,15 @@ func TestCuratedRWAPublished_ReplacePerSeriesAndRead(t *testing.T) {
 	if len(got.Series) != 2 || !got.Series[0].MonthEnd.Equal(month(2025, 7, 31)) || got.Series[1].ValueUSD != "4004795860.00" {
 		t.Errorf("series = %+v, want two points oldest first", got.Series)
 	}
-	if len(got.BySubclass) != 2 || got.BySubclass[0].Subclass != "US Treasuries" || got.BySubclass[0].ValueUSD != "3100000000.00" ||
-		got.BySubclass[1].Subclass != "Private Credit" || got.BySubclass[1].ValueUSD != "904795860.00" {
+	if len(got.BySubclass) != 2 || got.BySubclass[0].Label != "US Treasuries" || got.BySubclass[0].ValueUSD != "3100000000.00" ||
+		got.BySubclass[1].Label != "Private Credit" || got.BySubclass[1].ValueUSD != "904795860.00" {
 		t.Errorf("split = %+v, want the LATEST month's two rows largest first", got.BySubclass)
+	}
+	// The per-company split reads apart from the subclass one, on its own query and clock, every digit of NUMERIC kept.
+	if len(got.ByCompany) != 2 || got.ByCompany[0].Label != "Spiko" || got.ByCompany[0].ValueUSD != "1605012345.678901234567" ||
+		got.ByCompany[1].Label != "Ondo" || got.CompanySourceQuery != 6961846 || !got.CompanyExecutedAt.Equal(companyExecuted) {
+		t.Errorf("by company = %+v from query %d at %v, want Spiko then Ondo from 6961846 at %v",
+			got.ByCompany, got.CompanySourceQuery, got.CompanyExecutedAt, companyExecuted)
 	}
 
 	// Run 2, the total series alone, one month dropped and one added: July must be gone from the total series, September
