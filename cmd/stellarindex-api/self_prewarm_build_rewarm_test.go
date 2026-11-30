@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,26 @@ func TestBuildRewarm_PeriodUnderAssetDetailTTL(t *testing.T) {
 	}
 }
 
+// TestBuildChartRewarmPeriod_OnTheHourInsideTheRefreshBound: a chart cycle starts as each hourly bucket closes, and rebuilds
+// each hourly entry before its 15-minute refresh bound ends it.
+func TestBuildChartRewarmPeriod_OnTheHourInsideTheRefreshBound(t *testing.T) {
+	if buildChartRewarmPeriod <= 0 || time.Hour%buildChartRewarmPeriod != 0 || buildChartRewarmPeriod >= 15*time.Minute {
+		t.Fatalf("chart rewarm period %v, want a divisor of an hour under 15 minutes", buildChartRewarmPeriod)
+	}
+}
+
+// onlyRewarm keeps the one re-warm a test drives: the fake clock advances on every sleep, so two loops would share it.
+func onlyRewarm(t *testing.T, w *buildWarmer, name string) {
+	t.Helper()
+	for _, rr := range w.rewarms {
+		if rr.name == name {
+			w.rewarms = []rewarmReads{rr}
+			return
+		}
+	}
+	t.Fatalf("no %s re-warm in %+v", name, w.rewarms)
+}
+
 // TestBuildRewarm_KeepsShortLivedReadsFreshUntilWindow: after the warm the asset listing and every asset detail are re-asked
 // once per period until the window from the warm's END closes (here the warm spends over two periods on a refused markets
 // listing); the long-lived pools reads and the markets listing are not re-asked.
@@ -39,6 +60,7 @@ func TestBuildRewarm_KeepsShortLivedReadsFreshUntilWindow(t *testing.T) {
 		t.Fatalf("state %q, want done; log:\n%s", state, logs)
 	}
 	warmSleeps := len(*sleeps)
+	onlyRewarm(t, w, "asset_detail")
 	w.rewarm(context.Background())
 
 	cycles := int(buildRewarmWindow/buildRewarmPeriod) - 1 // the last period would end on the window's close
@@ -61,10 +83,10 @@ func TestBuildRewarm_KeepsShortLivedReadsFreshUntilWindow(t *testing.T) {
 		}
 	}
 	out := logs.String()
-	if !strings.Contains(out, `level=DEBUG msg="explorer build rewarm cycle" cycle=1 paths=3 status="200=3"`) {
+	if !strings.Contains(out, `level=DEBUG msg="explorer build rewarm cycle" reads=asset_detail cycle=1 paths=3 status="200=3"`) {
 		t.Errorf("per-cycle debug line not logged:\n%s", out)
 	}
-	if want := fmt.Sprintf(`level=INFO msg="explorer build rewarm finished" cycles=%d status="200=%d"`, cycles, 3*cycles); !strings.Contains(out, want) {
+	if want := fmt.Sprintf(`level=INFO msg="explorer build rewarm finished" reads=asset_detail cycles=%d status="200=%d"`, cycles, 3*cycles); !strings.Contains(out, want) {
 		t.Errorf("summary %q not logged:\n%s", want, out)
 	}
 	if strings.Contains(out, "outlasted") {
@@ -87,6 +109,7 @@ func TestBuildRewarm_SlowCycleWarnsAndFollowsAtOnce(t *testing.T) {
 		}
 		return 0
 	})
+	onlyRewarm(t, w, "asset_detail")
 	w.rewarm(context.Background())
 	if got := (*sleeps)[warmSleeps:]; len(got) != 1 || got[0] != buildRewarmPeriod {
 		t.Errorf("rewarm sleeps %v, want only the first period: each overrunning cycle is followed at once", got)
@@ -94,7 +117,7 @@ func TestBuildRewarm_SlowCycleWarnsAndFollowsAtOnce(t *testing.T) {
 	if f.maxActive > 1 {
 		t.Errorf("a path was asked by %d cycles at once, want no overlap", f.maxActive)
 	}
-	if out := logs.String(); !strings.Contains(out, `level=WARN msg="explorer build rewarm cycle outlasted the asset-detail TTL; entries may have lapsed" cycle=1 duration=2m20s ttl=2m0s`) {
+	if out := logs.String(); !strings.Contains(out, `level=WARN msg="explorer build rewarm cycle outlasted its bound; entries may have lapsed" reads=asset_detail cycle=1 duration=2m20s bound=2m0s`) {
 		t.Errorf("TTL warning not logged:\n%s", out)
 	}
 }
@@ -107,6 +130,7 @@ func TestBuildRewarm_FollowsTheListing(t *testing.T) {
 	if state := w.run(context.Background()); state != v1.BuildWarmDone {
 		t.Fatalf("state %q, want done; log:\n%s", state, logs)
 	}
+	onlyRewarm(t, w, "asset_detail")
 	w.rewarm(context.Background())
 	cycles := int(buildRewarmWindow/buildRewarmPeriod) - 1
 	if got := f.asked("/v1/assets/NEWASSET"); got != cycles {
@@ -114,6 +138,44 @@ func TestBuildRewarm_FollowsTheListing(t *testing.T) {
 	}
 	if got := f.asked(testBuildReads[1]); got != 1 {
 		t.Errorf("an asset leaving the listing was asked %d times, want the warm's 1 only", got)
+	}
+}
+
+// TestBuildRewarm_ChartsOnTheTenMinuteGrid: the pair charts and their listing are re-asked on the wall-clock multiples of the
+// chart period, the first after the warm's end, until the window closes; the asset reads are not.
+func TestBuildRewarm_ChartsOnTheTenMinuteGrid(t *testing.T) {
+	markets := explorerBuildWarmSet["marketListing"]
+	refused := http.StatusServiceUnavailable
+	// Five refusals hold the warm for 135 s (5+10+20+40+60 s of backoff), off the grid.
+	f := &fakeAPI{script: map[string][]any{markets: {refused, refused, refused, refused, refused, http.StatusOK}}}
+	w, logs, sleeps := fakeClockWarmer(t, f)
+	if state := w.run(context.Background()); state != v1.BuildWarmDone {
+		t.Fatalf("state %q, want done; log:\n%s", state, logs)
+	}
+	warmSleeps := len(*sleeps)
+	onlyRewarm(t, w, "pair_chart")
+	w.rewarm(context.Background())
+
+	// The window runs to 135 s + 30 min; cycles start at 10, 20 and 30 minutes.
+	want := []time.Duration{465 * time.Second, buildChartRewarmPeriod, buildChartRewarmPeriod}
+	if got := (*sleeps)[warmSleeps:]; !slices.Equal(got, want) {
+		t.Errorf("chart rewarm sleeps %v, want %v: cycles on the 10-minute grid", got, want)
+	}
+	if got := f.asked(markets); got != 6+3 {
+		t.Errorf("%s asked %d times, want the warm's 6 plus 3 rewarm cycles", markets, got)
+	}
+	for _, p := range testBuildReads[6:] {
+		if got := f.asked(p); got != 1+3 {
+			t.Errorf("%s asked %d times, want the warm's 1 plus 3 rewarm cycles", p, got)
+		}
+	}
+	for _, p := range append([]string{explorerBuildWarmSet["assetListing"]}, testBuildReads[:6]...) {
+		if got := f.asked(p); got != 1 {
+			t.Errorf("%s asked %d times, want the warm's 1 only", p, got)
+		}
+	}
+	if !strings.Contains(logs.String(), `level=INFO msg="explorer build rewarm finished" reads=pair_chart cycles=3`) {
+		t.Errorf("chart summary not logged:\n%s", logs.String())
 	}
 }
 
@@ -157,8 +219,11 @@ func TestBuildRewarm_StopsOnCancel(t *testing.T) {
 		}
 		return resp
 	})
-	w.rewarmPeriod = 10 * time.Millisecond
-	w.rewarmEnd, w.rewarmRows = time.Now().Add(time.Hour), buildWarmListing{{AssetID: "native"}}
+	w.rewarmEnd = time.Now().Add(time.Hour)
+	w.rewarms = []rewarmReads{{
+		name: "asset_detail", listingKey: "assetListing", template: "assetDetail",
+		period: 10 * time.Millisecond, bound: v1.AssetDetailCacheTTL, rows: buildWarmListing{{AssetID: "native"}},
+	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.rewarm(ctx); close(done) }()
@@ -201,8 +266,11 @@ func TestBuildRewarm_StaysWithinLanes(t *testing.T) {
 	for i := range rows {
 		rows[i].AssetID = fmt.Sprintf("A%d", i)
 	}
-	w.rewarmPeriod = time.Millisecond
-	w.rewarmEnd, w.rewarmRows = time.Now().Add(200*time.Millisecond), rows
+	w.rewarmEnd = time.Now().Add(200 * time.Millisecond)
+	w.rewarms = []rewarmReads{{
+		name: "asset_detail", listingKey: "assetListing", template: "assetDetail",
+		period: time.Millisecond, bound: v1.AssetDetailCacheTTL, rows: rows,
+	}}
 	w.rewarm(context.Background())
 	mu.Lock()
 	defer mu.Unlock()

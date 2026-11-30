@@ -61,6 +61,8 @@ var testBuildReads = []string{
 	"/v1/pools?asset=" + testUSDC + "&limit=100&order_by=volume_24h_usd_desc",
 	"/v1/pools?base=native&quote=" + testUSDC + "&limit=50",
 	"/v1/pools?base=crypto%3ABTC&quote=fiat%3AUSD&limit=50",
+	"/v1/chart?asset=native&quote=" + testUSDC + "&timeframe=24h&granularity=1h",
+	"/v1/chart?asset=crypto%3ABTC&quote=fiat%3AUSD&timeframe=24h&granularity=1h",
 }
 
 // fakeAPI answers each path from a script: the i-th ask of a path gets script[path][i] (the last entry repeats), where an entry is
@@ -295,7 +297,7 @@ func TestBuildWarmer_RetriesAReadUntil200(t *testing.T) {
 }
 
 // TestBuildWarmer_PersistentFailureIsIncomplete: a read that never answers 200 is retried until the budget ends and the verdict is
-// incomplete (5 of 6 is under 98%), with the final breakdown naming it.
+// incomplete (7 of 8 is under 98%), with the final breakdown naming it.
 func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	read := "/v1/assets/native"
 	f := &fakeAPI{script: map[string][]any{read: {http.StatusServiceUnavailable}}}
@@ -306,8 +308,8 @@ func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	if f.asked(read) < 5 {
 		t.Errorf("%s asked %d times within the budget, want repeated retries", read, f.asked(read))
 	}
-	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=6 ok=5`) ||
-		!strings.Contains(logs, `status="-1=1 200=5"`) {
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=8 ok=7`) ||
+		!strings.Contains(logs, `status="-1=1 200=7"`) {
 		t.Errorf("final breakdown not logged:\n%s", logs)
 	}
 }
@@ -323,8 +325,8 @@ func TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes(t *testing.T) {
 		explorerBuildWarmSet["marketListing"]: {http.StatusServiceUnavailable, http.StatusOK},
 	}}
 	state, logs, _ := runWarm(t, f)
-	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=6 ok=4") {
-		t.Fatalf("state %q, want incomplete with paths=6 ok=4; log:\n%s", state, logs)
+	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=8 ok=6") {
+		t.Fatalf("state %q, want incomplete with paths=8 ok=6; log:\n%s", state, logs)
 	}
 	// Handed back: later passes retry them, rather than one pass re-asking them for the whole budget.
 	if !strings.Contains(logs, "listing=assetListing pass=3 paths=2") {

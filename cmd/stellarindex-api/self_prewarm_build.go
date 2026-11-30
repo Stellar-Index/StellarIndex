@@ -30,6 +30,7 @@ var explorerBuildWarmSet = map[string]string{
 	"assetPools":    "/v1/pools?asset={asset}&limit=100&order_by=volume_24h_usd_desc",
 	"marketListing": "/v1/markets?limit=500&order_by=volume_24h_usd_desc",
 	"pairPools":     "/v1/pools?base={base}&quote={quote}&limit=50",
+	"pairChart":     "/v1/chart?asset={base}&quote={quote}&timeframe=24h&granularity=1h",
 }
 
 const (
@@ -59,6 +60,10 @@ const (
 	// buildRewarmWindow, from the warm's end, covers the explorer build the deploy starts once readyz reports the warm: it has
 	// begun minutes after the warm ended and read for ten more.
 	buildRewarmWindow = 30 * time.Minute
+	// buildChartRewarmPeriod spaces the pair-chart re-warm on the wall-clock multiples of 10 minutes: one cycle starts as each
+	// hourly bucket closes (when every 24h/1h chart entry expires), and each rebuild lands well inside the 15-minute refresh
+	// bound that otherwise ends an hourly entry.
+	buildChartRewarmPeriod = 10 * time.Minute
 )
 
 // buildWarmListing is the rows of a listing the build enumerates: asset_id for /v1/assets, base/quote for /v1/markets.
@@ -79,18 +84,18 @@ type buildWarmer struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by both listings' reads.
 	lanes, fillLanes chan struct{}
-	// rewarmPeriod and rewarmWindow are [buildRewarmPeriod] and [buildRewarmWindow].
-	rewarmPeriod, rewarmWindow time.Duration
-	// rewarmEnd is when [buildWarmer.rewarm] stops, zero when it does not run; rewarmRows the asset rows it starts from.
-	rewarmEnd  time.Time
-	rewarmRows buildWarmListing
+	// rewarmPeriod, chartRewarmPeriod and rewarmWindow are [buildRewarmPeriod], [buildChartRewarmPeriod] and [buildRewarmWindow].
+	rewarmPeriod, chartRewarmPeriod, rewarmWindow time.Duration
+	// rewarmEnd is when [buildWarmer.rewarm] stops; rewarms the reads it keeps warm, one per listing that answered.
+	rewarmEnd time.Time
+	rewarms   []rewarmReads
 }
 
 func newBuildWarmer(logger *slog.Logger, get func(string) *http.Response) *buildWarmer {
 	return &buildWarmer{
 		logger: logger, get: get, budget: buildWarmBudget, now: time.Now, sleep: sleepCtx,
 		lanes: make(chan struct{}, buildWarmLanes), fillLanes: make(chan struct{}, buildWarmFillLanes),
-		rewarmPeriod: buildRewarmPeriod, rewarmWindow: buildRewarmWindow,
+		rewarmPeriod: buildRewarmPeriod, chartRewarmPeriod: buildChartRewarmPeriod, rewarmWindow: buildRewarmWindow,
 	}
 }
 
@@ -150,9 +155,21 @@ func (w *buildWarmer) run(ctx context.Context) string {
 	if ctx.Err() == nil && assets.listingOK && markets.listingOK && ok*100 >= buildWarmDonePercent*total {
 		state = v1.BuildWarmDone
 	}
-	// The build runs after an incomplete warm too, so the asset reads stay warm whenever their listing answered.
-	if ctx.Err() == nil && assets.listingOK {
-		w.rewarmEnd, w.rewarmRows = w.now().Add(w.rewarmWindow), assets.rows
+	// The build runs after an incomplete warm too, so a listing's reads stay warm whenever it answered.
+	if ctx.Err() == nil {
+		w.rewarmEnd = w.now().Add(w.rewarmWindow)
+		if assets.listingOK {
+			w.rewarms = append(w.rewarms, rewarmReads{
+				name: "asset_detail", listingKey: "assetListing", template: "assetDetail",
+				period: w.rewarmPeriod, bound: v1.AssetDetailCacheTTL, rows: assets.rows,
+			})
+		}
+		if markets.listingOK {
+			w.rewarms = append(w.rewarms, rewarmReads{
+				name: "pair_chart", listingKey: "marketListing", template: "pairChart",
+				period: w.chartRewarmPeriod, aligned: true, bound: w.chartRewarmPeriod, rows: markets.rows,
+			})
+		}
 	}
 	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", ok,
 		"asset_listing_ok", assets.listingOK, "market_listing_ok", markets.listingOK,
@@ -161,18 +178,46 @@ func (w *buildWarmer) run(ctx context.Context) string {
 	return state
 }
 
-// rewarm re-reads the asset listing and re-asks every listed asset's detail every [buildRewarmPeriod] until [buildRewarmWindow]
-// after the warm ended: the warm is one-shot, and a prewarm ask re-renders and re-stores an asset-detail entry, so without it
-// every entry has lapsed by the time the build reads it. Each cycle warms the listing's current rows (the last answered set when
-// it does not answer), so an asset entering the list is covered. It shares the warm's lanes; asset detail is not fill-backed.
+// rewarmReads is one listing's re-warmed reads: its template's read for every row, re-asked each period.
+type rewarmReads struct {
+	name, listingKey, template string
+	period                     time.Duration
+	// aligned starts cycles on the wall-clock multiples of period, so one starts as each bucket of that grid closes.
+	aligned bool
+	// bound is the cycle length past which entries may have lapsed.
+	bound time.Duration
+	rows  buildWarmListing
+}
+
+// rewarm runs every [rewarmReads] the warm left until [buildRewarmWindow] after it ended: the warm is one-shot, and a prewarm ask
+// rebuilds and re-stores its entry, so without it the build reads entries that lapsed after the warm. Both share the warm's lanes.
 func (w *buildWarmer) rewarm(ctx context.Context) {
 	defer recoverBackgroundWorker(w.logger, "self-prewarm-build-rewarm")
-	if w.rewarmEnd.IsZero() {
-		return
+	var wg sync.WaitGroup
+	for _, rr := range w.rewarms {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer recoverBackgroundWorker(w.logger, "self-prewarm-build-rewarm-"+rr.name)
+			w.rewarmLoop(ctx, rr)
+		}()
 	}
-	end, rows := w.rewarmEnd, w.rewarmRows
+	wg.Wait()
+}
+
+// rewarmLoop re-reads rr's listing and re-asks its read for each current row (the last answered set when the listing does not
+// answer, so a row entering the list is covered) every period, start to start: a cycle that overran is followed at once, never
+// by a catch-up burst.
+func (w *buildWarmer) rewarmLoop(ctx context.Context, rr rewarmReads) {
+	end, rows := w.rewarmEnd, rr.rows
 	cycles, longest, totals := 0, time.Duration(0), map[int]int{}
-	for next := w.now().Add(w.rewarmPeriod); ; next = next.Add(w.rewarmPeriod) {
+	nextAfter := func(t time.Time) time.Time {
+		if rr.aligned {
+			return t.Truncate(rr.period).Add(rr.period)
+		}
+		return t.Add(rr.period)
+	}
+	for next := nextAfter(w.now()); ; {
 		if wait := next.Sub(w.now()); wait > 0 && !w.sleepUntil(ctx, wait, end) {
 			break
 		}
@@ -180,7 +225,7 @@ func (w *buildWarmer) rewarm(ctx context.Context) {
 			break
 		}
 		start := w.now()
-		fresh, code, ok := w.rewarmListing(ctx)
+		fresh, code, ok := w.rewarmListing(ctx, rr.listingKey)
 		if !ok {
 			break
 		}
@@ -188,7 +233,7 @@ func (w *buildWarmer) rewarm(ctx context.Context) {
 			rows = fresh
 		}
 		counts := map[int]int{code: 1}
-		paths := buildWarmPaths(map[string]string{"assetDetail": explorerBuildWarmSet["assetDetail"]}, rows, nil)
+		paths := buildWarmPaths(map[string]string{rr.template: explorerBuildWarmSet[rr.template]}, rows, rows)
 		for _, c := range w.pass(ctx, paths, end) {
 			counts[c]++
 		}
@@ -198,23 +243,22 @@ func (w *buildWarmer) rewarm(ctx context.Context) {
 		cycles++
 		took := w.now().Sub(start)
 		longest = max(longest, took)
-		w.logger.Debug("explorer build rewarm cycle", "cycle", cycles, "paths", 1+len(paths),
+		w.logger.Debug("explorer build rewarm cycle", "reads", rr.name, "cycle", cycles, "paths", 1+len(paths),
 			"status", statusBreakdown(counts), "duration", took.Round(time.Millisecond).String())
-		if took > v1.AssetDetailCacheTTL {
-			w.logger.Warn("explorer build rewarm cycle outlasted the asset-detail TTL; entries may have lapsed",
-				"cycle", cycles, "duration", took.Round(time.Second).String(), "ttl", v1.AssetDetailCacheTTL.String())
+		if took > rr.bound {
+			w.logger.Warn("explorer build rewarm cycle outlasted its bound; entries may have lapsed", "reads", rr.name,
+				"cycle", cycles, "duration", took.Round(time.Second).String(), "bound", rr.bound.String())
 		}
-		// Start to start: a cycle that overran the period is followed at once, never by a catch-up burst.
-		next = start
+		next = nextAfter(start)
 	}
-	w.logger.Info("explorer build rewarm finished", "cycles", cycles, "status", statusBreakdown(totals),
+	w.logger.Info("explorer build rewarm finished", "reads", rr.name, "cycles", cycles, "status", statusBreakdown(totals),
 		"longest_cycle", longest.Round(time.Second).String())
 }
 
-// rewarmListing reads the asset listing once within the lanes: its rows when it answered, and its status; ok is false when ctx
-// ended before a lane freed.
-func (w *buildWarmer) rewarmListing(ctx context.Context) (buildWarmListing, int, bool) {
-	path := explorerBuildWarmSet["assetListing"]
+// rewarmListing reads a listing once within the lanes: its rows when it answered, and its status; ok is false when ctx ended
+// before a lane freed.
+func (w *buildWarmer) rewarmListing(ctx context.Context, listingKey string) (buildWarmListing, int, bool) {
+	path := explorerBuildWarmSet[listingKey]
 	fill := fillBacked(path)
 	if !w.acquire(ctx, fill) {
 		return nil, 0, false
