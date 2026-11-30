@@ -161,12 +161,46 @@ report is committed to a public repo and records it verbatim); nothing measured.
 
 A **breached** threshold is not a refusal: the k6 renderer writes `Verdict: FAIL` (exit 1) and
 the document is retained. The weekly probe generator has no `FAIL`: a breach there reads
-`Verdict: NOT PROVEN`, the same as a gap. `scripts/dev/cut-release.sh` therefore refuses any
-verdict but `PROVEN` unless `SLA_PROOF_OVERRIDE_REASON` gives a reason. A probe window with **holes** renders as `Verdict: NOT PROVEN`: a gap in
+`Verdict: NOT PROVEN`, the same as a gap. A probe window with **holes** renders as `Verdict: NOT PROVEN`: a gap in
 `stellarindex_sla_probe_run_duration_seconds` means scraping stopped; a frozen
 `last_pass_timestamp` means the probe stopped while the textfile collector kept re-serving its
 last output. An **unevaluable headline cell** renders `n/a`, is named in the report and keeps
 the verdict `NOT PROVEN` (exit 1).
+
+### The release gate's reading of a proof
+
+Beside each document the probe generator writes `sla-proof-YYYY-MM-DD.json`, a
+schema-versioned record of the same verdict: per endpoint the worst-run p95 and p99 with their
+bounds, pass flags and share of the window over each target; the window availability with its
+bound and pass flag; the window's start, end, coverage and coverage floor, series gaps,
+liveness bounds and clean flag; and any unevaluated or uncovered cells. The weekly workflow
+commits both files in one commit. The verdict itself is unchanged by any of this.
+
+`scripts/dev/cut-release.sh` step 5b runs `scripts/ci/sla-proof-release-gate.py` on the newest
+proof (rc 0 pass, 3 pass with a warning, 1 refuse):
+
+- no proof, or the newest older than `SLA_PROOF_MAX_AGE_DAYS` (default 45): refuse, with no
+  override.
+- `PROVEN`: pass.
+- `NOT PROVEN`: pass with a `WARN` naming each missed endpoint, its bound, worst-run value and
+  share of the window over target, only when the record accounts for the whole verdict and
+  every availability row held; each missed latency row (p95 or p99) was over target for at
+  most 1.0 % of the window; no missed endpoint also missed any row in the preceding proof; and
+  the window is clean with coverage at or above its floor and no unevaluated or uncovered cell.
+  The **preceding proof** is the older proof whose record's window ends within one hour of this
+  window's start: the previous back-to-back week. It must list the same endpoints. With no
+  older proof at all nothing can repeat, so a first miss passes; when older proofs exist but
+  none joins this window (a skipped week, an overlapping re-run, no record, unreadable times),
+  the gate refuses.
+- anything else refuses: an availability miss, a repeat, a larger share, an unclean window, a
+  changed endpoint set, a missing, unreadable or unknown-schema record, a non-finite number or a
+  share outside [0, 100], a record inconsistent with itself or with the document's verdict and
+  `digest:` lines, or a verdict other than `PROVEN`/`NOT PROVEN`. `SLA_PROOF_OVERRIDE_REASON` with a non-blank reason is the
+  only way past such a refusal, and the reason is echoed.
+
+A record for a proof rendered before the generator wrote records is transcribed from the
+document at its printed precision, and its `derivation` field says so;
+`scripts/ci/sla-proof-release-gate-test.sh` checks every committed record against its document.
 
 ## Where the numbers come from
 
