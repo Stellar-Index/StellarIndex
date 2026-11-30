@@ -143,6 +143,46 @@ func (c *fxFixingCache) fromMemory(p timescale.FXReadPolicy, tickers []string, e
 	return out, true
 }
 
+// fxTipRefreshEvery is how old the last load may be before a tip read starts a delta load: the tip's daily leg trails a row
+// committed since by at most this plus the load.
+const fxTipRefreshEvery = 30 * time.Second
+
+// fxTipMemoryMaxAge bounds how old a load the tip answers from; past it (loads failing) the tip reads the store.
+const fxTipMemoryMaxAge = 5 * time.Minute
+
+// tipBind binds the tip's legs from memory: each ticker's newest row in force at min(now, L − FXFixingIngestSlack), the last
+// instant every row the load at L could be missing (committed after L, stamped at most the slack earlier) is excluded from;
+// the next load brings those in. With the whole lookback held, a ticker with no row has none in the store either, so it is
+// errFXLegMissing. The store is read only before the first load, when the policy moved since it, or when the last load is
+// older than [fxTipMemoryMaxAge].
+func (c *fxFixingCache) tipBind(ctx context.Context, p timescale.FXReadPolicy, tickers []string, now time.Time) (map[string]timescale.FXFixingBinding, error) {
+	c.mu.Lock()
+	if c.followPolicyLocked(p) && !c.loadedAt.IsZero() {
+		if now.Sub(c.loadedAt) > fxTipRefreshEvery {
+			c.refreshLocked() //nolint:contextcheck // the refresh must outlive this request
+		}
+		cutoff := now
+		if seen := c.loadedAt.Add(-timescale.FXFixingIngestSlack); seen.Before(cutoff) {
+			cutoff = seen
+		}
+		if now.Sub(c.loadedAt) <= fxTipMemoryMaxAge && !cutoff.Add(-c.lookback()).Before(c.floor) {
+			out := make(map[string]timescale.FXFixingBinding, len(tickers))
+			for _, t := range tickers {
+				f, ok := c.policy.SelectFXFixing(c.rows[t], cutoff, c.maxAge)
+				if !ok {
+					c.mu.Unlock()
+					return nil, errFXLegMissing
+				}
+				out[t] = timescale.FXFixingBinding{FXFixing: f, Resolution: fxResolutionOf(f.Grain)}
+			}
+			c.mu.Unlock()
+			return out, nil
+		}
+	}
+	c.mu.Unlock()
+	return c.bind(ctx, p, tickers, now.Add(timescale.FXFixingLag))
+}
+
 // refreshLocked starts one detached delta load unless one is in flight.
 func (c *fxFixingCache) refreshLocked() {
 	if c.flight != nil {
@@ -235,6 +275,11 @@ func (s *Server) bindFXFixingsUnder(ctx context.Context, p timescale.FXReadPolic
 	if err != nil {
 		return nil, err
 	}
+	return s.labelFXLegs(ctx, p, tickers, bound)
+}
+
+// labelFXLegs checks each bound row against the source exclusions and, under the daily primary, labels it with its basis.
+func (s *Server) labelFXLegs(ctx context.Context, p timescale.FXReadPolicy, tickers []string, bound map[string]timescale.FXFixingBinding) (map[string]fxLeg, error) {
 	daily, policies, err := s.fxFixings.legPolicies(ctx, p)
 	if err != nil {
 		return nil, err

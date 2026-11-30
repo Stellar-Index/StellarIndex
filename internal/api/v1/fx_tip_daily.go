@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
-	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
 // tipDailyLegs binds the tip's FX legs while the daily primary's policy is in force: each ticker's newest committed reference
@@ -21,7 +20,10 @@ func (s *Server) tipDailyLegs(ctx context.Context, tickers []string) (legs map[s
 	if !p.Active() {
 		return nil, false, nil
 	}
-	legs, err = s.bindFXFixingsUnder(ctx, p, tickers, time.Now().UTC().Add(timescale.FXFixingLag))
+	bound, err := s.fxFixings.tipBind(ctx, p, tickers, time.Now().UTC())
+	if err == nil {
+		legs, err = s.labelFXLegs(ctx, p, tickers, bound)
+	}
 	if errors.Is(err, errFXLegMissing) {
 		return nil, true, newPriceWithheld(PriceWithheldFXLeg)
 	}

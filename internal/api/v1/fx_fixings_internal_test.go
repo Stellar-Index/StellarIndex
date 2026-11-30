@@ -156,6 +156,65 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 	}
 }
 
+// TestFXFixingCacheTip_AnswersFromMemory: after the first load, tip reads bind from memory with no store binding and at most
+// one delta load per fxTipRefreshEvery, however many read; a row committed after a load but stamped inside its slack is
+// picked up by the next delta load and then served.
+func TestFXFixingCacheTip_AnswersFromMemory(t *testing.T) {
+	const maxAge = 76 * time.Hour
+	loadAt := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	daily := func(rate string, binds time.Time) timescale.FXFixing {
+		r := fixingRow("EUR", timescale.FXGrainDay, binds.Add(-time.Hour), rate, 0)
+		r.Source, r.BindsAt = "frankfurter", binds
+		return r
+	}
+	reader := &switchingFixings{switched: true, countingFixings: countingFixings{
+		rows:      []timescale.FXFixing{daily("0.91", loadAt.Add(-20*time.Hour))},
+		loadAt:    loadAt,
+		dbBinding: map[string]timescale.FXFixingBinding{"EUR": {FXFixing: daily("0.91", loadAt.Add(-20*time.Hour))}},
+	}}
+	c := newFXFixingCache(reader, slog.New(slog.NewTextHandler(io.Discard, nil)), maxAge)
+	ctx, p := context.Background(), c.currentPolicy()
+
+	if _, err := c.tipBind(ctx, p, []string{"EUR"}, loadAt.Add(time.Second)); err != nil { // cold: store + first load
+		t.Fatal(err)
+	}
+	waitLoaded(t, c)
+	db0, loads0 := reader.reads()
+	for i := range 100 {
+		got, err := c.tipBind(ctx, p, []string{"EUR"}, loadAt.Add(time.Duration(i)*100*time.Millisecond))
+		if err != nil || got["EUR"].RateUSD != "0.91" {
+			t.Fatalf("tip read %d: %+v %v", i, got, err)
+		}
+	}
+	if db, loads := reader.reads(); db != db0 || loads != loads0 {
+		t.Fatalf("100 tip reads inside the refresh interval: %d store bindings, %d loads; want none", db-db0, loads-loads0)
+	}
+	if _, err := c.tipBind(ctx, p, []string{"JPY"}, loadAt.Add(time.Second)); !errors.Is(err, errFXLegMissing) {
+		t.Errorf("unheld ticker on the tip: err = %v, want errFXLegMissing without a store read", err)
+	}
+
+	// A row binding before L − slack but committed after L (stamped inside the slack): the next load re-reads from L − slack.
+	late := daily("0.92", loadAt.Add(-2*timescale.FXFixingIngestSlack))
+	stamped := loadAt.Add(-timescale.FXFixingIngestSlack / 2)
+	reader.mu.Lock()
+	reader.rows, reader.loadAt = append(reader.rows, late), loadAt.Add(time.Minute)
+	reader.mu.Unlock()
+	now := loadAt.Add(fxTipRefreshEvery + time.Second)
+	for range 50 {
+		if _, err := c.tipBind(ctx, p, []string{"EUR"}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitLoaded(t, c)
+	if db, loads := reader.reads(); db != db0 || loads != loads0+1 || reader.loads[loads-1].After(stamped) {
+		t.Fatalf("past the refresh interval: %d store bindings, %d loads, last after=%v; want 0, 1, at most %v",
+			db-db0, loads-loads0, reader.loads[loads-1], stamped)
+	}
+	if got, err := c.tipBind(ctx, p, []string{"EUR"}, now); err != nil || got["EUR"].RateUSD != "0.92" {
+		t.Errorf("after the delta load: %+v %v, want the row stamped inside the slack", got, err)
+	}
+}
+
 // switchingFixings is countingFixings whose read policy changes when switched is set, as the store's does at forex.switch_at.
 type switchingFixings struct {
 	countingFixings
