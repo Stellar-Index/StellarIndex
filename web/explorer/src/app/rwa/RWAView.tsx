@@ -148,7 +148,7 @@ const PREMIUM_REASON: Record<string, string> = {
 const REFERENCE_VALUE_REASON: Record<string, string> = {
   ...PREMIUM_REASON,
   reference_contract_not_bound:
-    'This token is issued by a contract, and nothing binds a contract address to an oracle feed. The only available join is the symbol the contract declares about itself, and pricing a token by a self-declared ticker is exactly what this page refuses to do with a code.',
+    'This token is issued by a contract, and no reviewed binding ties its address to an oracle feed. The only available join is the symbol the contract declares about itself, and pricing a token by a self-declared ticker is exactly what this page refuses to do with a code.',
   supply_unavailable:
     'An independent valuation of the instrument exists, but no circulating-supply reading does, so there is no float to value.',
   reference_not_positive:
@@ -245,6 +245,8 @@ const FUNNEL_DROP_PROSE: Record<string, string> = {
   reference_not_usd_denominated: 'The feed is quoted in a reserve asset',
   no_reference_feed: 'Bound, but no oracle is publishing it',
   reference_expired: 'The feed has been silent for over a week',
+  reference_outside_listing_bound: 'The value is 3x away from the listing price',
+  reference_uncorroborated: 'No listing price to check the feed against',
   reference_not_positive: 'The oracle published a non-positive value',
   supply_unavailable: 'No circulating-supply reading',
   ...REFUSAL_PROSE,

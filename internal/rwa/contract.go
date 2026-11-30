@@ -198,6 +198,14 @@ type contractInstrument struct {
 	Instrument string
 	// Class is the [anchorClasses] value.
 	Class string
+	// Feed, when set, is the ADR-0028 oracle feed whose value is one token of THIS contract; FeedEvidence names the
+	// feed for this token and FeedVerifiedOn is the UTC date it was read there. Empty: no oracle values the contract.
+	Feed, FeedEvidence, FeedVerifiedOn string
+	// FeedSource is the one oracle Feed is read from ([FeedSource]).
+	FeedSource string
+	// ListingCorroborated marks a feed whose only check is the address's own listing price: with no usable listing price
+	// its value is refused, not served unchecked.
+	ListingCorroborated bool
 }
 
 // Spiko's tokenized money-market funds, addresses from github.com/spiko-tech/stellar-contracts
@@ -243,9 +251,45 @@ var contractInstruments = []contractInstrument{
 	{ContractID: spikoSAFO, Instrument: "Spiko Amundi Overnight Swap Fund, USD share class (SAFO)", Class: "fund"},
 	{ContractID: spikoGbpSAFO, Instrument: "Spiko Amundi Overnight Swap Fund, GBP share class (gbpSAFO)", Class: "fund"},
 	{ContractID: spikoChfSAFO, Instrument: "Spiko Amundi Overnight Swap Fund, CHF share class (chfSAFO)", Class: "fund"},
-	{ContractID: matrixdockXAUM, Instrument: "Matrixdock Gold (XAUm)", Class: "commodity"},
-	{ContractID: centrifugeDeJTRSY, Instrument: "Janus Henderson Anemoy Treasury Fund, Centrifuge deRWA token (deJTRSY)", Class: "bond"},
-	{ContractID: centrifugeDeJAAA, Instrument: "Janus Henderson Anemoy AAA CLO Fund, Centrifuge deRWA token (deJAAA)", Class: "bond"},
+	// WEAKER: no Stellar market price corroborates the feed, so the listing bound is its only check (a gram/ounce slip).
+	// Chainlink also publishes an XAUm reference rate; only RedStone's is read.
+	{
+		ContractID: matrixdockXAUM, Instrument: "Matrixdock Gold (XAUm)", Class: "commodity",
+		Feed: "XAUm", FeedEvidence: redstoneStellarFeeds, FeedVerifiedOn: contractFeedReadOn, FeedSource: FeedSourceRedStone,
+		ListingCorroborated: true,
+	},
+	// Each deRWA feed agrees with its token's own Stellar market price to within about 1%.
+	{
+		ContractID: centrifugeDeJTRSY, Instrument: "Janus Henderson Anemoy Treasury Fund, Centrifuge deRWA token (deJTRSY)", Class: "bond",
+		Feed: "deJTRSY", FeedEvidence: redstoneStellarFeeds, FeedVerifiedOn: contractFeedReadOn, FeedSource: FeedSourceRedStone,
+	},
+	{
+		ContractID: centrifugeDeJAAA, Instrument: "Janus Henderson Anemoy AAA CLO Fund, Centrifuge deRWA token (deJAAA)", Class: "bond",
+		Feed: "deJAAA", FeedEvidence: redstoneStellarFeeds, FeedVerifiedOn: contractFeedReadOn, FeedSource: FeedSourceRedStone,
+	},
+}
+
+// redstoneStellarFeeds lists RedStone's Stellar mainnet push feeds, XAUm, deJTRSY and deJAAA among them; each is the
+// issuer-reported value of one token (`<CODE>_FUNDAMENTAL/USD`), the instrument the bound contract issues.
+const (
+	redstoneStellarFeeds = "https://developers.stellar.org/docs/data/oracles/oracle-providers"
+	contractFeedReadOn   = "2026-11-29"
+)
+
+// ContractFeed is the oracle binding of one contract address.
+type ContractFeed struct {
+	Feed, Source        string
+	ListingCorroborated bool
+}
+
+// ContractInstrumentFeed returns the oracle feed bound to this exact contract address; a contract naming itself after a
+// feed is not bound by its symbol.
+func ContractInstrumentFeed(contractID string) (ContractFeed, bool) {
+	b, ok := contractInstrumentOf(contractID)
+	if !ok || b.Feed == "" {
+		return ContractFeed{}, false
+	}
+	return ContractFeed{Feed: b.Feed, Source: b.FeedSource, ListingCorroborated: b.ListingCorroborated}, true
 }
 
 // ContractInstrumentClass reports whether a curated binding may carry this class; it backs the guard on the hand-maintained contractInstruments literal.
@@ -271,6 +315,10 @@ type ContractInstrumentBinding struct {
 	ContractID string
 	Instrument string
 	Class      string
+
+	Feed, FeedEvidence, FeedVerifiedOn string
+	FeedSource                         string
+	ListingCorroborated                bool
 }
 
 // ContractInstrumentBindings returns the curated set in a stable order for audit.

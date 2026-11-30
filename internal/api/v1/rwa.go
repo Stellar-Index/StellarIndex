@@ -313,6 +313,8 @@ type RWABoundContractInstrument struct {
 	ContractID string `json:"contract_id"`
 	Instrument string `json:"instrument"`
 	Class      string `json:"class"`
+	// Feed is the oracle feed (canonical `rwa:` form) bound to this exact address; absent when none is.
+	Feed string `json:"feed,omitempty"`
 }
 
 // rwaBoundContractInstruments projects the curated contract set (internal/rwa) onto the wire type.
@@ -320,9 +322,11 @@ func rwaBoundContractInstruments() []RWABoundContractInstrument {
 	src := rwa.ContractInstrumentBindings()
 	out := make([]RWABoundContractInstrument, 0, len(src))
 	for _, b := range src {
-		out = append(out, RWABoundContractInstrument{
-			ContractID: b.ContractID, Instrument: b.Instrument, Class: b.Class,
-		})
+		row := RWABoundContractInstrument{ContractID: b.ContractID, Instrument: b.Instrument, Class: b.Class}
+		if b.Feed != "" {
+			row.Feed = "rwa:" + b.Feed
+		}
+		out = append(out, row)
 	}
 	return out
 }

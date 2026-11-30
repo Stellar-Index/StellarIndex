@@ -382,10 +382,14 @@ function Coverage({
 
 const EXCLUDED_LABEL: Record<string, string> = {
   not_bound: 'with no oracle feed bound to their exact (code, issuer)',
-  contract_not_bound: 'contract-issued, which the binding table cannot key',
+  contract_not_bound: 'contract-issued, with no oracle feed bound to their address',
   issuer_flagged: 'withheld for a scam-class issuer flag',
   no_supply_history: 'with no supply history in the lake',
   supply_incomplete: 'whose recorded supply flows are incomplete',
+  decimals_unavailable: 'whose on-chain decimals could not be read',
+  reference_outside_listing_bound: 'whose feed value is 3x away from its listing price',
+  reference_uncorroborated: 'whose feed has no listing price to be checked against',
+  source_excluded: 'whose every priced day is under an operator exclusion',
   no_reference_history: 'whose instrument has no published value history',
   no_same_day_observation: 'with no supply outstanding on any priced day',
   reference_isin_mismatch: 'whose declared ISIN contradicts a curated binding',

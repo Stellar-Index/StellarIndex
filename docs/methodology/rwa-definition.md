@@ -667,16 +667,33 @@ and the section below.
 ### Contract-issued members are refused by name
 
 A contract member has a supply from the certified lake and its own declared
-decimals, and is still **not** reference-valued. Nothing binds a contract
-**address** to an oracle feed.
+decimals, and is **not** reference-valued on an oracle unless a reviewed
+binding ties its exact **address** to a feed. Three do: XAUm (`rwa:XAUm`),
+deJTRSY (`rwa:deJTRSY`) and deJAAA (`rwa:deJAAA`), each RedStone's per-token
+value of that contract's own token, served as
+`definition.bound_contract_instruments[].feed`. Such a row follows the oracle
+arm's rules (labelled stale at 72 hours, refused past 7 days, refused when the
+oracle read did not answer) and is refused as `reference_outside_listing_bound`
+when the feed sits outside the served guard's band of the address's own listing
+price, which catches a unit slip such as an ounce value on a gram token. XAUm
+has no other check, so with no usable listing price it is refused as
+`reference_uncorroborated`. Every bound feed, classic or contract, is read from
+one pinned oracle (RedStone); another publisher of the same code, such as
+Chainlink's XAUm rate, is ignored. A feed-bound contract is also the only kind
+of contract member `/v1/rwa/history` can value, on the feed's daily closes,
+under the same listing check, the same scam tags re-read at each build, and the
+point-in-time supply choice (held balances above the flow-log net make the
+series `supply_incomplete`). The others are counted there as
+`contract_not_bound`. Days under an operator source exclusion are dropped from
+the series for every member.
 
-The available join is refused deliberately. A contract admitted on
+For every other contract the available join is refused deliberately. A contract admitted on
 `contract_oracle_rwa_feed` got in on its self-authored SEP-41 symbol, and
 pricing by it is the code-keyed join
 [this whole section refuses](#the-binding-is-on-the-pair-never-on-the-code),
 with a *weaker* key. The [curated contract set](#c4--real-world-instrument)
-records instrument and class rather than a feed, and the funds bound there have
-no oracle feed to bind to.
+records a feed only where one prices that exact address; the other funds bound
+there have no oracle feed to bind to.
 
 So a row nothing else priced carries `reference_contract_not_bound`, its own
 status and not the `reference_not_bound` that names a `(code, issuer)` pair a
