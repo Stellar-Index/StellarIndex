@@ -17,9 +17,13 @@ package pricingguard
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"log/slog"
 	"math/big"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/robuststat"
@@ -53,7 +57,9 @@ func GuardServedVWAP1mConfidence(
 	pair canonical.Pair,
 	candidate timescale.Vwap1mRow,
 ) (served timescale.Vwap1mRow, lowConfidence, substituted bool) {
-	rows, err := store.RecentClosedVWAP1mCombined(ctx, pair, SampleFetch)
+	rows, err := readTrailing(ctx, "latest", func(ctx context.Context) ([]timescale.Vwap1mRow, error) {
+		return store.RecentClosedVWAP1mCombined(ctx, pair, SampleFetch)
+	})
 	if err != nil && callerCancelled(ctx, logger, pair, err) {
 		countDegraded("latest", false, true)
 		return candidate, true, false
@@ -95,7 +101,9 @@ func GuardServedVWAP1mAt(
 	ts time.Time,
 	maxStaleness time.Duration,
 ) (served timescale.Vwap1mRow, ok bool) {
-	rows, err := store.ClosedVWAP1mCombinedBefore(ctx, pair, candidate.Bucket, SampleFetch)
+	rows, err := readTrailing(ctx, "at", func(ctx context.Context) ([]timescale.Vwap1mRow, error) {
+		return store.ClosedVWAP1mCombinedBefore(ctx, pair, candidate.Bucket, SampleFetch)
+	})
 	if err != nil && callerCancelled(ctx, logger, pair, err) {
 		countDegraded("at", false, true)
 		return timescale.Vwap1mRow{}, false
@@ -156,6 +164,31 @@ func selectGuardedVWAP1mAt(
 		return timescale.Vwap1mRow{}, false, true, false
 	}
 	return served, true, true, false
+}
+
+// readTrailing runs a trailing-baseline read, retrying it once on a dead-connection error within ctx's own deadline.
+// database/sql's ErrBadConn retries can all draw stale conns from a pool at its open cap, and a failed read serves the candidate unchecked.
+func readTrailing(ctx context.Context, path string, read func(context.Context) ([]timescale.Vwap1mRow, error)) ([]timescale.Vwap1mRow, error) {
+	rows, err := read(ctx)
+	if err == nil || ctx.Err() != nil || !deadConnection(err) {
+		return rows, err
+	}
+	rows, err = read(ctx)
+	if err == nil {
+		obs.PricingGuardTrailingFetchRecoveredTotal.WithLabelValues(path).Inc()
+	}
+	return rows, err
+}
+
+// deadConnection reports a stale pooled connection only. Unreachable or overloaded Postgres (53xxx, 57P03, DNS, i/o
+// timeout) is excluded: retrying those doubles connection attempts during a storm.
+func deadConnection(err error) bool {
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe")
 }
 
 // callerCancelled reports a trailing-fetch failure on a cancelled context: the guard answers unvalidated rather than
