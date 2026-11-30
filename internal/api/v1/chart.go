@@ -185,6 +185,26 @@ func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	build := func(w http.ResponseWriter) { s.buildChart(w, r, pair, tfRaw, tf, gran, priceType, from) }
+	// market_cap judges the asset's liquidity and the catalogue's supply as they stand now, so it is built every time. The
+	// cache sits after the scam gate and the rate-limit charge, so a replay is gated and charged as a build is.
+	if priceType == "market_cap" {
+		build(w)
+		return
+	}
+	// A replayed body, its thin_market label included, can be up to [chartCacheCap] old.
+	expiry := func(at time.Time, servedGran string) time.Time {
+		return chartBodyExpiry(at, pair, servedGran, tf.Duration, priceType == "twap")
+	}
+	key := chartCacheKey(pair, tfRaw, chartWindowGranularity(pair, priceType, gran, tf.Duration), priceType)
+	s.serveChartCached(w, r, s.chartCache, key, expiry, build)
+}
+
+// buildChart builds and writes one /v1/chart series once handleChart has parsed, gated and charged the request.
+func (s *Server) buildChart(
+	w http.ResponseWriter, r *http.Request, pair canonical.Pair,
+	tfRaw string, tf chartTimeframeSpec, gran, priceType string, from time.Time,
+) {
 	// Dispatch to specialised handlers when the request shape calls
 	// for it; fall through to the default vwap-on-prices_1m path
 	// when no specialisation matches.
@@ -300,6 +320,15 @@ func chartServedGranularity(pair canonical.Pair, priceType, gran string) string 
 	return gran
 }
 
+// chartWindowGranularity is the grain a series is served at: snapped by its path, then coarsened to fit the window.
+func chartWindowGranularity(pair canonical.Pair, priceType, gran string, window time.Duration) string {
+	ladder := chartVWAPGranularityLadder
+	if priceType == "twap" {
+		ladder = chartTWAPGranularityLadder
+	}
+	return chartFitGranularity(ladder, chartServedGranularity(pair, priceType, gran), window)
+}
+
 // chartPointsPerToken is the grid size one rate-limit token buys on a windowed chart. Every default (timeframe, granularity)
 // pair is under it; the widest grid a window can ask for (50 000 points) costs eleven tokens.
 const chartPointsPerToken = 5000
@@ -307,12 +336,7 @@ const chartPointsPerToken = 5000
 // chartWindowCost is the rate-limit price in tokens of a windowed chart: one, plus one per [chartPointsPerToken] points of the
 // grid actually walked (the served grain, coarsened to fit). An unknown grain costs the base token (400 before any read).
 func chartWindowCost(pair canonical.Pair, priceType, gran string, window time.Duration) int {
-	ladder := chartVWAPGranularityLadder
-	if priceType == "twap" {
-		ladder = chartTWAPGranularityLadder
-	}
-	served := chartFitGranularity(ladder, chartServedGranularity(pair, priceType, gran), window)
-	width := timescale.HistoryGranularity(served).BucketDuration()
+	width := timescale.HistoryGranularity(chartWindowGranularity(pair, priceType, gran, window)).BucketDuration()
 	if width <= 0 || window <= 0 {
 		return 1
 	}

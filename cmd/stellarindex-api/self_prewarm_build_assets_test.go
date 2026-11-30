@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -61,6 +62,8 @@ var testBuildReads = []string{
 	"/v1/pools?asset=" + testUSDC + "&limit=100&order_by=volume_24h_usd_desc",
 	"/v1/pools?base=native&quote=" + testUSDC + "&limit=50",
 	"/v1/pools?base=crypto%3ABTC&quote=fiat%3AUSD&limit=50",
+	"/v1/chart?asset=native&quote=" + testUSDC + "&timeframe=24h&granularity=1h",
+	"/v1/chart?asset=crypto%3ABTC&quote=fiat%3AUSD&timeframe=24h&granularity=1h",
 }
 
 // fakeAPI answers each path from a script: the i-th ask of a path gets script[path][i] (the last entry repeats), where an entry is
@@ -295,7 +298,7 @@ func TestBuildWarmer_RetriesAReadUntil200(t *testing.T) {
 }
 
 // TestBuildWarmer_PersistentFailureIsIncomplete: a read that never answers 200 is retried until the budget ends and the verdict is
-// incomplete (5 of 6 is under 98%), with the final breakdown naming it.
+// incomplete (7 of 8 is under 98%), with the final breakdown naming it.
 func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	read := "/v1/assets/native"
 	f := &fakeAPI{script: map[string][]any{read: {http.StatusServiceUnavailable}}}
@@ -306,9 +309,77 @@ func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	if f.asked(read) < 5 {
 		t.Errorf("%s asked %d times within the budget, want repeated retries", read, f.asked(read))
 	}
-	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=6 ok=5`) ||
-		!strings.Contains(logs, `status="-1=1 200=5"`) {
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=8 ok=7`) ||
+		!strings.Contains(logs, `status="-1=1 200=7"`) {
 		t.Errorf("final breakdown not logged:\n%s", logs)
+	}
+}
+
+// TestBuildWarmer_ClientErrorIsAnsweredNotRetried: a read the API refuses for good (/v1/markets lists a pair whose chart is
+// withheld: 404; any 4xx but 408 and 429) is asked once and logged by status. Two of eight is past their share, so incomplete.
+func TestBuildWarmer_ClientErrorIsAnsweredNotRetried(t *testing.T) {
+	gone, bad, limited := testBuildReads[6], testBuildReads[7], testBuildReads[0]
+	f := &fakeAPI{script: map[string][]any{
+		gone:    {http.StatusNotFound},
+		bad:     {http.StatusBadRequest},
+		limited: {http.StatusTooManyRequests, http.StatusOK},
+	}}
+	_, logs, _ := runWarm(t, f)
+	if f.asked(gone) != 1 || f.asked(bad) != 1 {
+		t.Errorf("asked the 404 %d and the 400 %d times, want once each", f.asked(gone), f.asked(bad))
+	}
+	if f.asked(limited) != 2 {
+		t.Errorf("asked the 429 %d times, want it retried to its 200", f.asked(limited))
+	}
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=8 ok=6 client_errors=2`) ||
+		!strings.Contains(logs, `status="200=6 400=1 404=1"`) {
+		t.Errorf("client errors not logged by status:\n%s", logs)
+	}
+}
+
+// TestBuildWarmer_ClientErrorsPastTheirShareAreIncomplete: client errors leave the verdict's share only while they are a few;
+// a warm whose every read answers 400 is incomplete and warns with the counts, not done on 0 of 0.
+func TestBuildWarmer_ClientErrorsPastTheirShareAreIncomplete(t *testing.T) {
+	script := map[string][]any{}
+	for _, p := range testBuildReads {
+		script[p] = []any{http.StatusBadRequest}
+	}
+	w, buf, _ := fakeClockWarmer(t, &fakeAPI{script: script})
+	if state := w.run(context.Background()); state != v1.BuildWarmIncomplete {
+		t.Fatalf("state %q with every read 400, want incomplete; log:\n%s", state, buf)
+	}
+	onlyRewarm(t, w, "asset_detail")
+	w.rewarm(context.Background())
+	logs := buf.String()
+	if !strings.Contains(logs, `level=WARN msg="explorer build warm: client errors past their share" client_errors=8 paths=8 status="400=8"`) {
+		t.Errorf("client-error warning not logged:\n%s", logs)
+	}
+	if !strings.Contains(logs, `level=WARN msg="explorer build rewarm cycle: client errors past their share" reads=asset_detail cycle=1 client_errors=2 paths=3 status="400=2"`) {
+		t.Errorf("rewarm client-error warning not logged:\n%s", logs)
+	}
+}
+
+// TestBuildWarmer_AFewClientErrorsAreDone: five 404s among about 500 reads (1 %) leave the warm done.
+func TestBuildWarmer_AFewClientErrorsAreDone(t *testing.T) {
+	var rows strings.Builder
+	rows.WriteString(`{"data":[`)
+	for i := range 250 {
+		if i > 0 {
+			rows.WriteByte(',')
+		}
+		fmt.Fprintf(&rows, `{"asset_id":"A%d"}`, i)
+	}
+	rows.WriteString(`]}`)
+	script := map[string][]any{explorerBuildWarmSet["assetListing"]: {rows.String()}}
+	for i := range 5 {
+		script[fmt.Sprintf("/v1/assets/A%d", i)] = []any{http.StatusNotFound}
+	}
+	state, logs, _ := runWarm(t, &fakeAPI{script: script})
+	if state != v1.BuildWarmDone || !strings.Contains(logs, "paths=504 ok=499 client_errors=5") {
+		t.Fatalf("state %q, want done with 5 client errors among 504; log:\n%s", state, logs)
+	}
+	if strings.Contains(logs, "past their share") {
+		t.Errorf("warned for 1 %% client errors:\n%s", logs)
 	}
 }
 
@@ -323,8 +394,8 @@ func TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes(t *testing.T) {
 		explorerBuildWarmSet["marketListing"]: {http.StatusServiceUnavailable, http.StatusOK},
 	}}
 	state, logs, _ := runWarm(t, f)
-	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=6 ok=4") {
-		t.Fatalf("state %q, want incomplete with paths=6 ok=4; log:\n%s", state, logs)
+	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=8 ok=6") {
+		t.Fatalf("state %q, want incomplete with paths=8 ok=6; log:\n%s", state, logs)
 	}
 	// Handed back: later passes retry them, rather than one pass re-asking them for the whole budget.
 	if !strings.Contains(logs, "listing=assetListing pass=3 paths=2") {

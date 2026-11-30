@@ -233,7 +233,7 @@ export async function generateMetadata({
 // keep a hung endpoint from stalling the build.
 function fetchChart(base: string, quote: string): Promise<ChartResp | null> {
   return buildFetchData<ChartResp>(
-    `/v1/chart?asset=${encodeURIComponent(base)}&quote=${encodeURIComponent(quote)}&timeframe=24h&granularity=1h`,
+    buildWarmPath(BUILD_WARM_SET.pairChart, { base, quote }),
   );
 }
 
