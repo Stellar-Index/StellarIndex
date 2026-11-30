@@ -1,6 +1,6 @@
 ---
 title: Local-currency pricing
-last_verified: 2026-10-03
+last_verified: 2026-11-30
 status: current
 ---
 
@@ -57,40 +57,55 @@ observed. `false` means it came from trades.
 A derived price credits both legs in `sources`:
 
 ```json
-"sources": ["binance", "massive", "sdex"]
+"sources": ["binance", "frankfurter", "sdex"]
 ```
 
-`massive` is the FX feed; the rest are the venues that set the USD
-price. If you are reconciling a number, those are the inputs.
+`frankfurter` is the FX feed (daily central-bank reference rates;
+`massive` on a deployment still on the hourly series); the rest are the
+venues that set the USD price. If you are reconciling a number, those
+are the inputs.
 
 ## Freshness, and what this is not for
 
 The two legs have different clocks, and this matters:
 
 - The **USD leg** is a closed-bucket aggregate, typically seconds old.
-- The **FX rate** on `/v1/price` is the vendor's **hourly** close
-  (daily before a currency's hourly series begins) bound to the USD
-  bucket's end: the newest bar that closed at least 3 hours before it.
-  The same bucket therefore converts at the same rate whenever and
-  wherever you ask. It pauses over market closes and can be up to ~76
-  hours old (Friday's close is the freshest thing that exists until
-  Monday). Older than that and the price is withheld
-  (`errors/price-withheld`, "FX leg unavailable") rather than composed
-  from a stale or a live rate (`pricing_guard.fx_cross_max_age_hours`).
-  `/v1/price/tip` converts at the live rate instead.
+- The **FX rate** on `/v1/price` is a **daily reference rate** bound
+  to the USD bucket's end: the newest rate that became binding at least
+  3 hours before it. Each currency has a published source policy: the
+  majors use the European Central Bank's reference rate, fixed on TARGET
+  business days; a pegged currency uses its official peg; most others use
+  a daily blend of central-bank reference rates that becomes binding once
+  the day has settled. The same bucket therefore converts at the same
+  rate whenever and wherever you ask. A rate can be over a day old (an
+  ECB rate fixed on Friday serves until Monday's fix). After 124 hours
+  without a newer rate the price is withheld (`errors/price-withheld`,
+  "FX leg unavailable") rather than composed from a stale or a live
+  rate. `/v1/price/tip` converts at the newest daily rate already
+  binding, without the 3-hour lag, and labels it the same way.
 
 `observed_at` on the response is the USD leg's timestamp — the market
 observation the price derives from. The FX side is on the row itself:
 
 ```json
-"fx_rate": "5.1837", "fx_as_of": "2026-09-30T09:00:00Z",
-"fx_source": "massive", "fx_resolution": "hourly",
-"usd_leg": { "price": "0.2", "observed_at": "2026-09-30T12:01:00Z", "sources": ["sdex"] }
+"fx_rate": "5.1837", "fx_as_of": "2026-09-30T16:00:00Z",
+"fx_source": "frankfurter", "fx_resolution": "daily",
+"fx_value_date": "2026-09-30", "fx_rate_kind": "reference", "fx_confidence": "normal",
+"usd_leg": { "price": "0.2", "observed_at": "2026-10-01T12:01:00Z", "sources": ["sdex"] }
 ```
 
-`usd_leg.price × fx_rate` is `price`. `flags.stale` is set when the USD
-leg is stale, or when an hourly FX close trails its bind point by more
-than 4 hours outside the weekend close.
+`usd_leg.price × fx_rate` is `price`. `fx_value_date` is the day the
+rate is for. `fx_rate_kind` is `reference`, `peg` or
+`official_dual_rate` (a country with more than one official rate).
+`fx_confidence: disputed` marks a currency whose published rates
+disagree materially; treat its local-currency price as indicative.
+`flags.stale` is set when the USD leg is stale, or when the rate's next
+publication is more than 6 hours overdue on its publisher's calendar
+(TARGET business days for the ECB, weekdays for another central bank,
+every day for the blend).
+A deployment still on the hourly series binds an hourly close instead
+(`fx_resolution: hourly`, no value-date fields), stale when it trails
+its bind point by more than 4 hours outside the weekend close.
 
 For displaying a balance in someone's local currency — the thing
 wallets do — a daily FX fix is normal and is what you would get
@@ -107,9 +122,13 @@ have to defend. For those, use an execution venue's own quote.
   fired. Only a too-thin market points you at the raw surfaces
   (`/v1/observations`, `/v1/ohlc`, `/v1/history`) to judge it
   yourself; a flagged issuer's trades are not a price signal.
-- **An invented rate.** A currency with no FX close within the
+- **An invented rate.** A currency with no FX rate within the
   lookback of the bucket gets a 404 (`errors/price-withheld`, "FX leg
   unavailable") rather than a guess or today's live rate.
+- **A rate with no reliable source.** Under daily reference rates, a
+  currency with no reliable daily reference rate (JMD and CUP at
+  present) is withheld in every currency surface, as is one with no
+  source policy.
 - **A price for an asset we cannot value in USD.** The USD leg is the
   anchor; without it there is nothing to convert.
 
@@ -140,4 +159,6 @@ there.
 The decision, the alternatives, and why USD is the anchor:
 [ADR-0051](../adr/0051-usd-anchored-fiat-derivation.md); when a
 single-venue book yields to the derivation:
-[ADR-0053](../adr/0053-fiat-price-basis-rule.md).
+[ADR-0053](../adr/0053-fiat-price-basis-rule.md); how the daily FX rate
+is chosen, labelled and judged stale:
+[ADR-0054](../adr/0054-daily-reference-fx-rule.md).

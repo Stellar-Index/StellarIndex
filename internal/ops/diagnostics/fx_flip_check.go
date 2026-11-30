@@ -68,18 +68,37 @@ func fxFlipCheck(args []string) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	problems, err := fxFlipProblems(ctx, store, frankfurter.NewV2(), os.Stdout, time.Now(), accept)
+	now := time.Now()
+	problems, err := fxFlipProblems(ctx, store, frankfurter.NewV2(), os.Stdout, now, accept)
 	if err != nil {
 		return err
 	}
+	problems = append(fxFlipConfig(os.Stdout, cfg.Forex, now), problems...)
 	for _, p := range problems {
 		_, _ = fmt.Fprintln(os.Stdout, "FAIL", p)
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("%d problem(s); keep forex.primary = %q", len(problems), config.ForexPrimaryMassive)
 	}
-	_, err = fmt.Fprintln(os.Stdout, "OK: forex.primary = \"frankfurter\" can be set")
+	_, err = fmt.Fprintln(os.Stdout, "OK: the daily primary can take effect at forex.switch_at")
 	return err
+}
+
+// fxFlipConfig refuses a config that would not switch, or whose switch instant has passed (each host would then switch when it
+// restarts, not together). It prints the instant so every host's run can be compared.
+func fxFlipConfig(out io.Writer, c config.ForexConfig, now time.Time) []string {
+	if c.Primary != config.ForexPrimaryFrankfurter {
+		return []string{fmt.Sprintf("forex.primary = %q, want %q", c.Primary, config.ForexPrimaryFrankfurter)}
+	}
+	at, err := c.SwitchTime()
+	if err != nil {
+		return []string{err.Error()}
+	}
+	_, _ = fmt.Fprintf(out, "forex.switch_at = %s\n", at.Format(time.RFC3339))
+	if !at.After(now) {
+		return []string{"forex.switch_at " + at.Format(time.RFC3339) + " is not in the future"}
+	}
+	return nil
 }
 
 type fxFlipStore interface {

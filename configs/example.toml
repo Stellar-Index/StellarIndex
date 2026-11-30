@@ -940,7 +940,9 @@ enabled              = false
 # ──────────────────────────────────────────────────────────────────
 # Forex primary. "massive" is the hourly vendor feed; "frankfurter"
 # serves daily central-bank reference rates through fx_source_policy
-# and needs switch_at. Identical on every API, aggregator and indexer.
+# from switch_at on (a future UTC midnight; required). Identical on
+# every API, aggregator and indexer. The archival-node role renders
+# "frankfurter"; this file and the binary default stay "massive".
 # ──────────────────────────────────────────────────────────────────
 [forex]
 primary              = "massive"

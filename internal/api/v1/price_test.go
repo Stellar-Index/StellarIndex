@@ -808,6 +808,28 @@ func TestPrice_FiatCrossRate_EURUSD(t *testing.T) {
 	checkBody(t, body, []string{`"asset_id":"fiat:EUR"`, `"quote":"fiat:USD"`, `"price_type":"reference_rate"`, `"triangulated":true`, `"price":"1.086`}, nil)
 }
 
+// TestPrice_FiatCrossRate_ExactDigits pins the live-snapshot cross's full price text, USD-quoted and between two fiats.
+func TestPrice_FiatCrossRate_ExactDigits(t *testing.T) {
+	now := time.Now().UTC()
+	currencies := &stubCurrenciesReader{snap: &v1.CurrenciesSnapshot{
+		Currencies: []v1.CurrencyEntry{
+			{Ticker: "EUR", Name: "Euro", RateUSD: 0.92, UpdatedAt: now},
+			{Ticker: "GBP", Name: "Pound sterling", RateUSD: 0.7891, UpdatedAt: now},
+		},
+		PublishedAt: now,
+	}}
+	for _, tc := range []struct{ path, want string }{
+		{"/v1/price/tip?asset=fiat:EUR&quote=fiat:USD", `"price":"1.08695652173913"`},
+		{"/v1/price/tip?asset=fiat:EUR&quote=fiat:GBP", `"price":"0.857717391304348"`},
+	} {
+		status, body := priceGet(t, v1.Options{Prices: &stubPriceReader{err: v1.ErrPriceNotFound}, Currencies: currencies}, tc.path)
+		if status != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", tc.path, status, body)
+		}
+		checkBody(t, body, []string{tc.want}, nil)
+	}
+}
+
 // SDEX writes `native` and CEX writes `crypto:XLM`; the public surface must
 // serve whichever spelling holds the VWAP, preferring a fresh one.
 func TestPrice_XLMAlias(t *testing.T) {

@@ -46,7 +46,8 @@ func (f *FrankfurterProvider) FixingCandidates(ctx context.Context, ticker strin
 //   - Blend or another provider: bar [d, d+24h], binding settle_hours after bar_end.
 //   - USD peg: bar [d, d+24h], binding from d; cross peg: the anchor's schedule.
 //
-// No bar binds before switchAt, so rows written at the switch for earlier days never change an earlier bucket.
+// No bar binds before switchAt − [FixingBindLag], so rows written at or before the switch for earlier days never change a bucket
+// ending before switchAt, and the bucket ending at switchAt already binds one.
 func (f *FrankfurterProvider) dailyBars(ticker string, now time.Time) []dailyBar {
 	p, ok := f.policies[ticker]
 	if !ok || p.Kind == PolicyWithhold {
@@ -63,8 +64,13 @@ func (f *FrankfurterProvider) dailyBars(ticker string, now time.Time) []dailyBar
 		if p.Kind == PolicyPeg {
 			b.witnessFailed = f.pegDeparted(p, d, r)
 		}
-		if b.bar.BindsAt.Before(f.switchAt) {
-			b.bar.BindsAt = f.switchAt
+		if floor := f.switchAt.Add(-FixingBindLag); b.bar.BindsAt.Before(floor) {
+			// fx_fixings refuses a binds_at past bar_end + 72 h, and the whole ticker's batch with it; a bar that old is
+			// superseded at the switch by a newer one in the window, so it is left out.
+			if floor.After(b.bar.BarEnd.Add(fixingMaxSettle)) {
+				continue
+			}
+			b.bar.BindsAt = floor
 		}
 		out = append(out, b)
 	}

@@ -367,6 +367,11 @@ type PriceSnapshot struct {
 	FXSource string `json:"fx_source,omitempty"`
 	// FXResolution is "hourly" or "daily": the grain of the bound fixing.
 	FXResolution string `json:"fx_resolution,omitempty"`
+	// FXValueDate, FXRateKind and FXConfidence label a daily reference rate (forex.primary = frankfurter): the day the rate is
+	// for and its fx_source_policy kind and confidence. Absent under the hourly vendor.
+	FXValueDate  string `json:"fx_value_date,omitempty"`
+	FXRateKind   string `json:"fx_rate_kind,omitempty"`
+	FXConfidence string `json:"fx_confidence,omitempty"`
 	// USDLeg is the USD price a closed cross converted.
 	USDLeg *USDLeg `json:"usd_leg,omitempty"`
 
@@ -1291,9 +1296,9 @@ func (s *Server) preferUSDAnchoredBasis(ctx context.Context, asset, quote canoni
 
 // convertAtFixing composes a USD price with a bound fixing in exact rationals (invariant 1).
 // observed_at stays the USD leg's; the fixing's own time is fx_as_of.
-func convertAtFixing(usd PriceSnapshot, usdSources []string, quote canonical.Asset, b timescale.FXFixingBinding) (PriceSnapshot, bool) {
+func convertAtFixing(usd PriceSnapshot, usdSources []string, quote canonical.Asset, b fxLeg) (PriceSnapshot, bool) {
 	usdRat, okU := new(big.Rat).SetString(usd.Price)
-	rate, okR := fixingRate(b)
+	rate, okR := fixingRate(b.FXFixingBinding)
 	if !okU || !okR {
 		return PriceSnapshot{}, false
 	}
@@ -1305,6 +1310,7 @@ func convertAtFixing(usd PriceSnapshot, usdSources []string, quote canonical.Ass
 	out.Price = formatCrossRate(new(big.Rat).Mul(usdRat, rate))
 	asOf := WireTime(b.BarEnd)
 	out.FXRate, out.FXAsOf, out.FXSource, out.FXResolution = b.RateUSD, &asOf, b.Source, b.Resolution
+	b.basis.stamp(&out)
 	out.USDLeg = &USDLeg{Price: usd.Price, ObservedAt: usd.ObservedAt, Sources: usdSources}
 	return out, true
 }
@@ -1330,7 +1336,7 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 		if code == "USD" {
 			return big.NewRat(1, 1), true
 		}
-		return fixingRate(bound[code])
+		return fixingRate(bound[code].FXFixingBinding)
 	}
 	rateAsset, okA := rateOf(asset.Code)
 	rateQuote, okQ := rateOf(quote.Code)
@@ -1339,6 +1345,7 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 	}
 	var sources []string
 	var asOf time.Time
+	var basis *fxBasis
 	resolution, stale := timescale.FXResolutionHourly, false
 	for _, t := range tickers {
 		b := bound[t]
@@ -1349,21 +1356,21 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 		if b.Resolution == timescale.FXResolutionDaily {
 			resolution = timescale.FXResolutionDaily
 		}
-		stale = stale || fxFixingStale(e, b)
+		basis = mergeBasis(basis, b.basis)
+		stale = stale || fxFixingStale(e, b.FXFixingBinding) || fxDailyStale(e, b)
 	}
 	wireAsOf := WireTime(asOf)
-	return fallbackResult{
-		snap: PriceSnapshot{
-			AssetID:      asset.String(),
-			Quote:        quote.String(),
-			Price:        formatCrossRate(new(big.Rat).Quo(rateQuote, rateAsset)),
-			PriceType:    PriceTypeReferenceRate,
-			ObservedAt:   wireAsOf,
-			FXAsOf:       &wireAsOf,
-			FXResolution: resolution,
-		},
-		sources: sources, triangulated: true, ok: true, stale: stale,
+	snap := PriceSnapshot{
+		AssetID:      asset.String(),
+		Quote:        quote.String(),
+		Price:        formatCrossRate(new(big.Rat).Quo(rateQuote, rateAsset)),
+		PriceType:    PriceTypeReferenceRate,
+		ObservedAt:   wireAsOf,
+		FXAsOf:       &wireAsOf,
+		FXResolution: resolution,
 	}
+	basis.stamp(&snap)
+	return fallbackResult{snap: snap, sources: sources, triangulated: true, ok: true, stale: stale}
 }
 
 // tryUSDAnchoredFiatCross prices a NON-fiat asset in any fiat with an FX rate: price(asset, USD) x rate_usd[CCY] (ADR-0051); the tip's
@@ -1378,6 +1385,12 @@ func (s *Server) tryUSDAnchoredFiatCross(
 	}
 	if quote.Code == "USD" {
 		return PriceSnapshot{}, nil, false, false, nil
+	}
+	if legs, daily, err := s.tipDailyLegs(ctx, []string{quote.Code}); daily {
+		if err != nil {
+			return PriceSnapshot{}, nil, false, false, err
+		}
+		return s.tipDailyUSDAnchored(ctx, asset, quote, legs[quote.Code])
 	}
 	if s.Currencies == nil {
 		return PriceSnapshot{}, nil, false, false, nil
@@ -1920,6 +1933,19 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 	if asset.Type != canonical.AssetFiat || quote.Type != canonical.AssetFiat {
 		return PriceSnapshot{}, nil, false, nil
 	}
+	tickers := make([]string, 0, 2)
+	for _, code := range []string{asset.Code, quote.Code} {
+		if code != "USD" {
+			tickers = append(tickers, code)
+		}
+	}
+	if legs, daily, err := s.tipDailyLegs(ctx, tickers); daily {
+		if err != nil {
+			return PriceSnapshot{}, nil, false, err
+		}
+		out, sources, ok := tipDailyFiatCross(asset, quote, legs)
+		return out, sources, ok, nil
+	}
 	if s.Currencies == nil {
 		return PriceSnapshot{}, nil, false, nil
 	}
@@ -1928,55 +1954,28 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 		return PriceSnapshot{}, nil, false, nil
 	}
 
-	// Linear scan: the slice is small (~110) and this is a last-resort fallback.
-	var rateAsset, rateQuote float64
-	var foundAsset, foundQuote bool
-	var sources []string
-	var legs []CurrencyEntry
-	// observedAt is pulled BACK to the older leg's UpdatedAt: the forex worker may be HOLDING a
-	// leg's last guarded rate, and the publication time would claim freshness it lacks.
-	observedAt := snap.PublishedAt
-	for _, c := range snap.Currencies {
-		if c.Ticker == asset.Code {
-			rateAsset = c.RateUSD
-			foundAsset = true
-			observedAt = olderNonZero(observedAt, c.UpdatedAt)
-			sources = appendFXSource(sources, fxSourceOf(c))
-			legs = append(legs, c)
-		}
-		if c.Ticker == quote.Code {
-			rateQuote = c.RateUSD
-			foundQuote = true
-			observedAt = olderNonZero(observedAt, c.UpdatedAt)
-			sources = appendFXSource(sources, fxSourceOf(c))
-			legs = append(legs, c)
-		}
-		if foundAsset && foundQuote {
-			break
-		}
-	}
-	if !foundAsset {
+	sc := scanFXCrossLegs(snap, asset.Code, quote.Code)
+	sources, legs, observedAt := sc.sources, sc.legs, sc.observedAt
+	if !sc.foundAsset {
 		return PriceSnapshot{}, nil, false, nil
 	}
 	// rate_usd[USD] is implicitly 1; the snapshot needn't carry a USD entry.
-	if !foundQuote {
+	if !sc.foundQuote {
 		if quote.Code != "USD" {
 			return PriceSnapshot{}, nil, false, nil
 		}
-		rateQuote = 1
+		sc.rateQuote, sc.okQuote = big.NewRat(1, 1), true
 	}
 	// [Cache.Latest] never expires, so without this bound a forex outage would serve the last fetch
 	// forever. observedAt is the older leg's, so one check covers a dead worker and a held ticker.
 	if fxCrossStale(observedAt, s.fxCrossMaxAge) {
 		return PriceSnapshot{}, nil, false, newPriceWithheld(PriceWithheldFXLeg)
 	}
-	// Exact big.Rat, not float64 (ADR-0003); each float64 rate goes via its shortest round-trip decimal.
-	rateQuoteRat, okQ := new(big.Rat).SetString(strconv.FormatFloat(rateQuote, 'f', -1, 64))
-	rateAssetRat, okA := new(big.Rat).SetString(strconv.FormatFloat(rateAsset, 'f', -1, 64))
 	// A non-positive asset rate is refused here, not at the scan: no step between the two can serve.
-	if !okQ || !okA || rateAssetRat.Sign() <= 0 {
+	if !sc.okQuote || !sc.okAsset || sc.rateAsset.Sign() <= 0 {
 		return PriceSnapshot{}, nil, false, nil
 	}
+	rateQuoteRat, rateAssetRat := sc.rateQuote, sc.rateAsset
 	if err := s.liveRatesWithheld(ctx, legs, snap.PublishedAt); err != nil {
 		return PriceSnapshot{}, nil, false, err
 	}
@@ -1988,6 +1987,44 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 		PriceType:  PriceTypeReferenceRate,
 		ObservedAt: WireTime(observedAt),
 	}, sources, true, nil
+}
+
+// fxCrossScan is both sides of a live fiat cross as found in one snapshot.
+// Each rate is exact (ADR-0003): the snapshot's float64 via its shortest round-trip decimal; ok is false when that fails.
+type fxCrossScan struct {
+	rateAsset, rateQuote   *big.Rat
+	okAsset, okQuote       bool
+	foundAsset, foundQuote bool
+	sources                []string
+	legs                   []CurrencyEntry
+	observedAt             time.Time
+}
+
+// scanFXCrossLegs finds both sides in snap by linear scan: the slice is small (~110) and this is a last-resort fallback.
+// observedAt is pulled BACK to the older leg's UpdatedAt: the forex worker may be HOLDING a leg's last guarded rate, and the
+// publication time would claim freshness it lacks.
+func scanFXCrossLegs(snap *CurrenciesSnapshot, assetCode, quoteCode string) fxCrossScan {
+	out := fxCrossScan{observedAt: snap.PublishedAt}
+	for _, c := range snap.Currencies {
+		if c.Ticker == assetCode {
+			out.rateAsset, out.okAsset = new(big.Rat).SetString(strconv.FormatFloat(c.RateUSD, 'f', -1, 64))
+			out.foundAsset = true
+			out.observedAt = olderNonZero(out.observedAt, c.UpdatedAt)
+			out.sources = appendFXSource(out.sources, fxSourceOf(c))
+			out.legs = append(out.legs, c)
+		}
+		if c.Ticker == quoteCode {
+			out.rateQuote, out.okQuote = new(big.Rat).SetString(strconv.FormatFloat(c.RateUSD, 'f', -1, 64))
+			out.foundQuote = true
+			out.observedAt = olderNonZero(out.observedAt, c.UpdatedAt)
+			out.sources = appendFXSource(out.sources, fxSourceOf(c))
+			out.legs = append(out.legs, c)
+		}
+		if out.foundAsset && out.foundQuote {
+			break
+		}
+	}
+	return out
 }
 
 // olderNonZero returns the earlier of a and b, ignoring a zero b.

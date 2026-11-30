@@ -1482,7 +1482,7 @@ func (o *Orchestrator) fiatWindowUSDVolume(ctx context.Context, quote canonical.
 	case rate == nil || rate.Sign() <= 0:
 		return nil, "fx_non_positive"
 	}
-	if reason := fxSnapRejection(now, observedAt, source, o.cfg.CompositeReference.withDefaults().FXMaxAge); reason != "" {
+	if reason := fxSnapRejection(now, observedAt, source, o.cfg.CompositeReference.withDefaults().FXMaxAge, o.fxDailyAdmitted()); reason != "" {
 		return nil, reason
 	}
 	sum := new(big.Rat)

@@ -109,6 +109,51 @@ describe('AssetSwap fiat batch fetch', () => {
   });
 });
 
+// Which fiat the picker offers follows the API, not the build: a currency
+// the API prices is listed, one it withholds (no price) is not.
+describe('AssetSwap fiat picker follows the API', () => {
+  it('lists a priced currency and drops a withheld one', async () => {
+    vi.mocked(apiGet).mockImplementation(
+      async (path: string, params?: unknown) => {
+        if (path.startsWith('/v1/price/batch')) {
+          const asked = String(
+            (params as { asset_ids?: string } | undefined)?.asset_ids ?? '',
+          );
+          const data = [];
+          if (asked.includes('fiat:JMD')) {
+            data.push({
+              asset_id: 'fiat:JMD',
+              quote: 'fiat:USD',
+              price: '0.0064',
+              price_type: 'vwap',
+              observed_at: hoursAgo(1),
+            });
+          }
+          if (asked.includes('fiat:CUP')) {
+            data.push({
+              asset_id: 'fiat:CUP',
+              quote: 'fiat:USD',
+              price: null,
+              observed_at: null,
+            });
+          }
+          return {
+            data,
+            as_of: new Date().toISOString(),
+            sources: [],
+            flags: {},
+          };
+        }
+        return { data: [], pagination: { next: '' } };
+      },
+    );
+    renderSwap();
+    fireEvent.click(await screen.findByRole('button', { name: /USD/ }));
+    expect(await screen.findByRole('button', { name: /JMD/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /CUP/ })).toBeNull();
+  });
+});
+
 describe('AssetSwap fiat leg basis', () => {
   it('says when the fiat leg was observed instead of implying it is current', async () => {
     stubApi();

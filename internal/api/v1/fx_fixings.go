@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/domain"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
@@ -31,7 +32,13 @@ type fxFixingCache struct {
 	reader FXFixingReader
 	logger *slog.Logger
 	maxAge time.Duration
-	policy timescale.FXReadPolicy // the reader's; excluded rows never reach the cache because the window load filters them
+	// policy is the reader's policy the held rows were loaded under; excluded rows never reach the cache because the window
+	// load filters them. policyOf reads the reader's current one: when it changes (forex.switch_at) the held rows are dropped.
+	policy   timescale.FXReadPolicy
+	policyOf func() timescale.FXReadPolicy
+	// sourcePolicies labels the daily primary's legs ([fxFixingCache.legPolicies]).
+	sourcePolicies       []domain.FXSourcePolicy
+	sourcePoliciesLoaded bool
 
 	mu       sync.Mutex
 	rows     map[string][]timescale.FXFixing
@@ -46,9 +53,34 @@ func newFXFixingCache(reader FXFixingReader, logger *slog.Logger, maxAge time.Du
 	}
 	c := &fxFixingCache{reader: reader, logger: logger, maxAge: maxAge}
 	if p, ok := reader.(interface{ FXReadPolicy() timescale.FXReadPolicy }); ok {
+		c.policyOf = p.FXReadPolicy
 		c.policy = p.FXReadPolicy()
 	}
 	return c
+}
+
+// currentPolicy is the reader's policy now; a request reads it once and binds and labels every leg under it.
+func (c *fxFixingCache) currentPolicy() timescale.FXReadPolicy {
+	if c.policyOf == nil {
+		return timescale.FXReadPolicy{}
+	}
+	return c.policyOf()
+}
+
+// followPolicyLocked drops every held row when p differs from the policy they were loaded under, so no row the new policy
+// excludes is answered from memory. A request still holding the policy from before a switch reads the store instead.
+func (c *fxFixingCache) followPolicyLocked(p timescale.FXReadPolicy) bool {
+	if c.policyOf != nil {
+		if cur := c.policyOf(); !cur.Equal(c.policy) {
+			c.policy, c.rows, c.loadedAt, c.floor = cur, nil, time.Time{}, time.Time{}
+		}
+	}
+	return p.Equal(c.policy)
+}
+
+// policyBinder is the store's binding under a caller's policy; *timescale.Store satisfies it.
+type policyBinder interface {
+	FXFixingAtOrBeforeUnder(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time, maxAge time.Duration) (map[string]timescale.FXFixingBinding, error)
 }
 
 // lookback is the oldest effective time any binding may have: the longer of the two grain limits.
@@ -62,11 +94,17 @@ func (c *fxFixingCache) horizon() time.Duration {
 
 // bind returns every ticker's binding at bucket end e, or errFXLegMissing
 // when any one has none.
-func (c *fxFixingCache) bind(ctx context.Context, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, error) {
-	if out, ok := c.fromMemory(tickers, e); ok { //nolint:contextcheck // the refresh it may start must outlive this request
+func (c *fxFixingCache) bind(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, error) {
+	if out, ok := c.fromMemory(p, tickers, e); ok { //nolint:contextcheck // the refresh it may start must outlive this request
 		return out, nil
 	}
-	out, err := c.reader.FXFixingAtOrBefore(ctx, tickers, e, c.maxAge)
+	var out map[string]timescale.FXFixingBinding
+	var err error
+	if pb, ok := c.reader.(policyBinder); ok {
+		out, err = pb.FXFixingAtOrBeforeUnder(ctx, p, tickers, e, c.maxAge)
+	} else {
+		out, err = c.reader.FXFixingAtOrBefore(ctx, tickers, e, c.maxAge)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -80,9 +118,12 @@ func (c *fxFixingCache) bind(ctx context.Context, tickers []string, e time.Time)
 
 // fromMemory answers only when E <= L and E's whole lookback lies above the held floor; a ticker with no held row reads the
 // store (it owns the daily arm and the era-gap decision).
-func (c *fxFixingCache) fromMemory(tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, bool) {
+func (c *fxFixingCache) fromMemory(p timescale.FXReadPolicy, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.followPolicyLocked(p) {
+		return nil, false
+	}
 	if c.loadedAt.IsZero() || e.After(c.loadedAt) {
 		c.refreshLocked()
 		return nil, false
@@ -94,6 +135,45 @@ func (c *fxFixingCache) fromMemory(tickers []string, e time.Time) (map[string]ti
 	out := make(map[string]timescale.FXFixingBinding, len(tickers))
 	for _, t := range tickers {
 		f, ok := c.policy.SelectFXFixing(c.rows[t], cutoff, c.maxAge)
+		if !ok {
+			return nil, false
+		}
+		out[t] = timescale.FXFixingBinding{FXFixing: f, Resolution: fxResolutionOf(f.Grain)}
+	}
+	return out, true
+}
+
+// fxTipRefreshAfter is how old the last load L may be before a tip read starts a delta load, so steady reads keep L inside
+// the slack and the tip never reads the store.
+const fxTipRefreshAfter = timescale.FXFixingIngestSlack / 2
+
+// tipBind binds the tip's legs at now: memory holds every row committed by L, so it answers only while now − L ≤
+// FXFixingIngestSlack, and a row committed at C is served by every tip read at or after C + FXFixingIngestSlack.
+func (c *fxFixingCache) tipBind(ctx context.Context, p timescale.FXReadPolicy, tickers []string, now time.Time) (map[string]timescale.FXFixingBinding, error) {
+	if out, ok := c.tipFromMemory(p, tickers, now); ok { //nolint:contextcheck // the refresh it may start must outlive this request
+		return out, nil
+	}
+	return c.bind(ctx, p, tickers, now.Add(timescale.FXFixingLag))
+}
+
+// tipFromMemory misses before the first load, after a policy change, past the slack (a failing or idle load), and for a
+// ticker with no held row: the store owns that answer, since its daily fx_quotes arm may bind one.
+func (c *fxFixingCache) tipFromMemory(p timescale.FXReadPolicy, tickers []string, now time.Time) (map[string]timescale.FXFixingBinding, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.followPolicyLocked(p) || c.loadedAt.IsZero() {
+		return nil, false
+	}
+	age := now.Sub(c.loadedAt)
+	if age > fxTipRefreshAfter {
+		c.refreshLocked()
+	}
+	if age > timescale.FXFixingIngestSlack || now.Add(-c.lookback()).Before(c.floor) {
+		return nil, false
+	}
+	out := make(map[string]timescale.FXFixingBinding, len(tickers))
+	for _, t := range tickers {
+		f, ok := c.policy.SelectFXFixing(c.rows[t], now, c.maxAge)
 		if !ok {
 			return nil, false
 		}
@@ -117,14 +197,18 @@ func (c *fxFixingCache) refreshLocked() {
 		rows []timescale.FXFixing
 		at   time.Time
 	}
+	policy, horizon := c.policy, c.horizon()
 	upstream := func(ctx context.Context) (load, error) {
-		rows, at, err := c.reader.LoadFXFixingWindow(ctx, c.horizon(), after)
+		rows, at, err := c.reader.LoadFXFixingWindow(ctx, horizon, after)
 		return load{rows: rows, at: at}, err
 	}
 	settle := func(l load, err error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.flight = nil
+		if !policy.Equal(c.policy) {
+			return // loaded under the policy before a switch
+		}
 		if err != nil {
 			if !c.loadedAt.IsZero() {
 				obs.APICacheOpsTotal.WithLabelValues("fx_fixings", "load", "refresh_error").Inc()
@@ -176,23 +260,49 @@ func fxResolutionOf(grain string) string {
 
 // bindFXFixings binds tickers at closed bucket end e. Absent a reader the
 // closed surfaces have no FX leg: they never fall back to the live snapshot. A fixing an exclusion covers fails the bind
-// with its withheld error.
-func (s *Server) bindFXFixings(ctx context.Context, tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, error) {
+// with its withheld error. Under the daily primary every leg carries its policy basis, and a leg no policy row labels is a miss.
+func (s *Server) bindFXFixings(ctx context.Context, tickers []string, e time.Time) (map[string]fxLeg, error) {
 	if s.fxFixings == nil {
 		return nil, errFXLegMissing
 	}
-	bound, err := s.fxFixings.bind(ctx, tickers, e)
+	return s.bindFXFixingsUnder(ctx, s.fxFixings.currentPolicy(), tickers, e)
+}
+
+// bindFXFixingsUnder is [Server.bindFXFixings] under p, the policy the request read once.
+func (s *Server) bindFXFixingsUnder(ctx context.Context, p timescale.FXReadPolicy, tickers []string, e time.Time) (map[string]fxLeg, error) {
+	bound, err := s.fxFixings.bind(ctx, p, tickers, e)
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range tickers {
-		if b, ok := bound[t]; ok {
-			if err := s.fixingWithheld(ctx, t, b); err != nil {
-				return nil, err
-			}
-		}
+	return s.labelFXLegs(ctx, p, tickers, bound)
+}
+
+// labelFXLegs checks each bound row against the source exclusions and, under the daily primary, labels it with its basis.
+func (s *Server) labelFXLegs(ctx context.Context, p timescale.FXReadPolicy, tickers []string, bound map[string]timescale.FXFixingBinding) (map[string]fxLeg, error) {
+	daily, policies, err := s.fxFixings.legPolicies(ctx, p)
+	if err != nil {
+		return nil, err
 	}
-	return bound, nil
+	out := make(map[string]fxLeg, len(bound))
+	for _, t := range tickers {
+		b, ok := bound[t]
+		if !ok {
+			continue
+		}
+		if err := s.fixingWithheld(ctx, t, b); err != nil {
+			return nil, err
+		}
+		leg := fxLeg{FXFixingBinding: b}
+		if daily {
+			basis, ok := policyBasis(policies, t, b)
+			if !ok {
+				return nil, errFXLegMissing
+			}
+			leg.basis = &basis
+		}
+		out[t] = leg
+	}
+	return out, nil
 }
 
 // fixingRate parses a bound fixing's NUMERIC text exactly.
@@ -205,7 +315,7 @@ func fixingRate(b timescale.FXFixingBinding) (*big.Rat, bool) {
 }
 
 // fxFixingStale reports whether an hourly fixing bound at e trails e - lag by more than fxFixingStaleAfter outside the weekend
-// close [Fri 22:00Z, Mon 02:00Z); a pure function of e, so every region agrees. Daily fixings have no FX staleness.
+// close [Fri 22:00Z, Mon 02:00Z); a pure function of e, so every region agrees. A daily fixing is judged by [fxDailyStale].
 func fxFixingStale(e time.Time, b timescale.FXFixingBinding) bool {
 	if b.Resolution != timescale.FXResolutionHourly {
 		return false

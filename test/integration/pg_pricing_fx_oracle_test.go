@@ -439,8 +439,9 @@ func TestFXQuoteAtOrBefore(t *testing.T) {
 		got := external.FXSources()
 		// The registry carries one identity per FX upstream, so the exact list is the contract; a second entry for the same
 		// upstream with IncludeInVWAP:true would double-count its rates. ecb is the forex worker's standby
-		// (IncludeInVWAP:false): its fx_quotes rows pass the FX-snap class check but never enter VWAP.
-		want := []string{"ecb", "exchangeratesapi", "massive"}
+		// (IncludeInVWAP:false): its fx_quotes rows pass the FX-snap class check but never enter VWAP; so do the daily primary's
+		// labels (frankfurter, its re-derived history, pegs).
+		want := []string{"ecb", "exchangeratesapi", "frankfurter", "frankfurter-historical", "fx-peg", "massive"}
 		if len(got) != len(want) {
 			t.Fatalf("FXSources len=%d, want %d (%v)", len(got), len(want), got)
 		}

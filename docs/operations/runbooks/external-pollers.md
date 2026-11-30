@@ -175,7 +175,7 @@ journalctl -u stellarindex-indexer -n 500 --no-pager | \
 
 ## stellarindex_external_fx_feed_stale
 
-`(time() - max(stellarindex_external_fx_last_quote_unix)) > 21600` (6 h), `for: 15m`, P2. The hourly `massive` forex worker (API binary) stopped committing fresh rates. The gauge advances only on a committed `fx_quotes` write with an upstream rate whose publication day has not missed a weekday session (a Friday bar counts until Tuesday 00:00 UTC), so a feed that keeps answering with an old bar goes stale too. No immediate impact: fiat-quoted pairs price off the last-good `fx_quotes` row (7-day lookback), then break silently.
+`(time() - max(stellarindex_external_fx_last_quote_unix))` over its bound, `for: 15m`, P2: 108000 (30 h) while the daily primary is in force (`stellarindex_external_fx_daily_primary == 1`), 21600 (6 h) under the hourly vendor (before the switch, after a rollback, or on a binary without that gauge). The forex worker (API binary) stopped committing fresh rates from its `forex.primary` and its standby. The daily reference rates publish once a day, so 30 h is one missed publication plus 6 h. The gauge advances only on a committed `fx_quotes` write with an upstream rate whose publication day has not missed a weekday session (a Friday publication counts until Tuesday 00:00 UTC), so a feed that keeps answering with an old publication goes stale too. No immediate impact: fiat-quoted pairs price off the last-good rows until they age out (124 h for a daily reference rate, 7 days for the `fx_quotes` snap), then are withheld.
 
 ### Check
 
@@ -187,26 +187,25 @@ ssh root@136.243.90.96 \
   'grep -c MASSIVE_API_KEY /etc/default/stellarindex || echo "KEY NOT SET"'
 ```
 
-Healthy: one `fx_quotes persisted` line per hour (~803 rows/tick on r1).
+Healthy: one `fx_quotes persisted` line per hourly refresh; under the daily primary the rows change once a day.
 
 | Log line | Stage | Likely cause |
 |---|---|---|
-| `forex: rates fetch failed` / `names fetch failed` | upstream HTTP | 429 / 401 / subscription lapse / 5xx |
+| `forex: rates fetch failed` / `names fetch failed` | upstream HTTP | 429 / 5xx / transport error; under `forex.primary = "massive"` also 401/403 (key) |
 | `forex: fx_quotes persist failed` | DB write | Postgres down, migration missing ([fx-history-missing](data-freshness.md#fx-history-missing)), disk full |
 | no forex lines | worker not running | crashed / dry-run / not wired |
 
 ### Likely causes
 
-- `massive` is a PAID feed: lapsed subscription or rotated key (`http 401/403/429`).
-- Empty `MASSIVE_API_KEY` (every fetch 401s).
+- Upstream outage or rate limiting (`stellarindex_fx_observation_fetches_total` by `status` under the daily primary).
+- Under `forex.primary = "massive"`: an empty or rotated `MASSIVE_API_KEY` (every fetch 401s).
 - DB write failure.
 
 ### Fix
 
-1. Check the massive.com dashboard (subscription, quota).
-2. Update `MASSIVE_API_KEY` in the r1 env file, `systemctl restart stellarindex-api`.
-3. Verify: seconds after restart the log shows `forex: fx_quotes persisted` and the gauge re-stamps.
-4. Standby: the worker falls back to ECB daily rates (`forex.ECBProvider`, always on), so `stellarindex_external_fx_last_quote_unix{source="ecb"}` keeps this alert clear while `massive` is down; [fx_primary_down](#stellarindex_external_fx_primary_down) is the ticket for that state. `forex: primary failed - serving from fallback` means the standby serves; `forex: fallback failed` or `rates fetch failed on every source` means both are down and the 7-day lookback is your time budget. Both dry past 7 days needs a code change to `FXQuoteAtOrBefore`: escalate.
+1. Under the daily primary, read the newest `fx_observation_fetches` rows (`http_status`, `error`); see [fx_daily_primary_fetch_failing](#stellarindex_fx_daily_primary_fetch_failing). Under `massive`, check the key in the r1 env file and `systemctl restart stellarindex-api`.
+2. Verify: seconds after restart the log shows `forex: fx_quotes persisted` and the gauge re-stamps.
+3. Standby: the worker falls back to ECB daily rates (`forex.ECBProvider`, always on), so `stellarindex_external_fx_last_quote_unix{source="ecb"}` keeps this alert clear while the primary is down; [fx_primary_down](#stellarindex_external_fx_primary_down) is the ticket for that state. `forex: primary failed — serving from fallback` means the standby serves; `forex: fallback failed` or `rates fetch failed on every source` means both are down and the 124 h daily lookback is your time budget. Escalate before it runs out.
 
 Capture for a postmortem: `SELECT ticker, MAX(bucket) FROM fx_quotes GROUP BY ticker`.
 
@@ -217,7 +216,7 @@ Capture for a postmortem: `SELECT ticker, MAX(bucket) FROM fx_quotes GROUP BY ti
 ### Check
 
 - API binary is up and NOT in dry-run mode (dry-run exits before the forex goroutine spawns).
-- `MASSIVE_API_KEY` set and valid (see [fx_feed_stale](#stellarindex_external_fx_feed_stale) checks).
+- The primary answers (see [fx_feed_stale](#stellarindex_external_fx_feed_stale) checks); under `forex.primary = "massive"`, `MASSIVE_API_KEY` is set and valid.
 - The `fx_quotes` hypertable migration is applied ([fx-history-missing](data-freshness.md#fx-history-missing)).
 
 ### Fix
@@ -226,18 +225,18 @@ Fix the missing piece, restart `stellarindex-api`, and verify the gauge appears.
 
 ## stellarindex_external_fx_primary_down
 
-A standby's `stellarindex_external_fx_last_quote_unix` stamp is more than 6 h newer than `massive`'s (or `massive` has no stamp since API start), `for: 2h`, P3. The standby keeps [fx_feed_stale](#stellarindex_external_fx_feed_stale) clear, so this is the only signal that the primary is down.
+`max(stellarindex_external_fx_standby_active) == 1`, `for: 2h`, P3. Every refresh for 2 h served from the standby because the configured `forex.primary` failed or answered a session stale. The worker sets the gauge itself, so the rule holds for either primary. The standby keeps [fx_feed_stale](#stellarindex_external_fx_feed_stale) clear, so this is the only signal that the primary is down.
 
-Impact: currencies the standby publishes stay fresh. Currencies only `massive` publishes (NGN, ARS, KES, VND, PHP and others) are served as held rates, then leave the cache and the `fx_quotes` snap 7 days after their last row; their fiat-quoted prices then go dark. `fx_fixings_series_stale` fires alongside and has the same cause.
+Impact: currencies the standby publishes stay fresh. Currencies only the primary publishes (the daily blend's NGN, ARS, KES, VND, PHP and others) are served as held rates, then age out (124 h for a daily reference rate); their fiat-quoted prices are then withheld. `fx_fixings_series_stale` fires alongside and has the same cause.
 
 ### Check
 
-1. `journalctl -u stellarindex-api | grep 'forex: primary failed'` gives the upstream error. 401/403 is a lapsed subscription or a bad `MASSIVE_API_KEY`; 429 is quota.
-2. Days left: `SELECT ticker, MAX(bucket) FROM fx_quotes WHERE source = 'massive' GROUP BY ticker ORDER BY 2 LIMIT 5`.
+1. `journalctl -u stellarindex-api | grep 'forex: primary failed'` gives the upstream error; 429 is rate limiting. Under `massive`, 401/403 is a bad `MASSIVE_API_KEY`.
+2. Time left: `SELECT ticker, MAX(COALESCE(binds_at, bar_end)) FROM fx_fixings WHERE source = '<primary>' GROUP BY ticker ORDER BY 2 LIMIT 5`.
 
 ### Fix
 
-Same as [fx_feed_stale](#stellarindex_external_fx_feed_stale): restore the subscription or key, restart `stellarindex-api`, and confirm `source="massive"` re-stamps.
+Same as [fx_feed_stale](#stellarindex_external_fx_feed_stale): restore the upstream, restart `stellarindex-api` if needed, and confirm the gauge returns to 0.
 
 ## stellarindex_external_fx_rate_rejections
 
@@ -270,7 +269,7 @@ Same as [fx_feed_stale](#stellarindex_external_fx_feed_stale): restore the subsc
 
 ## stellarindex_fx_fixings_series_stale
 
-`(time() - max(stellarindex_fx_fixings_newest_bar_end_unix)) > 14400 and on() ((day_of_week() >= 2 and day_of_week() <= 5) or (day_of_week() == 1 and hour() >= 2))`, `for: 15m`, ticket. Cycles complete but the newest stored bar is over 4 h old on a trading day.
+Three arms, `for: 15m`, ticket. The newest-row gauges carry the primary as `source`, appear only once that primary commits a row, and the old primary's is deleted at the switch. Never committed: `stellarindex_fx_fixings_last_refresh_unix > 0` (a cycle completed) with no newest-row series at all, on any day under the daily primary and on a trading day under the hourly vendor. Daily primary: `(time() - max(stellarindex_fx_fixings_newest_binds_at_unix)) > 108000` (30 h), on any day, judged on the newest committed `binds_at` with USD pegs excluded (they are written a day ahead). Hourly vendor: `(time() - max(stellarindex_fx_fixings_newest_bar_end_unix)) > 14400 and on() ((day_of_week() >= 2 and day_of_week() <= 5) or (day_of_week() == 1 and hour() >= 2))`. Cycles complete but the newest stored row is too old.
 
 ### Check
 
@@ -278,7 +277,7 @@ Same as [fx_feed_stale](#stellarindex_external_fx_feed_stale): restore the subsc
 - Newest bar per ticker:
 
 ```sql
-SELECT ticker, MAX(bar_end) FROM fx_fixings GROUP BY ticker ORDER BY 2;
+SELECT ticker, MAX(COALESCE(binds_at, bar_end)) FROM fx_fixings GROUP BY ticker ORDER BY 2;
 ```
 
 ### Fix
@@ -325,6 +324,14 @@ Grep API logs for `fx_fixings bar disagrees` (ticker, `bar_start`, close, guarde
 ## stellarindex_fx_policy_unresolved
 
 `max(stellarindex_fx_policy_unresolved) > 0`, `for: 2h`, ticket. Tickers with a serving `fx_source_policy` row got no rate at the newest value date. Grep API logs for `fx policy unresolved` (the tickers are listed). A provider series that stopped publishing, or a blend ticker upstream dropped, needs a new policy row.
+
+## stellarindex_fx_peg_witness_deviation
+
+`max by (ticker) (stellarindex_fx_peg_witness_departed) == 0.5`, `for: 6h`, ticket. A witness for the ticker has sat more than 0.5% off its `fx_source_policy` peg for 6 h while the peg is still served. It is the early warning before [fx_peg_witness_departed](#stellarindex_fx_peg_witness_departed) stops the peg rows. Compare the witnesses in `fx_observations` for the ticker with the central bank's own announcements; a real devaluation needs a new policy row, a single noisy witness needs nothing.
+
+## stellarindex_fx_fixings_late_insert
+
+`sum(increase(stellarindex_fx_fixings_late_inserts_total[6h])) > 0`, `for: 5m`, ticket. A daily reference row was inserted more than 3 h (the fixing lag) after its `binds_at`. Buckets in that gap were answered without it before the insert and with it after, so two regions, or a cached and an uncached read, can disagree about them. Usual cause: the worker missed the publication (fetch failures, a restart) and a later refresh or `fx-history-backfill` filled it. Check the forex logs around the row's `binds_at`; nothing to repair unless it repeats daily, which means the worker's schedule runs behind the publication.
 
 ## stellarindex_cex_stream_subscription_rejected
 

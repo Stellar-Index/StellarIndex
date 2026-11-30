@@ -600,24 +600,36 @@ func (o *Orchestrator) referenceLeg(
 	if price == nil || price.Sign() <= 0 {
 		return nil, 0, "fx_non_positive"
 	}
-	if reason := fxSnapRejection(now, observedAt, source, cfg.FXMaxAge); reason != "" {
+	if reason := fxSnapRejection(now, observedAt, source, cfg.FXMaxAge, o.fxDailyAdmitted()); reason != "" {
 		return nil, 0, reason
 	}
 	return price, len(strings.Split(source, "+")), ""
 }
 
+// fxPolicyStore is the FX store's read policy, which flips at forex.switch_at; a store without one never admits daily rows.
+type fxPolicyStore interface {
+	FXReadPolicy() timescale.FXReadPolicy
+}
+
+// fxDailyAdmitted reports whether the daily primary's rows may price a snap now: only once the store's switch is in force.
+func (o *Orchestrator) fxDailyAdmitted() bool {
+	p, ok := o.cfg.FXStore.(fxPolicyStore)
+	return ok && p.FXReadPolicy().Active()
+}
+
 // fxSnapRejection is the admission rule for every FX snap (chain leg and reference): within maxAge of now (a daily primary row:
-// at least [timescale.FXDailyMaxAge], which spans a holiday weekend) and every provider of the FX source class. Returns "" when
-// usable, else the reason.
-func fxSnapRejection(now, observedAt time.Time, source string, maxAge time.Duration) string {
-	if timescale.FXDailySource(source) {
+// at least [timescale.FXDailyMaxAge], which spans a holiday weekend) and every provider of the FX source class. The daily
+// primary's providers count only when daily is set, so before the switch a row they wrote is refused as it always was.
+// Returns "" when usable, else the reason.
+func fxSnapRejection(now, observedAt time.Time, source string, maxAge time.Duration, daily bool) string {
+	if daily && timescale.FXDailySource(source) {
 		maxAge = max(maxAge, timescale.FXDailyMaxAge)
 	}
 	if observedAt.IsZero() || now.Sub(observedAt) > maxAge {
 		return "fx_stale"
 	}
 	for _, p := range strings.Split(source, "+") {
-		if !external.IsFXSource(p) {
+		if !external.IsFXSource(p) || (!daily && timescale.FXDailySource(p)) {
 			return "fx_source_class=" + p
 		}
 	}

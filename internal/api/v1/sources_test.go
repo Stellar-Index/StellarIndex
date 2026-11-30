@@ -183,10 +183,17 @@ func TestSources_NetworkScoped(t *testing.T) {
 		return out
 	}
 
+	// Without the daily FX primary in force its labels are not listed (TestSources_ListsTheDailyFXPrimaryOnlyFromTheSwitch).
+	full := 0
+	for name := range external.Registry {
+		if !timescale.FXDailySource(name) {
+			full++
+		}
+	}
 	def, pub := names(""), names("pubnet")
-	if len(def) != len(external.Registry) || len(pub) != len(external.Registry) {
+	if len(def) != full || len(pub) != full {
 		t.Fatalf("pubnet must serve the full registry: default=%d pubnet=%d registry=%d",
-			len(def), len(pub), len(external.Registry))
+			len(def), len(pub), full)
 	}
 
 	for _, network := range []string{"testnet", "futurenet"} {
@@ -213,7 +220,7 @@ func TestSources_NetworkScoped(t *testing.T) {
 func TestSources_EveryRegistryNameClassified(t *testing.T) {
 	offChain := map[string]bool{
 		"binance": true, "kraken": true, "bitstamp": true, "coinbase": true, "poloniex_via_btc": true, // CEX
-		"massive": true, "exchangeratesapi": true, "ecb": true, // FX
+		"massive": true, "exchangeratesapi": true, "ecb": true, "frankfurter": true, "frankfurter-historical": true, "fx-peg": true, // FX
 		"coingecko": true, "coinmarketcap": true, "cryptocompare": true, "coingecko_daily": true, // aggregators
 		"chainlink": true,                    // EVM oracle, read off-chain
 		"tiingo":    true,                    // fund NAV vendor
