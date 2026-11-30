@@ -78,10 +78,38 @@ type fakeAPI struct {
 	fillEnd           map[string]time.Time
 	filled            map[string]bool
 	inFlight, maxFill int
+
+	// cost, when set, is how far an ask of a path moves the fake clock (advance); maxActive is the most asks of one path in
+	// flight at once.
+	cost      func(path string) time.Duration
+	advance   func(time.Duration)
+	active    map[string]int
+	maxActive int
+}
+
+func (f *fakeAPI) setCost(cost func(string) time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cost = cost
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.RequestURI()
+	f.mu.Lock()
+	if f.active == nil {
+		f.active = map[string]int{}
+	}
+	f.active[path]++
+	f.maxActive = max(f.maxActive, f.active[path])
+	var spent time.Duration
+	if f.cost != nil {
+		spent = f.cost(path)
+	}
+	f.mu.Unlock()
+	if spent > 0 {
+		f.advance(spent)
+	}
+	defer func() { f.mu.Lock(); f.active[path]--; f.mu.Unlock() }()
 	f.mu.Lock()
 	n := f.asks[path]
 	f.asks[path]++
@@ -142,6 +170,15 @@ func (f *fakeAPI) asked(path string) int {
 // runWarm runs a buildWarmer against f on a fake clock that advances by each sleep, returning the verdict, the log and the sleeps.
 func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
 	t.Helper()
+	w, logs, sleeps := fakeClockWarmer(t, f)
+	state := w.run(context.Background())
+	return state, logs.String(), *sleeps
+}
+
+// fakeClockWarmer is a buildWarmer against f on a fake clock that advances by each sleep, logging at debug to the returned
+// buffer and recording each sleep.
+func fakeClockWarmer(t *testing.T, f *fakeAPI) (*buildWarmer, *bytes.Buffer, *[]time.Duration) {
+	t.Helper()
 	var (
 		logs   bytes.Buffer
 		mu     sync.Mutex
@@ -150,9 +187,11 @@ func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
 	)
 	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
 	f.asks, f.now, f.fillEnd, f.filled = map[string]int{}, now, map[string]time.Time{}, map[string]bool{}
+	f.advance = func(d time.Duration) { mu.Lock(); defer mu.Unlock(); clock = clock.Add(d) }
 	srv := httptest.NewServer(f)
-	defer srv.Close()
-	w := newBuildWarmer(slog.New(slog.NewTextHandler(&syncWriter{w: &logs}, nil)), func(path string) *http.Response {
+	t.Cleanup(srv.Close)
+	logger := slog.New(slog.NewTextHandler(&syncWriter{w: &logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	w := newBuildWarmer(logger, func(path string) *http.Response {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Errorf("GET %s: %v", path, err)
@@ -168,8 +207,7 @@ func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
 		sleeps = append(sleeps, d)
 		return true
 	}
-	state := w.run(context.Background())
-	return state, logs.String(), sleeps
+	return w, &logs, &sleeps
 }
 
 type syncWriter struct {

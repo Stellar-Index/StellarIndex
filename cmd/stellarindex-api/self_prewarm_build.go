@@ -53,6 +53,12 @@ const (
 	buildWarmEmptyListingTries = 3
 	// buildWarmDonePercent is the share of reads that must answer 200 for the verdict to be done.
 	buildWarmDonePercent = 98
+	// buildRewarmPeriod spaces the re-warm's cycles start to start, half the asset-detail TTL so a cycle may overrun it and still
+	// refresh each entry before it lapses.
+	buildRewarmPeriod = v1.AssetDetailCacheTTL / 2
+	// buildRewarmWindow, from the warm's end, covers the explorer build the deploy starts once readyz reports the warm: it has
+	// begun minutes after the warm ended and read for ten more.
+	buildRewarmWindow = 30 * time.Minute
 )
 
 // buildWarmListing is the rows of a listing the build enumerates: asset_id for /v1/assets, base/quote for /v1/markets.
@@ -73,12 +79,18 @@ type buildWarmer struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by both listings' reads.
 	lanes, fillLanes chan struct{}
+	// rewarmPeriod and rewarmWindow are [buildRewarmPeriod] and [buildRewarmWindow].
+	rewarmPeriod, rewarmWindow time.Duration
+	// rewarmEnd is when [buildWarmer.rewarm] stops, zero when it does not run; rewarmRows the asset rows it starts from.
+	rewarmEnd  time.Time
+	rewarmRows buildWarmListing
 }
 
 func newBuildWarmer(logger *slog.Logger, get func(string) *http.Response) *buildWarmer {
 	return &buildWarmer{
 		logger: logger, get: get, budget: buildWarmBudget, now: time.Now, sleep: sleepCtx,
 		lanes: make(chan struct{}, buildWarmLanes), fillLanes: make(chan struct{}, buildWarmFillLanes),
+		rewarmPeriod: buildRewarmPeriod, rewarmWindow: buildRewarmWindow,
 	}
 }
 
@@ -104,6 +116,7 @@ type buildWarmPhase struct {
 	total, ok   int
 	passes      int
 	finalCounts map[int]int
+	rows        buildWarmListing
 }
 
 // run warms both listings' reads at once and returns [v1.BuildWarmDone] when both listings answered (rows, or legitimately empty)
@@ -137,11 +150,78 @@ func (w *buildWarmer) run(ctx context.Context) string {
 	if ctx.Err() == nil && assets.listingOK && markets.listingOK && ok*100 >= buildWarmDonePercent*total {
 		state = v1.BuildWarmDone
 	}
+	// The build runs after an incomplete warm too, so the asset reads stay warm whenever their listing answered.
+	if ctx.Err() == nil && assets.listingOK {
+		w.rewarmEnd, w.rewarmRows = w.now().Add(w.rewarmWindow), assets.rows
+	}
 	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", ok,
 		"asset_listing_ok", assets.listingOK, "market_listing_ok", markets.listingOK,
 		"passes", max(assets.passes, markets.passes), "status", statusBreakdown(final),
 		"duration", w.now().Sub(start).Round(time.Second).String())
 	return state
+}
+
+// rewarm re-reads the asset listing and re-asks every listed asset's detail every [buildRewarmPeriod] until [buildRewarmWindow]
+// after the warm ended: the warm is one-shot, and a prewarm ask re-renders and re-stores an asset-detail entry, so without it
+// every entry has lapsed by the time the build reads it. Each cycle warms the listing's current rows (the last answered set when
+// it does not answer), so an asset entering the list is covered. It shares the warm's lanes; asset detail is not fill-backed.
+func (w *buildWarmer) rewarm(ctx context.Context) {
+	defer recoverBackgroundWorker(w.logger, "self-prewarm-build-rewarm")
+	if w.rewarmEnd.IsZero() {
+		return
+	}
+	end, rows := w.rewarmEnd, w.rewarmRows
+	cycles, longest, totals := 0, time.Duration(0), map[int]int{}
+	for next := w.now().Add(w.rewarmPeriod); ; next = next.Add(w.rewarmPeriod) {
+		if wait := next.Sub(w.now()); wait > 0 && !w.sleepUntil(ctx, wait, end) {
+			break
+		}
+		if ctx.Err() != nil || !w.now().Before(end) {
+			break
+		}
+		start := w.now()
+		fresh, code, ok := w.rewarmListing(ctx)
+		if !ok {
+			break
+		}
+		if len(fresh) > 0 {
+			rows = fresh
+		}
+		counts := map[int]int{code: 1}
+		paths := buildWarmPaths(map[string]string{"assetDetail": explorerBuildWarmSet["assetDetail"]}, rows, nil)
+		for _, c := range w.pass(ctx, paths, end) {
+			counts[c]++
+		}
+		for c, n := range counts {
+			totals[c] += n
+		}
+		cycles++
+		took := w.now().Sub(start)
+		longest = max(longest, took)
+		w.logger.Debug("explorer build rewarm cycle", "cycle", cycles, "paths", 1+len(paths),
+			"status", statusBreakdown(counts), "duration", took.Round(time.Millisecond).String())
+		if took > v1.AssetDetailCacheTTL {
+			w.logger.Warn("explorer build rewarm cycle outlasted the asset-detail TTL; entries may have lapsed",
+				"cycle", cycles, "duration", took.Round(time.Second).String(), "ttl", v1.AssetDetailCacheTTL.String())
+		}
+		// Start to start: a cycle that overran the period is followed at once, never by a catch-up burst.
+		next = start
+	}
+	w.logger.Info("explorer build rewarm finished", "cycles", cycles, "status", statusBreakdown(totals),
+		"longest_cycle", longest.Round(time.Second).String())
+}
+
+// rewarmListing reads the asset listing once within the lanes: its rows when it answered, and its status; ok is false when ctx
+// ended before a lane freed.
+func (w *buildWarmer) rewarmListing(ctx context.Context) (buildWarmListing, int, bool) {
+	path := explorerBuildWarmSet["assetListing"]
+	fill := fillBacked(path)
+	if !w.acquire(ctx, fill) {
+		return nil, 0, false
+	}
+	defer w.release(fill)
+	rows, code, _, _ := w.readListing(path)
+	return rows, code, true
 }
 
 // phase reads one listing, then asks the reads its rows fill in passes until every one answered 200 or the deadline passes.
@@ -153,7 +233,7 @@ func (w *buildWarmer) phase(ctx context.Context, listingKey string, deadline tim
 	} else {
 		pending = buildWarmPaths(explorerBuildWarmSet, nil, rows)
 	}
-	res := buildWarmPhase{listingOK: listingOK, total: len(pending), finalCounts: map[int]int{}}
+	res := buildWarmPhase{listingOK: listingOK, total: len(pending), finalCounts: map[int]int{}, rows: rows}
 	backoff := buildWarmBackoffMin
 	for len(pending) > 0 && ctx.Err() == nil && w.now().Before(deadline) {
 		res.passes++
