@@ -273,6 +273,31 @@ func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	}
 }
 
+// TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes: two /v1/pools reads that never answer (a scan outlasting its fill) are
+// handed back to the next pass after one fill's worth of re-asks, so the other fill-backed reads still get the lanes and the
+// verdict counts only the two.
+func TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes(t *testing.T) {
+	f := &fakeAPI{script: map[string][]any{
+		testBuildReads[2]: {http.StatusServiceUnavailable},
+		testBuildReads[3]: {http.StatusServiceUnavailable},
+		// The markets listing answers after a retry, so its reads queue behind the stuck ones.
+		explorerBuildWarmSet["marketListing"]: {http.StatusServiceUnavailable, http.StatusOK},
+	}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=6 ok=4") {
+		t.Fatalf("state %q, want incomplete with paths=6 ok=4; log:\n%s", state, logs)
+	}
+	// Handed back: later passes retry them, rather than one pass re-asking them for the whole budget.
+	if !strings.Contains(logs, "listing=assetListing pass=3 paths=2") {
+		t.Errorf("the stuck reads were not handed back to later passes:\n%s", logs)
+	}
+	for _, p := range testBuildReads[4:] {
+		if f.asked(p) != 1 {
+			t.Errorf("%s asked %d times, want 1 beside the stuck reads", p, f.asked(p))
+		}
+	}
+}
+
 // TestBuildWarmer_ListingNeverAnswersIsIncomplete: a listing still refused at the end of the budget is incomplete, and does not
 // hold back the other listing's reads, which are warmed meanwhile.
 func TestBuildWarmer_ListingNeverAnswersIsIncomplete(t *testing.T) {

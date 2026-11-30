@@ -39,6 +39,9 @@ const (
 	// six shared fill slots for up to 30 s after its request answers 503 at 8 s. A lane refused 503 re-asks the SAME path, joining
 	// that fill, before it takes another, so the warm never holds more than this many slots and leaves four to real clients.
 	buildWarmFillLanes = 2
+	// buildWarmFillHold bounds those re-asks: one 30 s fill budget plus margin. Past it the path's fill has ended, so a path still
+	// refused (a scan outlasting the budget) goes back to the next pass instead of pinning the lane for the whole warm.
+	buildWarmFillHold = 40 * time.Second
 	// buildWarmBudget bounds the whole warm, retries included; past it the verdict is incomplete and the deploy proceeds.
 	buildWarmBudget = 15 * time.Minute
 	// buildWarmBackoffMin/Max space the retry passes and listing re-asks.
@@ -231,14 +234,15 @@ func (w *buildWarmer) release(fill bool) {
 
 // askUntilAnswered asks path and, while it is refused (429, 503, no response), holds off for Retry-After while keeping its lane.
 // A fill-backed read then asks the SAME path again, joining the fill its refused ask started, instead of starting another; any
-// other read returns its refusal for a later pass.
+// other read, or one still refused after [buildWarmFillHold], returns its refusal for a later pass.
 func (w *buildWarmer) askUntilAnswered(ctx context.Context, path string, fill bool, deadline time.Time) int {
+	start := w.now()
 	for {
 		code, wait := w.ask(path)
 		if wait == 0 {
 			return code
 		}
-		if !w.sleepUntil(ctx, wait, deadline) || !fill {
+		if !w.sleepUntil(ctx, wait, deadline) || !fill || w.now().Sub(start) >= buildWarmFillHold {
 			return code
 		}
 	}
