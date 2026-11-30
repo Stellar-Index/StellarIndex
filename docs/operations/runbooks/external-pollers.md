@@ -205,7 +205,7 @@ Healthy: one `fx_quotes persisted` line per hourly refresh; under the daily prim
 
 1. Under the daily primary, read the newest `fx_observation_fetches` rows (`http_status`, `error`); see [fx_daily_primary_fetch_failing](#stellarindex_fx_daily_primary_fetch_failing). Under `massive`, check the key in the r1 env file and `systemctl restart stellarindex-api`.
 2. Verify: seconds after restart the log shows `forex: fx_quotes persisted` and the gauge re-stamps.
-3. Standby: the worker falls back to ECB daily rates (`forex.ECBProvider`, always on), so `stellarindex_external_fx_last_quote_unix{source="ecb"}` keeps this alert clear while the primary is down; [fx_primary_down](#stellarindex_external_fx_primary_down) is the ticket for that state. `forex: primary failed - serving from fallback` means the standby serves; `forex: fallback failed` or `rates fetch failed on every source` means both are down and the 124 h daily lookback is your time budget. Escalate before it runs out.
+3. Standby: the worker falls back to ECB daily rates (`forex.ECBProvider`, always on), so `stellarindex_external_fx_last_quote_unix{source="ecb"}` keeps this alert clear while the primary is down; [fx_primary_down](#stellarindex_external_fx_primary_down) is the ticket for that state. `forex: primary failed — serving from fallback` means the standby serves; `forex: fallback failed` or `rates fetch failed on every source` means both are down and the 124 h daily lookback is your time budget. Escalate before it runs out.
 
 Capture for a postmortem: `SELECT ticker, MAX(bucket) FROM fx_quotes GROUP BY ticker`.
 
