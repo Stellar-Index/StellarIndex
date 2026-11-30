@@ -286,6 +286,8 @@ journalctl -u stellarindex-api --since -1h | grep 'cache refresh failed'
 
 Each line carries `cache`, `op`, `key` and `err`.
 
+`cache="rwa_references"` (op `oracle_streams` or `issuer_nav_series`) is the `/v1/rwa/assets` reference snapshot and logs `rwa references: … read failed` instead. The last good snapshot keeps serving with no `flags.stale`, but each reference is still judged against the request's clock: an issuer NAV in it turns `stale` and then `reference_expired` on its usual schedule, and any observation past 7 days is not served.
+
 **Likely causes.** Upstream read failing (Postgres/ClickHouse timeout, missing relation after a migration, statement cancel).
 
 **Fix.** Fix the upstream read, not the cache; the next good refresh clears the alert. **Escalate:** none.

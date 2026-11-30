@@ -325,6 +325,25 @@ func TestRWAIssuerNAV_FrozenRestampedFigureAges(t *testing.T) {
 		}
 	}
 
+	// A valuation-day series publishing the same value on Monday, Tuesday and Wednesday ages from Wednesday: served fresh on
+	// Thursday, not stale.
+	monday := issuerNAVFriday.AddDate(0, 0, -11)
+	var daily []canonical.OracleUpdate
+	for d := 0; d < 3; d++ {
+		daily = append(daily, issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 100041200, monday.AddDate(0, 0, d)))
+	}
+	thursday := monday.AddDate(0, 0, 3).Add(12 * time.Hour)
+	dsnap := rwaReferenceSnapshotFrom([]canonical.OracleUpdate{daily[2]})
+	if err := dsnap.ageIssuerNAV(context.Background(), fakeIssuerNAVSeries{rows: daily}, thursday); err != nil {
+		t.Fatal(err)
+	}
+	dsnap.fxUSD = map[string]rwaFXRate{"EUR": {rate: big.NewRat(11, 10), wire: "1.10", asOf: thursday.Add(-time.Hour)}}
+	d := contractMember(issuerNAVEurSAFO, "eurSAFO")
+	rwaApplyReference(d, dsnap, nil, listingAnswered(nil), thursday)
+	if d.Reference == nil || d.Reference.Stale {
+		t.Errorf("repeated valuation-day NAV on Thursday = %+v / %q, want served fresh", d.Reference, d.ReferenceValuation.Status)
+	}
+
 	// A series read that fails leaves the snapshot unbuilt rather than aged from the re-stamp.
 	snap := rwaReferenceSnapshotFrom([]canonical.OracleUpdate{issuerNAVRow(t, "etherfuse", "EUROB", "EUR", 103380600, issuerNAVNow)})
 	if err := snap.ageIssuerNAV(context.Background(), fakeIssuerNAVSeries{err: errors.New("down")}, issuerNAVNow); err == nil {

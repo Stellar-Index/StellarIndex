@@ -234,7 +234,7 @@ func (p *Poller) bondUpdate(b bond, want Bond, at time.Time, logger *slog.Logger
 	return u, true, nil
 }
 
-// observeAge stamps the NAV-age gauge with [external.NAVFigureSince] over the bond's previous figure and this one, so a
+// observeAge stamps the NAV-age gauge with [external.NAVAgeOrigin] over the bond's previous figure and this one, so a
 // frozen price ages although every response carries a fresh calculatedAt.
 func (p *Poller) observeAge(u canonical.OracleUpdate) {
 	p.mu.Lock()
@@ -246,7 +246,7 @@ func (p *Poller) observeAge(u canonical.OracleUpdate) {
 	if prev, ok := p.seen[u.Asset.Code]; ok {
 		rows = append(rows, prev)
 	}
-	since := external.NAVFigureSince(rows, u.Timestamp)[u.Asset.Code]
+	since := external.NAVAgeOrigin(SourceName, rows, u.Timestamp)[u.Asset.Code]
 	held := u
 	held.Timestamp = since
 	p.seen[u.Asset.Code] = held

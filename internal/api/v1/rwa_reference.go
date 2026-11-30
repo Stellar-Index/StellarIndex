@@ -135,7 +135,7 @@ const (
 var rwaIssuerNAVBarred = external.RedistributionBarred
 
 // An issuer NAV's age is counted in missed business days ([rwaIssuerNAVMissedDays]) from when its figure first appeared
-// ([external.NAVFigureSince], the origin the alert gauge carries), so a weekend never counts and a
+// ([external.NAVAgeOrigin], the origin the alert gauge carries), so a weekend never counts and a
 // holiday closure costs only its own days. Past one missed day it is served labelled stale; past three it is refused, which
 // covers a weekend plus a two-day closure with a day to spare and caps a stopped series at seven calendar days.
 const (
@@ -273,7 +273,7 @@ type rwaReference struct {
 	// nav and currency are set on an issuer NAV only, whose wire and value are in that currency, not dollars.
 	nav      *big.Rat
 	currency string
-	// since, on an issuer NAV only, is when its figure first appeared ([external.NAVFigureSince]), at or before asOf; the
+	// since, on an issuer NAV only, is when it starts ageing ([external.NAVAgeOrigin]), at or before asOf; the
 	// NAV's staleness and expiry count from it, while asOf stays the issuer's own stamp.
 	since time.Time
 }
@@ -370,7 +370,7 @@ func (r *rwaReferences) ageIssuerNAV(ctx context.Context, reader RWAIssuerNAVSer
 		bySource[u.Source] = append(bySource[u.Source], u)
 	}
 	for source, rs := range bySource {
-		for symbol, since := range external.NAVFigureSince(rs, now) {
+		for symbol, since := range external.NAVAgeOrigin(source, rs, now) {
 			key := rwaIssuerNAVKey(source, symbol)
 			if ref, ok := r.issuerNAV[key]; ok && !since.After(ref.asOf) {
 				ref.since = since
