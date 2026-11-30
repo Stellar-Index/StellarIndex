@@ -34,6 +34,20 @@ describe('exclusionGroups', () => {
     expect(line).toBe('2 reserves are archived on-chain');
   });
 
+  it('reports a stale-priced reserve as stale, not unread or unpriced', () => {
+    const { line, groups } = exclusionGroups(
+      [reserve('CSTALE', 'price_stale'), reserve('CNONE', 'no_usd_value')],
+      (e) => e.asset ?? '',
+    );
+    expect(line).toBe(
+      '1 reserve has no reliable price, 1 reserve has a stale price',
+    );
+    expect(groups).toContainEqual({
+      reason: 'price is stale',
+      names: ['CSTALE'],
+    });
+  });
+
   it('names the archived reason in plain words', () => {
     expect(reasonText('reserve_archived')).toBe('archived on-chain');
   });
