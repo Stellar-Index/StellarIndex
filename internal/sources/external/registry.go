@@ -100,10 +100,11 @@ var Registry = map[string]Metadata{
 	"ecb": {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "European Central Bank euro foreign exchange reference rates", BackfillAvailable: true, Backfill: BackfillNoWASM, AmountDecimals: 6, OracleResolution: 24 * time.Hour},
 	// The daily FX primary (forex.primary = "frankfurter"): central-bank reference rates resolved per currency through
 	// fx_source_policy, its re-derived history, and official pegs. "<anchor>+fx-peg" labels a peg on a non-USD anchor. History
-	// is written only by fx-history-backfill, so no generic backfill runs them.
-	"frankfurter":            {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "Frankfurter (central-bank reference rates)", AmountDecimals: 6, OracleResolution: 24 * time.Hour},
-	"frankfurter-historical": {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "Frankfurter (central-bank reference rates)", AmountDecimals: 6, OracleResolution: 24 * time.Hour},
-	"fx-peg":                 {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "Official exchange-rate peg", AmountDecimals: 6, OracleResolution: 24 * time.Hour},
+	// is written only by fx-history-backfill, so no generic backfill runs them. They write fx_fixings, not oracle_updates, so
+	// they carry no OracleResolution; fx_fixings staleness has its own alerts.
+	"frankfurter":            {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "Frankfurter (central-bank reference rates)", AmountDecimals: 6},
+	"frankfurter-historical": {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "Frankfurter (central-bank reference rates)", AmountDecimals: 6},
+	"fx-peg":                 {Class: ClassAuthoritySanity, Subclass: SubclassFX, DefaultWeight: 100, IncludeInVWAP: false, Paid: false, Credit: "Official exchange-rate peg", AmountDecimals: 6},
 
 	// ─── Retired: Chainlink read from Ethereum ───────────────────
 	// Nothing writes "chainlink" any more (chainlink-stellar replaced it); the entry stays so its
