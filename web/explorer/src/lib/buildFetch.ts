@@ -88,6 +88,7 @@ import { join } from 'node:path';
 
 import { API_BASE_URL, buildHeaders } from '@/api/client';
 import { CURRENT_NETWORK_ID } from './networks';
+import { BUILD_WARM_SET } from './buildWarmSet';
 import type { components } from '@/api/types';
 import {
   isPriceableAssetId,
@@ -862,7 +863,7 @@ export async function buildFetchPairPrice(
   let markets: { base: string; quote: string }[] | null = null;
   try {
     markets = await buildFetchData<{ base: string; quote: string }[]>(
-      '/v1/markets?limit=500&order_by=volume_24h_usd_desc',
+      BUILD_WARM_SET.marketListing,
     );
   } catch {
     // The listing is fail-hard in markets/[pair]'s generateStaticParams; here it only

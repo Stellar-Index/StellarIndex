@@ -25386,6 +25386,14 @@ components:
             Static link (`/v1/status`) to the rich health rollup, so a
             probe consumer following only `/readyz`/`/healthz` can find
             the SLA-truth endpoint without out-of-band knowledge.
+        warm:
+          type: string
+          enum: [running, done, off]
+          description: |
+            The one-time post-start warm of the explorer build's reads:
+            `running`, `done`, or `off` when this deployment does not
+            self-warm. Informational only: it never changes `status` or
+            the HTTP code. Absent from a build without the warm.
       required: [status, uptime]
 
     ReadyEnvelope:

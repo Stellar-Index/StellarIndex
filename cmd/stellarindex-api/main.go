@@ -1390,8 +1390,11 @@ func run(cfgPath string, dryRun bool) error { //nolint:gocognit,funlen,gocyclo /
 	// the handler touches stays warm, not just the prewarmCaches slots. It goes through the real
 	// handler, so cache keys byte-match a user request and cannot drift from the prewarm.
 	if selfPrewarmAdmitted(cfg.API.AuthMode) {
-		go selfPrewarmAssetEndpoints(rootCtx, logger.With("component", "self-prewarm"), cfg.API.ListenAddr, verifiedAssetIDs)
+		apiSrv.SetBuildWarm(v1.BuildWarmRunning)
+		go selfPrewarmAssetEndpoints(rootCtx, logger.With("component", "self-prewarm"), cfg.API.ListenAddr, verifiedAssetIDs,
+			func() { apiSrv.SetBuildWarm(v1.BuildWarmDone) })
 	} else {
+		apiSrv.SetBuildWarm(v1.BuildWarmOff)
 		logger.Warn("self-prewarm disabled: auth_mode requires a credential the self-call does not carry",
 			"auth_mode", cfg.API.AuthMode,
 			"effect", "/v1/assets/{id} caches outside prewarmCaches' SWR slots warm on first user request")
