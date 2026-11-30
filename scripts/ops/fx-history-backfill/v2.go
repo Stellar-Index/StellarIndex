@@ -63,7 +63,7 @@ func snapshotV2(ctx context.Context, logger *slog.Logger, v2 *frankfurter.V2, po
 	if err != nil {
 		return err
 	}
-	ecb, err := fetchECB(ctx, v2, cache, cfg.from, cfg.to, cfg.chunkYears)
+	ecb, err := fetchECB(ctx, v2, cache, cfg.from, cfg.to)
 	if err != nil {
 		return err
 	}
