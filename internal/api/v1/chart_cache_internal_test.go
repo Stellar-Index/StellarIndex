@@ -2,8 +2,10 @@ package v1
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -249,21 +251,162 @@ func TestChartCache_BypassedUnderExclusions(t *testing.T) {
 	}
 }
 
-// TestChartCache_PrewarmRebuilds: the loopback prewarm always builds and re-stores, so its cadence bounds an entry's age.
-func TestChartCache_PrewarmRebuilds(t *testing.T) {
-	f := newChartCacheFixture(t)
-	f.get()
+func chartCachePrewarmRequest(t *testing.T) *http.Request {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/v1/chart?asset=native", nil)
 	req.Header.Set("User-Agent", "stellarindex-prewarm/1")
 	req.RemoteAddr = "127.0.0.1:1234"
 	if !obs.IsSyntheticRequest(req) {
 		t.Fatal("fixture request is not the loopback prewarm")
 	}
-	f.serve(req)
+	return req
+}
+
+// TestChartCache_PrewarmRebuilds: the loopback prewarm always builds and re-stores, so its cadence bounds an entry's age.
+func TestChartCache_PrewarmRebuilds(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get()
+	const rebuilt = `{"data":{"granularity":"1h","points":[{"t":"2026-11-30T11:00:00Z","p":"0.26"}]},"flags":{}}`
+	f.answer = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(rebuilt))
+	}
+	f.serve(chartCachePrewarmRequest(t))
 	if got := f.runs.Load(); got != 2 {
 		t.Errorf("prewarm built %d times in all, want a rebuild over the live entry", got)
 	}
-	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "HIT" || f.runs.Load() != 2 {
-		t.Errorf("the prewarm's build was not stored (runs %d)", f.runs.Load())
+	if got := f.get(); got.Body.String() != rebuilt || f.runs.Load() != 2 {
+		t.Errorf("the prewarm's build was not swapped in (runs %d, body %q)", f.runs.Load(), got.Body.String())
+	}
+}
+
+// TestChartCache_PrewarmRebuildKeepsTheLiveBody: while a prewarm rebuilds, readers replay the valid body; a failed rebuild
+// leaves it in place.
+func TestChartCache_PrewarmRebuildKeepsTheLiveBody(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get()
+	entered, release := make(chan struct{}), make(chan struct{})
+	f.answer = func(w http.ResponseWriter) {
+		close(entered)
+		<-release
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); f.serve(chartCachePrewarmRequest(t)) }()
+	<-entered
+	f.answer = nil
+	if got := f.get(); got.Body.String() != chartCacheTestBody || got.Header().Get("X-Stellarindex-Cache") != "HIT" {
+		t.Errorf("during the rebuild: cache=%q body %q, want the live body replayed", got.Header().Get("X-Stellarindex-Cache"), got.Body.String())
+	}
+	close(release)
+	<-done
+	if got := f.get(); got.Body.String() != chartCacheTestBody || got.Header().Get("X-Stellarindex-Cache") != "HIT" || f.runs.Load() != 2 {
+		t.Errorf("after a failed rebuild: runs %d cache=%q, want the live body still replayed", f.runs.Load(), got.Header().Get("X-Stellarindex-Cache"))
+	}
+}
+
+// chartCacheRealBody is a series as served, about 82 bytes a point: 8,760 points (1y at 1h) is near 700 KiB.
+func chartCacheRealBody(t *testing.T, points int) []byte {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(`{"data":{"granularity":"1h","points":[`)
+	start := time.Date(2025, 11, 30, 0, 0, 0, 0, time.UTC)
+	for i := range points {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"t":"%s","p":"0.123456789012345678","v_usd":"123456.7890123"}`, start.Add(time.Duration(i)*time.Hour).Format(time.RFC3339))
+	}
+	b.WriteString(`]},"flags":{}}`)
+	return []byte(b.String())
+}
+
+// TestChartCache_TotalBytesCapped: real-sized bodies past the byte cap evict the soonest to expire first, and the held total
+// never passes the cap.
+func TestChartCache_TotalBytesCapped(t *testing.T) {
+	body := chartCacheRealBody(t, 8760)
+	if len(body) < 512<<10 || len(body) > chartCacheMaxBody {
+		t.Fatalf("fixture body is %d bytes, want a near-1 MiB series under the per-entry bound", len(body))
+	}
+	c := newChartResponseCache()
+	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return at }
+	n := chartCacheMaxBytes/len(body) + 40
+	for i := range n {
+		key := fmt.Sprintf("k%d", i)
+		e, leader := c.claim(key, false)
+		if !leader {
+			t.Fatalf("%s: not a leader", key)
+		}
+		// Expiries run backwards, so the newest entries are the soonest to expire.
+		c.settle(key, e, body, at.Add(time.Duration(n-i)*time.Second))
+		if c.bytes > chartCacheMaxBytes {
+			t.Fatalf("after %d stores the cache holds %d bytes, over the %d cap", i+1, c.bytes, chartCacheMaxBytes)
+		}
+	}
+	if _, ok := c.entries["k0"]; !ok {
+		t.Error("the latest-expiring entry was evicted")
+	}
+	if _, ok := c.entries[fmt.Sprintf("k%d", n-2)]; ok {
+		t.Error("an early-expiring entry survived while later-expiring ones were evicted")
+	}
+	held := 0
+	for _, e := range c.entries {
+		held += len(e.body)
+	}
+	if held != c.bytes {
+		t.Errorf("byte count %d, entries hold %d", c.bytes, held)
+	}
+}
+
+// TestChartCache_OversizedBodyServedNotStored: a body over the per-entry bound reaches the client whole but is not kept.
+func TestChartCache_OversizedBodyServedNotStored(t *testing.T) {
+	f := newChartCacheFixture(t)
+	big := chartCacheRealBody(t, 30000)
+	if len(big) <= chartCacheMaxBody {
+		t.Fatalf("fixture body is %d bytes, want one over the %d bound", len(big), chartCacheMaxBody)
+	}
+	f.answer = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(big)
+	}
+	if got := f.get(); got.Body.Len() != len(big) {
+		t.Fatalf("served %d bytes, want the whole %d", got.Body.Len(), len(big))
+	}
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") == "HIT" || f.runs.Load() != 2 || f.c.bytes != 0 {
+		t.Errorf("an oversized body was kept (runs %d, %d bytes held)", f.runs.Load(), f.c.bytes)
+	}
+}
+
+// TestChartCacheGranularity_KeysTheServedGrain: requests the handler serves on one grain share one entry.
+func TestChartCacheGranularity_KeysTheServedGrain(t *testing.T) {
+	xlm := chartCacheTestPair(t, "native", "fiat:USD")
+	fiat := chartCacheTestPair(t, "fiat:EUR", "fiat:USD")
+	year, day := 365*24*time.Hour, 24*time.Hour
+	same := []struct {
+		name       string
+		pair       canonical.Pair
+		priceType  string
+		a, b, want string
+		window     time.Duration
+	}{
+		{"1y vwap 1m coarsens to 15m", xlm, "vwap", "1m", "15m", "15m", year},
+		{"twap snaps sub-daily to 1h", xlm, "twap", "15m", "4h", "1h", day},
+		{"twap snaps an unknown grain to 1h", xlm, "twap", "bogus", "1h", "1h", day},
+		{"fiat serves 1d for any grain", fiat, "vwap", "1h", "1d", "1d", 7 * day},
+	}
+	for _, tc := range same {
+		ga := chartWindowGranularity(tc.pair, tc.priceType, tc.a, tc.window)
+		gb := chartWindowGranularity(tc.pair, tc.priceType, tc.b, tc.window)
+		if ga != tc.want || gb != tc.want {
+			t.Errorf("%s: %s→%s, %s→%s, want both %s", tc.name, tc.a, ga, tc.b, gb, tc.want)
+		}
+	}
+	if g := chartWindowGranularity(xlm, "vwap", "1m", time.Hour); g != "1m" {
+		t.Errorf("1h at 1m fits and is served at 1m, got %s", g)
+	}
+	if g := chartWindowGranularity(xlm, "vwap", "1m", 0); g != "1m" {
+		t.Errorf("timeframe=all keeps the requested grain, got %s", g)
 	}
 }

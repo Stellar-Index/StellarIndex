@@ -18,11 +18,14 @@ import (
 // place at forex.switch_at, and late trades restating a closed daily bucket.
 const chartCacheCap = 15 * time.Minute
 
-// chartCacheMaxEntries bounds the cache: the key carries client-chosen assets.
+// chartCacheMaxEntries bounds the cache's entry count: the key carries client-chosen assets.
 const chartCacheMaxEntries = 4096
 
-// chartCacheMaxBody caps what one entry holds; a larger body is served but not cached.
-const chartCacheMaxBody = 4 << 20
+// chartCacheMaxBytes bounds the bodies held in all; past it the soonest to expire go first.
+const chartCacheMaxBytes = 256 << 20
+
+// chartCacheMaxBody caps what one entry holds (about 25,000 points); a larger body is served but not cached.
+const chartCacheMaxBody = 2 << 20
 
 // chartResponseCache holds clean /v1/chart bodies until the series could next change (see [chartBodyExpiry]), collapsing
 // concurrent identical misses into one build. A hit replays the body byte for byte: as_of is the build's, and a body is
@@ -32,6 +35,7 @@ type chartResponseCache struct {
 	now     func() time.Time
 	mu      sync.Mutex
 	entries map[string]*chartCacheEntry
+	bytes   int // bodies held by entries
 }
 
 type chartCacheEntry struct {
@@ -51,9 +55,10 @@ func (c *chartResponseCache) count(result string) {
 }
 
 // chartCacheKey is every input the series is built from, parsed: the request's own spellings of asset and quote (XLM's
-// spellings serve different venue sets), timeframe, requested granularity and price type.
-func chartCacheKey(pair canonical.Pair, tfRaw, gran, priceType string) string {
-	return strings.Join([]string{pair.Base.String(), pair.Quote.String(), tfRaw, gran, priceType}, "|")
+// spellings serve different venue sets), timeframe, served granularity ([chartWindowGranularity]) and price type. The build
+// reads only the served grain, so requests snapped or coarsened onto one grain share a body.
+func chartCacheKey(pair canonical.Pair, tfRaw, servedGran, priceType string) string {
+	return strings.Join([]string{pair.Base.String(), pair.Quote.String(), tfRaw, servedGran, priceType}, "|")
 }
 
 // chartRefreshEvery is how often the view behind a served grain is re-materialized (migration 0187's refresh policies): a
@@ -117,61 +122,93 @@ func gcdDuration(a, b time.Duration) time.Duration {
 	return a
 }
 
+func (e *chartCacheEntry) settled() bool {
+	select {
+	case <-e.flight:
+		return true
+	default:
+		return false
+	}
+}
+
 // claim returns key's live entry or the build to wait on (leader false), or a new entry the caller builds (leader true). A
-// prewarm always builds, so its cadence, not reader traffic, bounds an entry's age.
+// prewarm always builds over a live entry, so its cadence, not reader traffic, bounds an entry's age; it builds into a slot
+// of its own, so readers replay the live body meanwhile and a failed rebuild leaves it in place.
 func (c *chartResponseCache) claim(key string, prewarm bool) (e *chartCacheEntry, leader bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.entries[key]; ok && !prewarm {
-		select {
-		case <-e.flight:
-			if e.ok && c.now().Before(e.expiresAt) {
-				return e, false
-			}
-		default:
-			return e, false
+	if cur, ok := c.entries[key]; ok {
+		if !cur.settled() {
+			return cur, false
 		}
+		if cur.ok && c.now().Before(cur.expiresAt) {
+			if !prewarm {
+				return cur, false
+			}
+			return &chartCacheEntry{flight: make(chan struct{})}, true
+		}
+		c.removeLocked(key, cur)
 	}
-	if _, ok := c.entries[key]; !ok && len(c.entries) >= chartCacheMaxEntries {
-		c.evictLocked()
+	if len(c.entries) >= chartCacheMaxEntries {
+		c.evictLocked(1)
 	}
 	e = &chartCacheEntry{flight: make(chan struct{})}
 	c.entries[key] = e
 	return e, true
 }
 
-// settle ends a build: a body stays only with a future expiry, anything else is dropped so the next read builds again.
+// settle ends a build. A body with a future expiry becomes key's entry unless another build of key is still in flight; a
+// failed build drops only its own placeholder, never a live body.
 func (c *chartResponseCache) settle(key string, e *chartCacheEntry, body []byte, expiresAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if body != nil && c.now().Before(expiresAt) {
-		e.ok, e.body, e.expiresAt = true, body, expiresAt
-	} else if c.entries[key] == e {
-		delete(c.entries, key)
+	defer close(e.flight)
+	cur, held := c.entries[key]
+	if body == nil || !c.now().Before(expiresAt) {
+		if held && cur == e {
+			delete(c.entries, key)
+		}
+		return
 	}
-	close(e.flight)
+	e.ok, e.body, e.expiresAt = true, body, expiresAt
+	switch {
+	case held && cur != e && !cur.settled():
+		return
+	case held && cur != e:
+		c.removeLocked(key, cur)
+	}
+	c.entries[key] = e
+	c.bytes += len(body)
+	c.evictLocked(0)
 }
 
-// evictLocked drops every expired or failed entry, else the soonest to expire; builds in flight are kept. Caller holds mu.
-func (c *chartResponseCache) evictLocked() {
+func (c *chartResponseCache) removeLocked(key string, e *chartCacheEntry) {
+	delete(c.entries, key)
+	if e.ok {
+		c.bytes -= len(e.body)
+	}
+}
+
+// evictLocked drops expired entries, then the soonest to expire until the cache is under both bounds with room for `room`
+// more entries; builds in flight are kept. Caller holds mu.
+func (c *chartResponseCache) evictLocked(room int) {
 	now := c.now()
-	soonestKey, soonest := "", time.Time{}
 	for k, e := range c.entries {
-		select {
-		case <-e.flight:
-		default:
-			continue
-		}
-		if !e.ok || !now.Before(e.expiresAt) {
-			delete(c.entries, k)
-			continue
-		}
-		if soonestKey == "" || e.expiresAt.Before(soonest) {
-			soonestKey, soonest = k, e.expiresAt
+		if e.settled() && !now.Before(e.expiresAt) {
+			c.removeLocked(k, e)
 		}
 	}
-	if len(c.entries) >= chartCacheMaxEntries && soonestKey != "" {
-		delete(c.entries, soonestKey)
+	for c.bytes > chartCacheMaxBytes || len(c.entries)+room > chartCacheMaxEntries {
+		soonestKey, soonest := "", (*chartCacheEntry)(nil)
+		for k, e := range c.entries {
+			if e.settled() && (soonest == nil || e.expiresAt.Before(soonest.expiresAt)) {
+				soonestKey, soonest = k, e
+			}
+		}
+		if soonest == nil {
+			return
+		}
+		c.removeLocked(soonestKey, soonest)
 		c.count("evicted")
 	}
 }

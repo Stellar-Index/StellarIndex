@@ -192,10 +192,12 @@ func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
 		build(w)
 		return
 	}
+	// A replayed body, its thin_market label included, can be up to [chartCacheCap] old.
 	expiry := func(at time.Time, servedGran string) time.Time {
 		return chartBodyExpiry(at, pair, servedGran, tf.Duration, priceType == "twap")
 	}
-	s.serveChartCached(w, r, s.chartCache, chartCacheKey(pair, tfRaw, gran, priceType), expiry, build)
+	key := chartCacheKey(pair, tfRaw, chartWindowGranularity(pair, priceType, gran, tf.Duration), priceType)
+	s.serveChartCached(w, r, s.chartCache, key, expiry, build)
 }
 
 // buildChart builds and writes one /v1/chart series once handleChart has parsed, gated and charged the request.
@@ -318,6 +320,15 @@ func chartServedGranularity(pair canonical.Pair, priceType, gran string) string 
 	return gran
 }
 
+// chartWindowGranularity is the grain a series is served at: snapped by its path, then coarsened to fit the window.
+func chartWindowGranularity(pair canonical.Pair, priceType, gran string, window time.Duration) string {
+	ladder := chartVWAPGranularityLadder
+	if priceType == "twap" {
+		ladder = chartTWAPGranularityLadder
+	}
+	return chartFitGranularity(ladder, chartServedGranularity(pair, priceType, gran), window)
+}
+
 // chartPointsPerToken is the grid size one rate-limit token buys on a windowed chart. Every default (timeframe, granularity)
 // pair is under it; the widest grid a window can ask for (50 000 points) costs eleven tokens.
 const chartPointsPerToken = 5000
@@ -325,12 +336,7 @@ const chartPointsPerToken = 5000
 // chartWindowCost is the rate-limit price in tokens of a windowed chart: one, plus one per [chartPointsPerToken] points of the
 // grid actually walked (the served grain, coarsened to fit). An unknown grain costs the base token (400 before any read).
 func chartWindowCost(pair canonical.Pair, priceType, gran string, window time.Duration) int {
-	ladder := chartVWAPGranularityLadder
-	if priceType == "twap" {
-		ladder = chartTWAPGranularityLadder
-	}
-	served := chartFitGranularity(ladder, chartServedGranularity(pair, priceType, gran), window)
-	width := timescale.HistoryGranularity(served).BucketDuration()
+	width := timescale.HistoryGranularity(chartWindowGranularity(pair, priceType, gran, window)).BucketDuration()
 	if width <= 0 || window <= 0 {
 		return 1
 	}
