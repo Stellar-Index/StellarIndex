@@ -14,7 +14,7 @@ import (
 
 // Soroban archives a contract_data entry once its TTL lapses, but the lake keeps its last value
 // forever, so "newest contract_data row" cannot tell live from archived; the pool-state readers
-// need that (SAC balances keep archived entries served by policy). The signal is the companion TTL
+// need that to drop or mark archived state (SAC balances keep archived entries served by policy). The signal is the companion TTL
 // entry's `liveUntilLedgerSeq`, extracted at ingest into the slim `stellar.ttl_live_until`
 // projection (ReplacingMergeTree(version)). Scanning ledger_entries_current for ttl rows (wide
 // entry_xdr) OOMs, so there is no fallback: a missing projection gives
@@ -66,8 +66,8 @@ const (
 	TTLUnknown TTLLiveness = iota
 	// TTLLive — liveUntilLedgerSeq is at or beyond the reference ledger.
 	TTLLive
-	// TTLArchived: liveUntilLedgerSeq has lapsed; the last-known value must not be reported
-	// as current.
+	// TTLArchived: liveUntilLedgerSeq has lapsed; the entry keeps its last-known value, which
+	// no call can change until a restore, and callers must not report it as live.
 	TTLArchived
 )
 

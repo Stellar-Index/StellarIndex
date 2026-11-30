@@ -28,11 +28,13 @@ type BlendReserveState struct {
 	// LakeConfig is the applied ResConfig ledger entry, strictly decoded; nil when absent, undecodable or archived.
 	LakeConfig   *blend.ReserveConfig
 	ConfigLedger uint32 // LakeConfig's last-modified ledger
+	// Archived: the reserve's ResData or ResConfig entry, or the pool instance, is TTL-archived; the state is its last write.
+	Archived bool
 }
 
 // BlendPoolState is a lending pool's current state: its instance config, read even when the pool has no reserve state, and its reserves.
 type BlendPoolState struct {
-	Instance *PoolInstance // nil when the instance entry is missing, undecodable or archived
+	Instance *PoolInstance // nil when the instance entry is missing or undecodable
 	Reserves []BlendReserveState
 	// Unavailable maps a requested reserve with no state to why; a requested reserve in neither field was not captured.
 	Unavailable map[string]string
@@ -45,19 +47,21 @@ type PoolInstance struct {
 	Backstop string
 	Name     string // the deployer's unverified label, raw contract bytes; sanitise before serving
 	Ledger   uint32 // the instance entry's last-modified ledger
+	Archived bool   // the instance entry is TTL-archived; its value is the one written at Ledger
 }
 
 // blendReserveStateQuery is a batched PK-prefix probe of ledger_entries_current's (entry_type, key_xdr) key; do not fold the latest entry
 // out of ledger_entry_changes (ResData is rewritten on nearly every pool interaction). FINAL resolves versions ((ledger_seq << 32) |
 // intra_ledger_seq); a winning row with empty entry_xdr is a 'removed' change, filtered AFTER the collapse (else an older same-ledger
-// update resurrects it), hence optimize_move_to_prewhere_if_final = 0. Pre-intra_ledger_seq rows tie until re-derived. Quiet-reserve
-// staleness is bounded by [dropArchivedBlendReserves]; thread/memory pins: see ttlLivenessBatchQuery.
+// update resurrects it), hence optimize_move_to_prewhere_if_final = 0. Pre-intra_ledger_seq rows tie until re-derived. Archived
+// entries are marked by [archivedBlendEntries]; thread/memory pins: see ttlLivenessBatchQuery.
 const blendReserveStateQuery = `SELECT key_xdr, entry_xdr
 	FROM stellar.ledger_entries_current FINAL
 	WHERE entry_type = 'contract_data' AND key_xdr IN (?) AND entry_xdr != ''
 	SETTINGS max_threads = 4, max_memory_usage = 8000000000, optimize_move_to_prewhere_if_final = 0`
 
-// BlendPoolReserves reads a pool's CURRENT reserve state (ADR-0039) in one batched query; absence (no ResData, final removal, TTL-archived) means "unavailable", never zero.
+// BlendPoolReserves reads a pool's CURRENT reserve state (ADR-0039) in one batched query; absence (no ResData, final removal) means
+// "unavailable", never zero, and a TTL-archived entry is served from its last write, marked Archived.
 func (r *ExplorerReader) BlendPoolReserves(ctx context.Context, pool string, version blend.PoolVersion, assets []string, configs map[string]blend.ReserveConfig) (BlendPoolState, error) {
 	// V1 and V2 ResData share field names but not rate scales (off by 10^3 if guessed).
 	if version != blend.PoolV1 && version != blend.PoolV2 {
@@ -117,40 +121,29 @@ func (r *ExplorerReader) poolReserves(ctx context.Context, pool string, assets [
 		return BlendPoolState{}, err
 	}
 	dataByAsset, inst, undecoded := parts.data, parts.inst, parts.undecoded
-	decoded := make([]string, 0, len(dataByAsset))
-	for a := range dataByAsset {
-		decoded = append(decoded, a)
-	}
-	// Drop archived entries before anything is reported: the projection keeps a lapsed
-	// entry's last value. Verdicts come from the shared SWR cache, so no per-request scan;
-	// only a cold cache waits, on the caller's deadline (handler maps it to a 503).
-	instArchived, archivedUndecoded, err := dropArchivedBlendReserves(ctx, r.ttlVerdicts, parts, refByKey)
+	// Verdicts come from the shared SWR cache, so no per-request scan; only a cold cache waits, on the caller's deadline (handler
+	// maps it to a 503).
+	arch, err := archivedBlendEntries(ctx, r.ttlVerdicts, parts, refByKey)
 	if err != nil {
 		return BlendPoolState{}, fmt.Errorf("clickhouse: blend reserves ttl liveness: %w", err)
 	}
-	if instArchived {
-		inst = nil
+	if inst != nil {
+		inst.Archived = arch.instance
 	}
 	unavailable := make(map[string]string, len(undecoded))
 	for _, k := range undecoded {
 		a := refByKey[k].asset
-		if archivedUndecoded[a] {
-			// Past its TTL the entry is archived whatever its bytes; it is not a decode failure.
+		if arch.undecoded[a] {
 			unavailable[a] = ReserveArchived
 			continue
 		}
 		obs.LendingReserveUndecodableTotal.Inc()
 		unavailable[a] = ReserveDecodeFailed
 	}
-	for _, a := range decoded {
-		if _, live := dataByAsset[a]; !live {
-			unavailable[a] = ReserveArchived
-		}
-	}
 	states := assembleReserveStates(pool, assets, dataByAsset, configs, inst, model.metrics)
 	for i := range states {
 		a := states[i].Asset
-		states[i].Ledger = parts.ledgers[a]
+		states[i].Ledger, states[i].Archived = parts.ledgers[a], arch.instance || arch.reserves[a]
 		if c, ok := parts.configs[a]; ok {
 			states[i].LakeConfig, states[i].ConfigLedger = &c.cfg, c.ledger
 		}
@@ -162,8 +155,8 @@ var errUndecodableEntry = errors.New("contract data entry did not decode")
 
 // Reasons a requested reserve has no state in [BlendPoolState.Unavailable].
 const (
-	ReserveArchived     = "reserve_archived" // its entry, or the pool instance, is TTL-archived
-	ReserveDecodeFailed = "decode_failed"    // the lake holds its entry but it did not decode
+	ReserveArchived     = "reserve_archived" // its entry, or the pool instance, is TTL-archived and its last value did not decode
+	ReserveDecodeFailed = "decode_failed"    // the lake holds its live entry but it did not decode
 )
 
 // assembleBlendReserveStates builds states in the caller's asset order. Without the config: config-free metrics and placeholder decimals 7
@@ -348,49 +341,42 @@ func decodeLakeReserveConfig(v xdr.ScVal) (blend.ReserveConfig, error) {
 	return blend.DecodeReserveConfig(v)
 }
 
-// dropArchivedBlendReserves removes reserve state whose entry is TTL-archived: ledger_entries_current keeps the last value after Soroban
-// evicts, which would price phantom liquidity into tvl_usd. FAIL-OPEN: only a positively lapsed liveUntilLedgerSeq drops; TTLUnknown KEEPS
-// the reserve. An archived pool INSTANCE drops every reserve under it and is reported (instArchived). archivedUndecoded names the
-// assets of the undecoded keys that are archived, by their own TTL or the instance's, in the same verdict read.
-func dropArchivedBlendReserves(
-	ctx context.Context,
-	verdicts *ttlLivenessCache,
-	parts reserveParts,
-	refByKey map[string]keyRef,
-) (instArchived bool, archivedUndecoded map[string]bool, err error) {
-	dataByAsset, matched, undecoded := parts.data, parts.matched, parts.undecoded
-	if len(matched)+len(undecoded) == 0 {
-		return false, nil, nil
+// blendArchival is which entries of one reserve read are TTL-archived.
+type blendArchival struct {
+	instance  bool            // the pool instance: every reserve under it is archived
+	reserves  map[string]bool // assets whose ResData or ResConfig entry is archived
+	undecoded map[string]bool // assets of undecoded ResData keys that are archived, by their own TTL or the instance's
+}
+
+// archivedBlendEntries resolves which of the read's entries are TTL-archived. FAIL-OPEN: only a positively lapsed
+// liveUntilLedgerSeq is archived; TTLUnknown is live.
+// An archived persistent entry cannot change until a restore rewrites it, so its last lake value is its current value; Blend
+// accrues lazily, so its stored rates are served as stored, never projected forward.
+func archivedBlendEntries(ctx context.Context, verdicts *ttlLivenessCache, parts reserveParts, refByKey map[string]keyRef) (blendArchival, error) {
+	out := blendArchival{reserves: map[string]bool{}, undecoded: map[string]bool{}}
+	if len(parts.matched)+len(parts.undecoded) == 0 {
+		return out, nil
 	}
-	liveness, err := verdicts.resolve(ctx, slices.Concat(matched, undecoded))
+	liveness, err := verdicts.resolve(ctx, slices.Concat(parts.matched, parts.undecoded))
 	if err != nil {
-		return false, nil, err
+		return blendArchival{}, err
 	}
-	archivedUndecoded = make(map[string]bool, len(undecoded))
-	for _, k := range undecoded {
-		if liveness[k] == TTLArchived {
-			archivedUndecoded[refByKey[k].asset] = true
-		}
-	}
-	for _, k := range matched {
+	for _, k := range parts.matched {
 		if liveness[k] != TTLArchived {
 			continue
 		}
-		switch refByKey[k].kind {
-		case "Instance":
-			clear(dataByAsset)
-			clear(parts.configs)
-			for _, u := range undecoded {
-				archivedUndecoded[refByKey[u].asset] = true
-			}
-			return true, archivedUndecoded, nil
-		case "ResData":
-			delete(dataByAsset, refByKey[k].asset)
-		case "ResConfig":
-			delete(parts.configs, refByKey[k].asset)
+		if ref := refByKey[k]; ref.kind == "Instance" {
+			out.instance = true
+		} else {
+			out.reserves[ref.asset] = true
 		}
 	}
-	return false, archivedUndecoded, nil
+	for _, k := range parts.undecoded {
+		if out.instance || liveness[k] == TTLArchived {
+			out.undecoded[refByKey[k].asset] = true
+		}
+	}
+	return out, nil
 }
 
 // contractDataValue returns the ContractData value ScVal of a base64 LedgerEntry.

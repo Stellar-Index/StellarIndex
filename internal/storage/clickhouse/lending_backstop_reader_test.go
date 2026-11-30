@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/Stellar-Index/StellarIndex/internal/scval"
@@ -88,7 +89,7 @@ func TestBackstopKeysAndBalances_BLNTTiers(t *testing.T) {
 		}
 		vals[k] = v
 	}
-	token, tiers := assembleBackstop(vals, nil, refs, true) // no configuration read: all three tiers, a missing entry unavailable
+	token, tiers := assembleBackstop(contractEntries{vals: vals}, refs, true) // no configuration read: all three tiers, a missing entry unavailable
 	if token != "" || len(tiers) != 3 || tiers[0].Tier != "FirstLoss" || tiers[2].Tier != "ThirdLoss" || tiers[2].Balance != nil {
 		t.Fatalf("token=%q tiers=%+v", token, tiers)
 	}
@@ -143,7 +144,7 @@ func backstopConfigVal(tiers ...blntTierConfig) xdr.ScVal {
 
 // TestAssembleBackstop_ServesOnlyConfiguredTiers — with a PoolBackstopConfig of two tiers: FirstLoss's live entry is served
 // exactly with its asset, token and weight; SecondLoss with no entry is zero (the contract's get_persistent_default); ThirdLoss is
-// unconfigured and not served even though an entry exists. An archived configured entry stays unavailable.
+// unconfigured and not served even though an entry exists. An archived configured entry is served from its last write, marked.
 func TestAssembleBackstop_ServesOnlyConfiguredTiers(t *testing.T) {
 	backstopID, poolID := xdr.ContractId{1, 2, 3}, xdr.ContractId{9, 8, 7}
 	_, refs, err := backstopKeys(backstopID, poolID, true)
@@ -181,7 +182,7 @@ func TestAssembleBackstop_ServesOnlyConfiguredTiers(t *testing.T) {
 			vals[k] = balance(k)
 		}
 	}
-	_, tiers := assembleBackstop(vals, nil, refs, true)
+	_, tiers := assembleBackstop(contractEntries{vals: vals}, refs, true)
 	if len(tiers) != 2 {
 		t.Fatalf("tiers = %+v, want the two configured", tiers)
 	}
@@ -196,18 +197,100 @@ func TestAssembleBackstop_ServesOnlyConfiguredTiers(t *testing.T) {
 		sl.Balance.Q4W.Sign() != 0 || sl.Asset != "BlntUsdc" || sl.Token != bTokenStr || *sl.TakeRateWeight != 60 {
 		t.Fatalf("SecondLoss = %+v, want zero (no entry)", sl)
 	}
-	_, tiers = assembleBackstop(vals, map[string]bool{firstLossKey: true}, refs, true)
-	if tiers[0].Balance != nil || tiers[0].Asset != "Usdc" {
-		t.Fatalf("archived FirstLoss = %+v, want unavailable", tiers[0])
+	_, tiers = assembleBackstop(contractEntries{vals: vals, archived: map[string]bool{firstLossKey: true}, ledger: map[string]uint32{firstLossKey: 42}}, refs, true)
+	if b := tiers[0].Balance; b == nil || b.Shares.String() != "9223372036854775817" || !tiers[0].Archived || tiers[0].Ledger != 42 || tiers[0].Asset != "Usdc" {
+		t.Fatalf("archived FirstLoss = %+v, want its last write served and marked", tiers[0])
+	}
+	if tiers[1].Archived {
+		t.Fatalf("SecondLoss = %+v, want unmarked", tiers[1])
 	}
 	// An undecodable entry is reported unusable with no value; it must not read as the zero of a missing entry.
 	for k, ref := range refs {
 		if ref.asset == "SecondLoss" {
-			_, tiers = assembleBackstop(vals, map[string]bool{k: true}, refs, true)
+			_, tiers = assembleBackstop(contractEntries{vals: vals, archived: map[string]bool{k: true}}, refs, true)
 		}
 	}
 	if tiers[1].Balance != nil {
 		t.Fatalf("undecodable SecondLoss = %+v, want unavailable", tiers[1])
+	}
+}
+
+// TestLendingBackstop_ArchivedEntriesServeTheirLastWrite: an archived pool instance or PoolBalance cannot change until restored,
+// so both are served from their last write and marked; an entry that does not decode stays unavailable, never zero.
+func TestLendingBackstop_ArchivedEntriesServeTheirLastWrite(t *testing.T) {
+	backstopID, poolID := mustContractID(t, blendTestAssetSAC), mustContractID(t, blendTestPool)
+	inst := poolInstanceVal(t, v2PoolConfigMap(t))
+	*inst.Instance.Storage = append(*inst.Instance.Storage, xdr.ScMapEntry{Key: testSym("Backstop"), Val: testContractAddr(t, blendTestAssetSAC)})
+	instEntry, err := xdr.MarshalBase64(xdr.LedgerEntry{LastModifiedLedgerSeq: 100, Data: xdr.LedgerEntryData{
+		Type: xdr.LedgerEntryTypeContractData,
+		ContractData: &xdr.ContractDataEntry{
+			Contract:   xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &poolID},
+			Key:        xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance},
+			Durability: xdr.ContractDataDurabilityPersistent,
+			Val:        inst,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refs, err := backstopKeys(backstopID, poolID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var balKey string
+	for k, ref := range refs {
+		if ref.kind == backstopKindBalance {
+			balKey = k
+		}
+	}
+	_, keyVal, err := scval.ParseContractDataKey(balKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	balEntry := atLedger(t, poolBalanceEntry(t, backstopID, keyVal, "9223372036854775817", "18446744073709551621", "7"), 300)
+	for _, tc := range []struct {
+		name                          string
+		entry                         string
+		verdicts                      map[string]TTLLiveness
+		wantInst, wantBal, wantServed bool
+	}{
+		{"live", balEntry, nil, false, false, true},
+		{"both archived", balEntry, map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived, balKey: TTLArchived}, true, true, true},
+		{"balance undecodable", "!!!not-base64!!!", map[string]TTLLiveness{balKey: TTLArchived}, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			conn := &stubConn{respond: func(string) (driver.Rows, error) {
+				calls++
+				if calls == 1 {
+					return &stubRows{data: [][]any{{blendTestInstanceKeyPersistent, instEntry, uint32(100)}}}, nil
+				}
+				return &stubRows{data: [][]any{{balKey, tc.entry, uint32(300)}}}, nil
+			}}
+			cache := fixedTTLCache(tc.verdicts)
+			// Fill the cache with both keys: a filled cache answers a key it has not classified as unknown until it refreshes.
+			if _, err := cache.resolve(t.Context(), []string{blendTestInstanceKeyPersistent, balKey}); err != nil {
+				t.Fatal(err)
+			}
+			r := &ExplorerReader{conn: conn, ttlVerdicts: cache}
+			st, err := r.LendingBackstop(t.Context(), blendTestPool, false)
+			if err != nil {
+				t.Fatalf("LendingBackstop: %v", err)
+			}
+			if st.Instance == nil || st.Instance.Archived != tc.wantInst || st.Instance.Ledger != 100 {
+				t.Fatalf("instance = %+v, want archived=%v at ledger 100", st.Instance, tc.wantInst)
+			}
+			if len(st.Tiers) != 1 {
+				t.Fatalf("tiers = %+v", st.Tiers)
+			}
+			tier := st.Tiers[0]
+			if served := tier.Balance != nil; served != tc.wantServed || tier.Archived != tc.wantBal {
+				t.Fatalf("tier = %+v, want served=%v archived=%v", tier, tc.wantServed, tc.wantBal)
+			}
+			if tc.wantServed && (tier.Balance.Tokens.String() != "18446744073709551621" || tier.Ledger != 300) {
+				t.Errorf("balance = %+v at ledger %d, want the last write's tokens at 300", tier.Balance, tier.Ledger)
+			}
+		})
 	}
 }
 
