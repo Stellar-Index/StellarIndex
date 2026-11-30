@@ -39,10 +39,10 @@ var ExternalFXStandbyActive = prometheus.NewGauge(prometheus.GaugeOpts{
 })
 
 // FXFixingsNewestBindsAtUnix is the newest binds_at among the daily primary's committed fx_fixings rows, USD pegs excluded.
-var FXFixingsNewestBindsAtUnix = prometheus.NewGauge(prometheus.GaugeOpts{
+var FXFixingsNewestBindsAtUnix = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "stellarindex_fx_fixings_newest_binds_at_unix",
-	Help: "Newest binds_at among the daily FX primary's committed fx_fixings rows, USD pegs excluded (they are written a day ahead). Never set under the hourly vendor.",
-})
+	Help: "Newest binds_at among the daily FX primary's committed fx_fixings rows, USD pegs excluded (they are written a day ahead), per forex primary. Absent under the hourly vendor.",
+}, []string{"source"})
 
 func init() {
 	Registry.MustRegister(FXObservationFetchesTotal, FXObservationCellsChangedTotal, FXPegWitnessDeparted, FXPolicyUnresolved,

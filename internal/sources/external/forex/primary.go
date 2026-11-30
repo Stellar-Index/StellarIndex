@@ -86,16 +86,48 @@ func (w *Worker) SwitchPrimaryAt(p PrimaryProvider, at time.Time) *Worker {
 	return w
 }
 
-// adoptPending installs the pending primary once its instant has come.
-func (w *Worker) adoptPending() {
+// adoptPending installs the pending primary once its instant has come, and leaves the worker as a restart after the switch would:
+// band state and raw history are dropped, and the served snapshot is re-seeded from fx_quotes under the read policy now in force,
+// so no rate the old feed alone published (a currency the new policy withholds) is carried forward as held.
+func (w *Worker) adoptPending(ctx context.Context) {
 	if w.pending == nil || w.clock().Before(w.pendingAt) {
 		return
 	}
-	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(0)
+	old := w.primaryName()
+	obs.SourceEnabled.WithLabelValues(old).Set(0)
 	w.WithPrimary(w.pending)
 	w.pending = nil
 	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(1)
+	w.guards = map[string]*rateGuard{}
+	w.rawHistory, w.rawHistoryFetchedAt = nil, time.Time{}
+	w.retireFixingSeries(old)
+	if w.cache != nil {
+		w.cache.Set(w.reseed(ctx))
+	}
 	w.logger.Info("forex: primary switched", "primary", w.primaryName(), "switch_at", w.pendingAt)
+}
+
+// reseed is the snapshot a process starting now would hold before its first refresh: the held rates [Worker.seedSnapshot] reads,
+// with the previous snapshot's names and circulation, or an empty snapshot when nothing can be read (fail closed).
+func (w *Worker) reseed(ctx context.Context) *Snapshot {
+	now := w.clock().UTC()
+	prev := w.cache.Latest()
+	var names map[string]string
+	if prev != nil {
+		names = make(map[string]string, len(prev.Currencies))
+		for _, c := range prev.Currencies {
+			names[c.Ticker] = c.Name
+		}
+	}
+	seed := w.seedSnapshot(ctx, names, now)
+	if seed == nil {
+		seed = &Snapshot{}
+	}
+	seed.FetchedAt = now
+	if prev != nil {
+		seed.Circulation = prev.Circulation
+	}
+	return seed
 }
 
 // switchTimer fires at the pending switch instant; it never fires when no switch is pending.

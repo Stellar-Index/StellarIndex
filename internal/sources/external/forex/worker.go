@@ -325,7 +325,7 @@ func (w *Worker) cachedPublicationAfter(t time.Time) bool {
 }
 
 func (w *Worker) refreshOnce(ctx context.Context) {
-	w.adoptPending()
+	w.adoptPending(ctx)
 	rates, publishedAt, source, err := w.fetchRates(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

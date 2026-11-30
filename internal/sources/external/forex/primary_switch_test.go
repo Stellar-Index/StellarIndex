@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // namedPrimary is a PrimaryProvider that only names itself; every fetch fails.
@@ -36,12 +38,12 @@ func TestWorker_SwitchPrimaryAt(t *testing.T) {
 	w := (&Worker{logger: discardLogger(), now: func() time.Time { return now }}).WithPrimary(namedPrimary("massive"))
 	w.SwitchPrimaryAt(namedPrimary("frankfurter"), at)
 
-	w.adoptPending()
+	w.adoptPending(context.Background())
 	if got := w.primaryName(); got != "massive" || w.sourceLabel() != "massive" {
 		t.Fatalf("a minute before the switch: primary %q, label %q, want massive", got, w.sourceLabel())
 	}
 	now = at
-	w.adoptPending()
+	w.adoptPending(context.Background())
 	if got := w.primaryName(); got != "frankfurter" || w.sourceLabel() != "frankfurter" || w.pending != nil {
 		t.Fatalf("at the switch: primary %q, label %q, pending %v, want frankfurter and nothing pending", got, w.sourceLabel(), w.pending)
 	}
@@ -50,6 +52,24 @@ func TestWorker_SwitchPrimaryAt(t *testing.T) {
 	late.SwitchPrimaryAt(namedPrimary("frankfurter"), at)
 	if late.primaryName() != "frankfurter" || late.pending != nil {
 		t.Errorf("after the switch instant: primary %q, want frankfurter at once", late.primaryName())
+	}
+}
+
+// TestWorker_SwitchRetiresTheOldSeries: the old primary's newest-row gauges are deleted at the switch, so the frozen time stops
+// reading as a stalled series, and the worker's newest-row times restart for the new primary.
+func TestWorker_SwitchRetiresTheOldSeries(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	w := (&Worker{logger: discardLogger(), now: func() time.Time { return at }}).WithPrimary(namedPrimary("retiring-hourly"))
+	w.stampNewestFixing([]FXBar{{Grain: GrainHour, BarStart: at.Add(-2 * time.Hour), BarEnd: at.Add(-time.Hour), Source: "retiring-hourly"}})
+	w.pending, w.pendingAt = namedPrimary("daily-next"), at
+
+	w.adoptPending(context.Background())
+	if obs.FXFixingsNewestBarEndUnix.DeleteLabelValues("retiring-hourly") {
+		t.Error("the old primary's bar_end gauge survived the switch")
+	}
+	if !w.fixingNewest.IsZero() || !w.dailyNewest.IsZero() {
+		t.Errorf("newest-row times %v / %v carried across the switch, want zero", w.fixingNewest, w.dailyNewest)
 	}
 }
 

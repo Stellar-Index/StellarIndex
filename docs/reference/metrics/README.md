@@ -435,15 +435,15 @@ UNIX seconds of the last completed `fx_fixings` append cycle, stamped even when 
 
 ### `stellarindex_fx_fixings_newest_bar_end_unix`
 
-Gauge, no labels.
+Gauge, label `source` (the forex primary).
 
-UNIX seconds of the newest `bar_end` committed to `fx_fixings` among rows without `binds_at` (the hourly series). A gap while the market trades becomes `fx_leg_unavailable` withholds; `stellarindex_fx_fixings_series_stale` fires at 4 h outside the weekend close.
+UNIX seconds of the newest `bar_end` committed to `fx_fixings` among rows without `binds_at` (the hourly series). The series appears on the primary's first write and is deleted when the primary is switched away. A gap while the market trades becomes `fx_leg_unavailable` withholds; `stellarindex_fx_fixings_series_stale` fires at 4 h outside the weekend close.
 
 ### `stellarindex_fx_fixings_newest_binds_at_unix`
 
-Gauge, no labels.
+Gauge, label `source` (the forex primary).
 
-UNIX seconds of the newest `binds_at` committed to `fx_fixings` by the daily primary, USD peg rows excluded (they are written a day ahead). Never set on the hourly series. `stellarindex_fx_fixings_series_stale` fires at 30 h on any day.
+UNIX seconds of the newest `binds_at` committed to `fx_fixings` by the daily primary, USD peg rows excluded (they are written a day ahead). Absent on the hourly series; deleted when the primary is switched away. `stellarindex_fx_fixings_series_stale` fires at 30 h on any day.
 
 ### `stellarindex_fx_fixings_late_inserts_total`
 

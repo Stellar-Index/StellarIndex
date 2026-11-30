@@ -251,11 +251,19 @@ func (w *Worker) stampNewestFixing(committed []FXBar) {
 		}
 	}
 	if !w.fixingNewest.Equal(hourly) {
-		obs.FXFixingsNewestBarEndUnix.Set(float64(w.fixingNewest.Unix()))
+		obs.FXFixingsNewestBarEndUnix.WithLabelValues(w.primaryName()).Set(float64(w.fixingNewest.Unix()))
 	}
 	if !w.dailyNewest.Equal(daily) {
-		obs.FXFixingsNewestBindsAtUnix.Set(float64(w.dailyNewest.Unix()))
+		obs.FXFixingsNewestBindsAtUnix.WithLabelValues(w.primaryName()).Set(float64(w.dailyNewest.Unix()))
 	}
+}
+
+// retireFixingSeries forgets the newest-row times of primary, which has been switched away, and deletes its gauges, so its
+// frozen times stop reading as a stalled series and the new primary's first rows start its own.
+func (w *Worker) retireFixingSeries(primary string) {
+	w.fixingNewest, w.dailyNewest = time.Time{}, time.Time{}
+	obs.FXFixingsNewestBarEndUnix.DeleteLabelValues(primary)
+	obs.FXFixingsNewestBindsAtUnix.DeleteLabelValues(primary)
 }
 
 func laterOf(a, b time.Time) time.Time {
