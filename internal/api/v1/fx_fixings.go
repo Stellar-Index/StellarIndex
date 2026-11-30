@@ -245,7 +245,7 @@ func fixingRate(b timescale.FXFixingBinding) (*big.Rat, bool) {
 }
 
 // fxFixingStale reports whether an hourly fixing bound at e trails e - lag by more than fxFixingStaleAfter outside the weekend
-// close [Fri 22:00Z, Mon 02:00Z); a pure function of e, so every region agrees. Daily fixings have no FX staleness.
+// close [Fri 22:00Z, Mon 02:00Z); a pure function of e, so every region agrees. A daily fixing is judged by [fxDailyStale].
 func fxFixingStale(e time.Time, b timescale.FXFixingBinding) bool {
 	if b.Resolution != timescale.FXResolutionHourly {
 		return false

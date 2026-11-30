@@ -1357,7 +1357,7 @@ func (s *Server) closedFiatCross(ctx context.Context, asset, quote canonical.Ass
 			resolution = timescale.FXResolutionDaily
 		}
 		basis = mergeBasis(basis, b.basis)
-		stale = stale || fxFixingStale(e, b.FXFixingBinding)
+		stale = stale || fxFixingStale(e, b.FXFixingBinding) || fxDailyStale(e, b)
 	}
 	wireAsOf := WireTime(asOf)
 	snap := PriceSnapshot{

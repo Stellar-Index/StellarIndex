@@ -57,7 +57,7 @@ func (s *Server) closedUSDAnchoredFiatCross(ctx context.Context, asset, quote ca
 	out.usdLeg = &usdLegFacts{sources: usdSources, served: usdServed}
 	return fallbackResult{
 		snap: out, sources: appendFXSource(usdSources, b.Source), triangulated: true, ok: true,
-		stale: usdStale || fxFixingStale(e, b.FXFixingBinding),
+		stale: usdStale || fxFixingStale(e, b.FXFixingBinding) || fxDailyStale(e, b),
 	}
 }
 
