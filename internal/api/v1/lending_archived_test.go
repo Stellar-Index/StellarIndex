@@ -19,7 +19,9 @@ func archiveReserve(f protocolsFixture, pool, asset string, ledger uint32) {
 	st.Reserves = slices.Clone(st.Reserves)
 	for i := range st.Reserves {
 		if st.Reserves[i].Asset == asset {
-			st.Reserves[i].Archived, st.Reserves[i].Ledger = true, ledger
+			// The ResData entry was written later than the archived ResConfig: the marker names the config's write.
+			st.Reserves[i].Archived, st.Reserves[i].Ledger = true, ledger+500
+			st.Reserves[i].ArchivedEntries, st.Reserves[i].ArchivedLedger = []string{clickhouse.ArchivedReserveConfig}, ledger
 		}
 	}
 	f.explorer.pools[pool] = st
@@ -91,6 +93,9 @@ func TestLendingArchivedReserve_CountedAndMarked(t *testing.T) {
 	row := rowFields(t, av.byAsset[arch.xlmSAC])
 	if row["archived"] != true || row["last_write_ledger"] != float64(12_345) || row["supplied_usd"] != rowFields(t, lv.byAsset[live.xlmSAC])["supplied_usd"] {
 		t.Errorf("archived row = %v, want archived at 12345 with the live row's supplied_usd", row)
+	}
+	if e, _ := row["archived_entries"].([]any); len(e) != 1 || e[0] != "reserve_config" {
+		t.Errorf("archived_entries = %v, want [reserve_config]", row["archived_entries"])
 	}
 	if !bytes.Equal(av.byAsset[arch.otherToken], lv.byAsset[live.otherToken]) {
 		t.Errorf("live row changed:\n got %s\nwant %s", av.byAsset[arch.otherToken], lv.byAsset[live.otherToken])

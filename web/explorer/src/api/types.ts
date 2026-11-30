@@ -21513,9 +21513,11 @@ export interface operations {
                                 last_update?: string | null;
                                 /** @description True when the reserve's state comes from a TTL-archived entry (its ResData or ResConfig, or the pool instance). An archived entry cannot change until a restore rewrites it, so its last write is its current value: the amounts count in `tvl_usd` and every total as a live reserve's do, and the APRs are the formula over the stored rate inputs, as for a live reserve no one has touched since `last_update`. Blend accrues interest lazily, so nothing is projected forward. Omitted for a live reserve. */
                                 archived?: boolean;
+                                /** @description Which TTL-archived entries the state comes from: the reserve's ResData (`reserve_data`), its ResConfig (`reserve_config`), the pool instance (`pool_instance`). Present only with `archived`. */
+                                archived_entries?: ("reserve_data" | "reserve_config" | "pool_instance")[];
                                 /**
                                  * Format: int64
-                                 * @description Ledger of the reserve's last ResData write; present only with `archived`.
+                                 * @description Ledger of the last write of the archived entry, the oldest one when `archived_entries` names several; present only with `archived`.
                                  */
                                 last_write_ledger?: number;
                             }[];

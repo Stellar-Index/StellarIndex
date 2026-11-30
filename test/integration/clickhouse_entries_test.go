@@ -2535,7 +2535,8 @@ func TestBlendPoolReserves_CurrentStateProjectionBoundsTheRead(t *testing.T) {
 	// so the last write is its current value: dropping it would understate the pool, serving it unmarked would call it live.
 	if got, present := byAsset[archivedStr]; !present {
 		t.Errorf("assetArchived absent from the reader's result (unavailable=%q) — its last write is its current on-chain value", state.Unavailable[archivedStr])
-	} else if want := new(big.Int).SetUint64(archivedBRate); !got.Archived || got.Ledger != quietLedger || got.Data.BRate == nil || got.Data.BRate.Cmp(want) != 0 {
+	} else if want := new(big.Int).SetUint64(archivedBRate); !got.Archived || got.Ledger != quietLedger || got.ArchivedLedger != quietLedger ||
+		len(got.ArchivedEntries) != 1 || got.ArchivedEntries[0] != chstore.ArchivedReserveData || got.Data.BRate == nil || got.Data.BRate.Cmp(want) != 0 {
 		t.Errorf("assetArchived = archived %v at ledger %d with b_rate %v, want archived at %d with b_rate %d (TTL lapsed at %d, tip %d)",
 			got.Archived, got.Ledger, got.Data.BRate, quietLedger, archivedBRate, liveUntilArchived, maxLedger)
 	}

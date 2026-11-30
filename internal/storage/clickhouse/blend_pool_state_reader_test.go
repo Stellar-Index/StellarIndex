@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -416,12 +417,21 @@ func TestBlendPoolReserves_ArchivedEntryServesItsLastWrite(t *testing.T) {
 		name                       string
 		verdicts                   map[string]TTLLiveness
 		wantArchived, wantInstArch bool
+		wantEntries                []string
+		wantLedger                 uint32 // the oldest archived entry's last write
 	}{
-		{"live", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLLive, blendTestResDataKey: TTLLive, cfgKey: TTLLive}, false, false},
-		{"ttl unknown", nil, false, false},
-		{"ResData archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, true, false},
-		{"ResConfig archived", map[string]TTLLiveness{cfgKey: TTLArchived}, true, false},
-		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, true, true},
+		{"live", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLLive, blendTestResDataKey: TTLLive, cfgKey: TTLLive}, false, false, nil, 0},
+		{"ttl unknown", nil, false, false, nil, 0},
+		{"ResData archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, true, false, []string{ArchivedReserveData}, 200},
+		{"ResConfig archived", map[string]TTLLiveness{cfgKey: TTLArchived}, true, false, []string{ArchivedReserveConfig}, 150},
+		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, true, true, []string{ArchivedPoolInstance}, 100},
+		{
+			"ResData and instance archived",
+			map[string]TTLLiveness{blendTestResDataKey: TTLArchived, blendTestInstanceKeyPersistent: TTLArchived},
+			true, true,
+			[]string{ArchivedReserveData, ArchivedPoolInstance},
+			100,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &stubConn{respond: func(string) (driver.Rows, error) { return &stubRows{data: rows}, nil }}
@@ -438,6 +448,9 @@ func TestBlendPoolReserves_ArchivedEntryServesItsLastWrite(t *testing.T) {
 			if res.Archived != tc.wantArchived || res.Ledger != 200 || res.LakeConfig == nil || res.ConfigLedger != 150 {
 				t.Errorf("archived=%v ledger=%d lakeConfig=%v configLedger=%d, want archived=%v at 200 with the config at 150",
 					res.Archived, res.Ledger, res.LakeConfig, res.ConfigLedger, tc.wantArchived)
+			}
+			if !slices.Equal(res.ArchivedEntries, tc.wantEntries) || res.ArchivedLedger != tc.wantLedger {
+				t.Errorf("archived entries %v at %d, want %v at %d", res.ArchivedEntries, res.ArchivedLedger, tc.wantEntries, tc.wantLedger)
 			}
 			if !res.Metrics.HasAPR || res.Metrics.SuppliedUnderlying.Cmp(res.Data.SuppliedUnderlying()) != 0 || res.Metrics.SuppliedUnderlying.Sign() <= 0 {
 				t.Errorf("metrics = %+v, want the stored state's amounts and APR", res.Metrics)
@@ -527,7 +540,7 @@ func TestArchivedBlendEntries_MarksOnlyPositivelyArchived(t *testing.T) {
 	if err != nil {
 		t.Fatalf("archivedBlendEntries: %v", err)
 	}
-	if arch.instance || !arch.reserves["assetA"] || arch.reserves["assetB"] {
+	if arch.instance || !arch.resData["assetA"] || arch.resData["assetB"] || len(arch.resConfig) != 0 {
 		t.Errorf("archival = %+v, want only assetA archived", arch)
 	}
 	if len(parts.data) != 2 || len(parts.configs) != 2 {
@@ -561,7 +574,7 @@ func TestArchivedBlendEntries_NilCacheIsLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("archivedBlendEntries(nil cache): %v", err)
 	}
-	if arch.instance || len(arch.reserves) != 0 {
+	if arch.instance || len(arch.resData)+len(arch.resConfig) != 0 {
 		t.Errorf("archival = %+v, want nothing archived", arch)
 	}
 }

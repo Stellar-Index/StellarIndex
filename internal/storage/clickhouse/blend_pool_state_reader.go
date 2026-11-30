@@ -29,8 +29,17 @@ type BlendReserveState struct {
 	LakeConfig   *blend.ReserveConfig
 	ConfigLedger uint32 // LakeConfig's last-modified ledger
 	// Archived: the reserve's ResData or ResConfig entry, or the pool instance, is TTL-archived; the state is its last write.
-	Archived bool
+	Archived        bool
+	ArchivedEntries []string // which entries are archived, in ArchivedReserveData, ArchivedReserveConfig, ArchivedPoolInstance order
+	ArchivedLedger  uint32   // the oldest archived entry's last-modified ledger; 0 when not Archived or not read
 }
+
+// The entries a reserve's state is read from, as named in [BlendReserveState.ArchivedEntries].
+const (
+	ArchivedReserveData   = "reserve_data"
+	ArchivedReserveConfig = "reserve_config"
+	ArchivedPoolInstance  = "pool_instance"
+)
 
 // BlendPoolState is a lending pool's current state: its instance config, read even when the pool has no reserve state, and its reserves.
 type BlendPoolState struct {
@@ -139,7 +148,9 @@ func (r *ExplorerReader) poolReserves(ctx context.Context, pool string, assets [
 	states := assembleReserveStates(pool, assets, dataByAsset, configs, inst, model.metrics)
 	for i := range states {
 		a := states[i].Asset
-		states[i].Ledger, states[i].Archived = parts.ledgers[a], arch.instance || arch.reserves[a]
+		states[i].Ledger = parts.ledgers[a]
+		states[i].ArchivedEntries, states[i].ArchivedLedger = arch.reserve(a, parts)
+		states[i].Archived = len(states[i].ArchivedEntries) > 0
 		if c, ok := parts.configs[a]; ok {
 			states[i].LakeConfig, states[i].ConfigLedger = &c.cfg, c.ledger
 		}
@@ -253,6 +264,7 @@ type reserveParts struct {
 	ledgers            map[string]uint32 // ResData last-modified ledger by asset
 	configs            map[string]lakeReserveConfig
 	inst               *PoolInstance
+	instLedger         uint32 // the instance entry's last-modified ledger, read even when it does not decode as a pool
 	matched, undecoded []string
 }
 
@@ -287,6 +299,7 @@ func (p *reserveParts) add(ref keyRef, keyXDR, b64 string, decode func(xdr.ScVal
 		if !valOK {
 			return
 		}
+		p.instLedger = modified
 		if pi, ok := poolInstanceFromStorage(val); ok {
 			pi.Ledger = modified
 			p.inst = &pi
@@ -338,8 +351,29 @@ func decodeLakeReserveConfig(v xdr.ScVal) (blend.ReserveConfig, error) {
 
 // blendArchival is which entries of one reserve read are TTL-archived.
 type blendArchival struct {
-	instance bool            // the pool instance: every reserve under it is archived
-	reserves map[string]bool // assets whose ResData or ResConfig entry is archived
+	instance  bool            // the pool instance: every reserve under it is archived
+	resData   map[string]bool // assets whose ResData entry is archived
+	resConfig map[string]bool // assets whose ResConfig entry is archived
+}
+
+// reserve names asset's archived entries in ArchivedEntries order and the oldest one's last write.
+func (b blendArchival) reserve(asset string, parts reserveParts) (entries []string, ledger uint32) {
+	note := func(kind string, at uint32) {
+		entries = append(entries, kind)
+		if ledger == 0 || (at != 0 && at < ledger) {
+			ledger = at
+		}
+	}
+	if b.resData[asset] {
+		note(ArchivedReserveData, parts.ledgers[asset])
+	}
+	if b.resConfig[asset] {
+		note(ArchivedReserveConfig, parts.configs[asset].ledger)
+	}
+	if b.instance {
+		note(ArchivedPoolInstance, parts.instLedger)
+	}
+	return entries, ledger
 }
 
 // archivedBlendEntries resolves which of the read's entries are TTL-archived. FAIL-OPEN: only a positively lapsed
@@ -347,7 +381,7 @@ type blendArchival struct {
 // An archived persistent entry cannot change until a restore rewrites it, so its last lake value is its current value; Blend
 // accrues lazily, so its stored rates are served as stored, never projected forward.
 func archivedBlendEntries(ctx context.Context, verdicts *ttlLivenessCache, parts reserveParts, refByKey map[string]keyRef) (blendArchival, error) {
-	out := blendArchival{reserves: map[string]bool{}}
+	out := blendArchival{resData: map[string]bool{}, resConfig: map[string]bool{}}
 	if len(parts.matched) == 0 {
 		return out, nil
 	}
@@ -359,10 +393,13 @@ func archivedBlendEntries(ctx context.Context, verdicts *ttlLivenessCache, parts
 		if liveness[k] != TTLArchived {
 			continue
 		}
-		if ref := refByKey[k]; ref.kind == "Instance" {
+		switch ref := refByKey[k]; ref.kind {
+		case "Instance":
 			out.instance = true
-		} else {
-			out.reserves[ref.asset] = true
+		case "ResData":
+			out.resData[ref.asset] = true
+		case "ResConfig":
+			out.resConfig[ref.asset] = true
 		}
 	}
 	return out, nil
