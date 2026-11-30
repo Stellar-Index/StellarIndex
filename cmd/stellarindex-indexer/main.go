@@ -229,7 +229,11 @@ func run(cfgPath string, dryRun bool) error {
 			logger.Warn("storage close", "err", err)
 		}
 	}()
-	store.UseForexPrimary(cfg.Forex.Primary)
+	switchAt, err := cfg.Forex.SwitchTime()
+	if err != nil {
+		return err
+	}
+	store.UseForexPrimary(cfg.Forex.Primary, switchAt)
 	// One indexer per database. Deferred before cancel so the lock is held
 	// through the drain; a dry-run takes none so it can run beside the daemon.
 	var instanceLock *timescale.InstanceLock

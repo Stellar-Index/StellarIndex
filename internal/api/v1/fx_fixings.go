@@ -31,7 +31,10 @@ type fxFixingCache struct {
 	reader FXFixingReader
 	logger *slog.Logger
 	maxAge time.Duration
-	policy timescale.FXReadPolicy // the reader's; excluded rows never reach the cache because the window load filters them
+	// policy is the reader's policy the held rows were loaded under; excluded rows never reach the cache because the window
+	// load filters them. policyOf reads the reader's current one: when it changes (forex.switch_at) the held rows are dropped.
+	policy   timescale.FXReadPolicy
+	policyOf func() timescale.FXReadPolicy
 
 	mu       sync.Mutex
 	rows     map[string][]timescale.FXFixing
@@ -46,9 +49,21 @@ func newFXFixingCache(reader FXFixingReader, logger *slog.Logger, maxAge time.Du
 	}
 	c := &fxFixingCache{reader: reader, logger: logger, maxAge: maxAge}
 	if p, ok := reader.(interface{ FXReadPolicy() timescale.FXReadPolicy }); ok {
+		c.policyOf = p.FXReadPolicy
 		c.policy = p.FXReadPolicy()
 	}
 	return c
+}
+
+// followPolicyLocked drops every held row when the reader's policy has changed since they were loaded, so no row the new
+// policy excludes is answered from memory.
+func (c *fxFixingCache) followPolicyLocked() {
+	if c.policyOf == nil {
+		return
+	}
+	if p := c.policyOf(); !p.Equal(c.policy) {
+		c.policy, c.rows, c.loadedAt, c.floor = p, nil, time.Time{}, time.Time{}
+	}
 }
 
 // lookback is the oldest effective time any binding may have: the longer of the two grain limits.
@@ -83,6 +98,7 @@ func (c *fxFixingCache) bind(ctx context.Context, tickers []string, e time.Time)
 func (c *fxFixingCache) fromMemory(tickers []string, e time.Time) (map[string]timescale.FXFixingBinding, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.followPolicyLocked()
 	if c.loadedAt.IsZero() || e.After(c.loadedAt) {
 		c.refreshLocked()
 		return nil, false
@@ -117,14 +133,18 @@ func (c *fxFixingCache) refreshLocked() {
 		rows []timescale.FXFixing
 		at   time.Time
 	}
+	policy, horizon := c.policy, c.horizon()
 	upstream := func(ctx context.Context) (load, error) {
-		rows, at, err := c.reader.LoadFXFixingWindow(ctx, c.horizon(), after)
+		rows, at, err := c.reader.LoadFXFixingWindow(ctx, horizon, after)
 		return load{rows: rows, at: at}, err
 	}
 	settle := func(l load, err error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.flight = nil
+		if !policy.Equal(c.policy) {
+			return // loaded under the policy before a switch
+		}
 		if err != nil {
 			if !c.loadedAt.IsZero() {
 				obs.APICacheOpsTotal.WithLabelValues("fx_fixings", "load", "refresh_error").Inc()

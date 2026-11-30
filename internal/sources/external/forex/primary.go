@@ -3,6 +3,8 @@ package forex
 import (
 	"context"
 	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // PrimaryProvider is the worker's primary FX feed: the tip snapshot, its trailing history, the display names and the fixings it
@@ -72,6 +74,38 @@ func (w *Worker) WithPrimary(p PrimaryProvider) *Worker {
 	w.primary = p
 	w.activeSource = p.Name()
 	return w
+}
+
+// SwitchPrimaryAt makes p the primary from at on: at once when at has passed, else from the first refresh at or after at, which
+// [Worker.Run] starts at at itself. Until then the current primary serves unchanged.
+func (w *Worker) SwitchPrimaryAt(p PrimaryProvider, at time.Time) *Worker {
+	if !w.clock().Before(at) {
+		return w.WithPrimary(p)
+	}
+	w.pending, w.pendingAt = p, at
+	return w
+}
+
+// adoptPending installs the pending primary once its instant has come.
+func (w *Worker) adoptPending() {
+	if w.pending == nil || w.clock().Before(w.pendingAt) {
+		return
+	}
+	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(0)
+	w.WithPrimary(w.pending)
+	w.pending = nil
+	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(1)
+	w.logger.Info("forex: primary switched", "primary", w.primaryName(), "switch_at", w.pendingAt)
+}
+
+// switchTimer fires at the pending switch instant; it never fires when no switch is pending.
+func (w *Worker) switchTimer() *time.Timer {
+	if w.pending == nil {
+		t := time.NewTimer(time.Hour)
+		t.Stop()
+		return t
+	}
+	return time.NewTimer(max(w.pendingAt.Sub(w.clock()), 0))
 }
 
 // primaryName is the primary's label; a zero-value Worker (tests) reads as the hourly vendor, as before the seam.

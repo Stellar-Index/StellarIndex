@@ -149,8 +149,9 @@ func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time
 		return nil, err
 	}
 	// One bound for every arm: a leg that took effect its grain's max age or more before cutoff is withheld, not served.
+	p := s.FXReadPolicy()
 	for t, b := range out {
-		if !b.Effective().After(cutoff.Add(-s.fxRead.MaxAgeFor(b.Grain, maxAge))) {
+		if !b.Effective().After(cutoff.Add(-p.MaxAgeFor(b.Grain, maxAge))) {
 			delete(out, t)
 		}
 	}
@@ -160,7 +161,7 @@ func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time
 // fxFixingRowsAtOrBefore runs [fxFixingAtOrBeforeSelect] for tickers at
 // cutoff; a ticker with no row in (cutoff − maxAge, cutoff] is absent.
 func (s *Store) fxFixingRowsAtOrBefore(ctx context.Context, tickers []string, cutoff time.Time, maxAge time.Duration) (map[string]FXFixing, error) {
-	p := s.fxRead
+	p := s.FXReadPolicy()
 	rows, err := s.db.QueryContext(ctx, fxFixingAtOrBeforeSelect, tickers, cutoff.UTC(), pgInterval(maxAge), p.excluded(),
 		pgInterval(p.dailyAge(maxAge)), pgInterval(FXMaxSettle))
 	if err != nil {
@@ -251,7 +252,7 @@ func (s *Store) fxFixingFirstBarEnds(ctx context.Context, tickers []string) (map
 		         ORDER BY bar_start ASC, bar_end ASC
 		         LIMIT 1) f
 	`
-	rows, err := s.db.QueryContext(ctx, q, tickers, s.fxRead.excluded())
+	rows, err := s.db.QueryContext(ctx, q, tickers, s.FXReadPolicy().excluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings first bar_end: %w", err)
 	}
@@ -297,7 +298,7 @@ func (s *Store) LoadFXFixingWindow(ctx context.Context, horizon time.Duration, i
 	if !ingestedAfter.IsZero() {
 		after = ingestedAfter.UTC()
 	}
-	rows, err := tx.QueryContext(ctx, q, floor, after, s.fxRead.excluded(), pgInterval(FXMaxSettle))
+	rows, err := tx.QueryContext(ctx, q, floor, after, s.FXReadPolicy().excluded(), pgInterval(FXMaxSettle))
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("timescale: LoadFXFixingWindow: %w", err)
 	}

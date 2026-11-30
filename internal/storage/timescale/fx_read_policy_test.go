@@ -44,6 +44,34 @@ func TestFXQuoteAtOrBefore_AnyFXFeedSourceReadsTheFixings(t *testing.T) {
 	}
 }
 
+// TestStoreFXReadPolicy_FlipsAtSwitchAt: the daily primary's rule takes effect at switch_at on the clock, not when the process
+// starts, so hosts restarted at different times flip together and every read before it keeps the hourly-vendor rule.
+func TestStoreFXReadPolicy_FlipsAtSwitchAt(t *testing.T) {
+	switchAt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	daily := FXReadPolicyFor("frankfurter")
+	cases := []struct {
+		name     string
+		primary  string
+		switchAt time.Time
+		now      time.Time
+		want     FXReadPolicy
+	}{
+		{"before switch", "frankfurter", switchAt, switchAt.Add(-time.Nanosecond), FXReadPolicy{}},
+		{"at switch", "frankfurter", switchAt, switchAt, daily},
+		{"after switch", "frankfurter", switchAt, switchAt.Add(30 * 24 * time.Hour), daily},
+		{"no switch instant", "frankfurter", time.Time{}, switchAt, daily},
+		{"rollback to massive", "massive", switchAt, switchAt.Add(time.Hour), FXReadPolicy{}},
+	}
+	for _, c := range cases {
+		s := &Store{}
+		s.UseForexPrimary(c.primary, c.switchAt)
+		s.SetFXClock(func() time.Time { return c.now })
+		if got := s.FXReadPolicy(); !got.Equal(c.want) || got.Active() != c.want.Active() {
+			t.Errorf("%s: FXReadPolicy() = %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestFXReadPolicyFor_MassiveIsTheZeroPolicy: the default primary installs exactly the hourly-vendor rule.
 func TestFXReadPolicyFor_MassiveIsTheZeroPolicy(t *testing.T) {
 	for _, primary := range []string{"", "massive"} {

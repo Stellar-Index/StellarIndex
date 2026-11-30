@@ -62,8 +62,8 @@ func TestIsOnChain_Partition(t *testing.T) {
 		"massive": true, "exchangeratesapi": true,
 		// aggregators
 		"coingecko": true, "coinmarketcap": true, "cryptocompare": true, "coingecko_daily": true,
-		// sovereign anchor
-		"ecb": true,
+		// sovereign anchor and the daily reference-rate primary
+		"ecb": true, "frankfurter": true, "frankfurter-historical": true, "fx-peg": true,
 		// Ethereum oracle (JSON-RPC), not Stellar
 		"chainlink": true,
 		// fund NAV vendor API
@@ -373,6 +373,8 @@ func TestRegistry_Credit(t *testing.T) {
 		"coinmarketcap":    "CoinMarketCap",
 		"cryptocompare":    "CCData (CryptoCompare)",
 		"ecb":              "European Central Bank euro foreign exchange reference rates",
+		"frankfurter":      "Frankfurter (central-bank reference rates)",
+		"fx-peg":           "Official exchange-rate peg",
 		"massive":          "Massive",
 		"exchangeratesapi": "exchangeratesapi.io",
 		"tiingo":           "Tiingo",

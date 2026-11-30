@@ -137,6 +137,10 @@ type Worker struct {
 	fixingWriter FXFixingWriter
 	fixingNewest time.Time
 
+	// pending replaces primary at pendingAt ([Worker.SwitchPrimaryAt]); nil when no switch is scheduled.
+	pending   PrimaryProvider
+	pendingAt time.Time
+
 	// now pins the clock in tests; nil is time.Now.
 	now func() time.Time
 }
@@ -193,18 +197,26 @@ func (w *Worker) WithReader(reader FXQuoteReader) *Worker {
 // Run blocks until ctx is cancelled, fetching immediately then once per interval; failures are logged, never fatal, and the cache keeps the prior snapshot.
 func (w *Worker) Run(ctx context.Context) error {
 	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(1)
-	defer obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(0)
+	defer func() { obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(0) }()
 
 	w.refreshOnce(ctx)
 
 	tick := time.NewTicker(w.interval)
 	defer tick.Stop()
+	flip := w.switchTimer()
+	defer flip.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
 			w.refreshOnce(ctx)
+		case <-flip.C:
+			// The read paths flip at the switch instant, so the new primary's first rows are written then, not up to an interval later.
+			w.refreshOnce(ctx)
+			if w.pending != nil {
+				flip.Reset(max(w.pendingAt.Sub(w.clock()), time.Second))
+			}
 		}
 	}
 }
@@ -312,6 +324,7 @@ func (w *Worker) cachedPublicationAfter(t time.Time) bool {
 }
 
 func (w *Worker) refreshOnce(ctx context.Context) {
+	w.adoptPending()
 	rates, publishedAt, source, err := w.fetchRates(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

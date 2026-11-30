@@ -1771,3 +1771,11 @@ restore_drill_offsite_enabled: "{{ (pgbackrest_backup_enabled | default(true) | 
 edge_probe_targets: []
 # Fail the probe when the served certificate expires within this many days.
 edge_probe_cert_min_days: 7
+
+# [forex] in stellarindex.toml.j2. "frankfurter" serves daily central-bank reference rates
+# from stellarindex_forex_switch_at on; until that instant every answer is the "massive"
+# primary's. The switch instant is a UTC midnight, in the future when deployed and the same
+# on every host. Unset, config-check refuses the render and the live config is kept.
+# Rollback: set stellarindex_forex_primary: massive and restart.
+stellarindex_forex_primary: frankfurter
+# stellarindex_forex_switch_at: "YYYY-MM-DDT00:00:00Z"

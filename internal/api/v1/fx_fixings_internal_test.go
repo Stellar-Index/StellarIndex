@@ -155,6 +155,56 @@ func TestFXFixingCacheHorizon(t *testing.T) {
 	}
 }
 
+// switchingFixings is countingFixings whose read policy changes when switched is set, as the store's does at forex.switch_at.
+type switchingFixings struct {
+	countingFixings
+	switched bool
+}
+
+func (f *switchingFixings) FXReadPolicy() timescale.FXReadPolicy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.switched {
+		return timescale.FXReadPolicyFor("frankfurter")
+	}
+	return timescale.FXReadPolicy{}
+}
+
+// TestFXFixingCache_DropsRowsWhenThePolicySwitches: rows loaded before the switch include the hourly vendor's, which the daily
+// primary excludes; after the switch none of them answers from memory and the next load is a full one.
+func TestFXFixingCache_DropsRowsWhenThePolicySwitches(t *testing.T) {
+	loadAt := time.Date(2026, 9, 30, 12, 0, 30, 0, time.UTC)
+	row := fixingRow("BRL", timescale.FXGrainHour, time.Date(2026, 9, 30, 9, 0, 0, 0, time.UTC), "5.1", 0)
+	reader := &switchingFixings{countingFixings: countingFixings{
+		rows: []timescale.FXFixing{row}, loadAt: loadAt,
+		dbBinding: map[string]timescale.FXFixingBinding{"BRL": {FXFixing: row, Resolution: timescale.FXResolutionHourly}},
+	}}
+	c := newFXFixingCache(reader, slog.New(slog.NewTextHandler(io.Discard, nil)), 76*time.Hour)
+	ctx := context.Background()
+	e := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	if _, err := c.bind(ctx, []string{"BRL"}, e); err != nil {
+		t.Fatal(err)
+	}
+	waitLoaded(t, c)
+	if _, err := c.bind(ctx, []string{"BRL"}, e); err != nil {
+		t.Fatal(err)
+	}
+	if db, loads := reader.reads(); db != 1 || loads != 1 {
+		t.Fatalf("before the switch: db=%d loads=%d, want 1/1 (the second bind from memory)", db, loads)
+	}
+
+	reader.mu.Lock()
+	reader.switched, reader.dbBinding = true, map[string]timescale.FXFixingBinding{}
+	reader.mu.Unlock()
+	if _, err := c.bind(ctx, []string{"BRL"}, e); !errors.Is(err, errFXLegMissing) {
+		t.Fatalf("after the switch: err = %v, want the store's miss, not the held vendor row", err)
+	}
+	waitLoaded(t, c)
+	if db, loads := reader.reads(); db != 2 || loads != 2 || !reader.loads[1].IsZero() {
+		t.Errorf("after the switch: db=%d loads=%d after=%v, want 2/2 and a full reload", db, loads, reader.loads)
+	}
+}
+
 func TestFXFixingStale(t *testing.T) {
 	hourly := func(barEnd time.Time) timescale.FXFixingBinding {
 		return timescale.FXFixingBinding{FXFixing: fixingRow("EUR", timescale.FXGrainHour, barEnd, "0.9", 0), Resolution: timescale.FXResolutionHourly}

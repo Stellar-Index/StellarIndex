@@ -5,21 +5,48 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/config"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 )
 
-// TestFXFlipRegistry_FailsWhileADailySourceIsNotFX: the check names every daily source the registry does not class as FX, and
-// on this binary, whose registry holds none of them, it fails.
+// TestFXFlipConfig_WantsAFutureSwitch: the check passes only a daily primary whose switch instant is still ahead, and prints it.
+func TestFXFlipConfig_WantsAFutureSwitch(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		cfg config.ForexConfig
+		ok  bool
+	}{
+		{config.ForexConfig{Primary: config.ForexPrimaryFrankfurter, SwitchAt: "2026-12-07T00:00:00Z"}, true},
+		{config.ForexConfig{Primary: config.ForexPrimaryFrankfurter, SwitchAt: "2026-12-03T00:00:00Z"}, false},
+		{config.ForexConfig{Primary: config.ForexPrimaryFrankfurter}, false},
+		{config.ForexConfig{Primary: config.ForexPrimaryMassive, SwitchAt: "2026-12-07T00:00:00Z"}, false},
+	}
+	for _, c := range cases {
+		var out bytes.Buffer
+		got := fxFlipConfig(&out, c.cfg, now)
+		if (len(got) == 0) != c.ok {
+			t.Errorf("%+v: problems %v, want ok=%v", c.cfg, got, c.ok)
+		}
+		if c.ok && !strings.Contains(out.String(), "forex.switch_at = 2026-12-07T00:00:00Z") {
+			t.Errorf("%+v: output %q does not print the switch instant", c.cfg, out.String())
+		}
+	}
+}
+
+// TestFXFlipRegistry_FailsWhileADailySourceIsNotFX: the check names every daily source the registry does not class as FX; this
+// binary's registry classes all of them.
 func TestFXFlipRegistry_FailsWhileADailySourceIsNotFX(t *testing.T) {
 	t.Parallel()
-	if got := fxFlipRegistry(func(string) bool { return true }); got != nil {
-		t.Errorf("all registered: %v, want no problem", got)
+	if got := fxFlipRegistry(external.IsFXSource); got != nil {
+		t.Errorf("this binary: %v, want no problem", got)
 	}
-	got := fxFlipRegistry(external.IsFXSource)
+	got := fxFlipRegistry(func(string) bool { return false })
 	if len(got) != 1 {
-		t.Fatalf("this binary: %v, want one problem", got)
+		t.Fatalf("none registered: %v, want one problem", got)
 	}
 	for _, src := range []string{forex.FrankfurterSource, forex.HistoricalSource, forex.PegSource} {
 		if !strings.Contains(got[0], src) {

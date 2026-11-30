@@ -221,6 +221,50 @@ func TestAnsibleEnablesTiingoOnlyWithKey(t *testing.T) {
 	}
 }
 
+// TestAnsibleForexStanza_RefusesTheDailyPrimaryWithoutASwitch: the role renders the daily primary by default, and the rendered
+// file loads only once a switch instant is set, so config-check keeps the live file on a host that has not set one. The
+// rollback value loads without one.
+func TestAnsibleForexStanza_RefusesTheDailyPrimaryWithoutASwitch(t *testing.T) {
+	root := filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node")
+	raw, err := os.ReadFile(filepath.Join(root, "templates", "stellarindex.toml.j2"))
+	if err != nil {
+		t.Fatalf("read template: %v", err)
+	}
+	defaults, err := os.ReadFile(filepath.Join(root, "defaults", "main.yml"))
+	if err != nil {
+		t.Fatalf("read defaults: %v", err)
+	}
+	if !regexp.MustCompile(`(?m)^stellarindex_forex_primary: frankfurter$`).Match(defaults) ||
+		regexp.MustCompile(`(?m)^stellarindex_forex_switch_at:`).Match(defaults) {
+		t.Fatal("role defaults: want stellarindex_forex_primary: frankfurter and no stellarindex_forex_switch_at value")
+	}
+	stanza := tomlStanza(string(raw), "[forex]")
+	cases := []struct {
+		primary, switchAt string
+		ok                bool
+	}{
+		{"frankfurter", "", false},
+		{"frankfurter", "2026-12-07T00:00:00Z", true},
+		{"massive", "", true},
+	}
+	for _, c := range cases {
+		rendered := strings.NewReplacer(
+			"{{ stellarindex_forex_primary }}", c.primary,
+			"{{ stellarindex_forex_switch_at | default('') }}", c.switchAt,
+		).Replace(stanza)
+		if strings.Contains(rendered, "{{") {
+			t.Fatalf("[forex] stanza has an expression this test does not render:\n%s", rendered)
+		}
+		cfg, err := config.LoadReader(strings.NewReader(rendered), "stellarindex.toml.j2:forex")
+		if (err == nil) != c.ok {
+			t.Fatalf("primary %q switch_at %q: load err = %v, want ok=%v", c.primary, c.switchAt, err, c.ok)
+		}
+		if c.ok && (cfg.Forex.Primary != c.primary || cfg.Forex.SwitchAt != c.switchAt) {
+			t.Errorf("rendered %+v, want primary %q switch_at %q", cfg.Forex, c.primary, c.switchAt)
+		}
+	}
+}
+
 // TestExampleTOMLAllowedOriginsIsNotWildcard pins the shipped example to
 // the code default (same-origin only): an operator who copies it must not
 // get wide-open CORS.
