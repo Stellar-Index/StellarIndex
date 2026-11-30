@@ -143,6 +143,7 @@ func registerPricingMetrics() {
 		PriceSourceExclusionsActive,
 		PriceSourceExclusionReadFailuresTotal,
 		PricingGuardTrailingFetchFailedTotal,
+		PricingGuardTrailingFetchRecoveredTotal,
 
 		SupplyCrossCheckDivergenceStroops,
 		SupplyCrossCheckTotal,
@@ -666,6 +667,7 @@ func seedBoundedLabelSeriesTail() {
 	// be indistinguishable from "never wired" — seed both known paths.
 	for _, path := range []string{"latest", "at"} {
 		PricingGuardTrailingFetchFailedTotal.WithLabelValues(path)
+		PricingGuardTrailingFetchRecoveredTotal.WithLabelValues(path)
 		for _, reason := range []string{"outlier", "unvalidated"} {
 			PricingGuardDegradedTotal.WithLabelValues(path, reason)
 		}
@@ -2516,6 +2518,15 @@ var PricingGuardTrailingFetchFailedTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_pricingguard_trailing_fetch_failed_total",
 		Help: "Serving-sanity guard trailing-baseline fetches that errored and fell back to serving the candidate unguarded (fail-open), by path (latest|at).",
+	},
+	[]string{"path"},
+)
+
+// PricingGuardTrailingFetchRecoveredTotal counts trailing-baseline fetches that failed on a dead connection and succeeded on the guard's one retry, by `path`; not a fail-open.
+var PricingGuardTrailingFetchRecoveredTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "stellarindex_pricingguard_trailing_fetch_recovered_total",
+		Help: "Serving-sanity guard trailing-baseline fetches that failed on a dead database connection and succeeded on the single retry, so the guard was applied, by path (latest|at).",
 	},
 	[]string{"path"},
 )
