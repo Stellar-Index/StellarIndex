@@ -150,6 +150,9 @@ type RWACuratedCensus struct {
 type RWACuratedPublishedSplit struct {
 	Subclass string `json:"subclass"`
 	ValueUSD string `json:"value_usd"`
+	// Match is always unmatched: a subclass is the curator's vocabulary, and no stable identity binds it to verified assets.
+	Match       string `json:"match"`
+	MatchReason string `json:"match_reason"`
 }
 
 // RWACuratedPublishedPoint is one month of the curator's published total series.
@@ -180,8 +183,18 @@ type RWACuratedPublished struct {
 	BySubclass []RWACuratedPublishedSplit `json:"by_subclass"`
 	// BySubclassExecutedAt is when the curator's SPLIT query last ran, a separate execution from
 	// ExecutedAt's total. Present iff BySubclass is non-empty.
-	BySubclassExecutedAt *WireTime                  `json:"by_subclass_executed_at,omitempty"`
-	Series               []RWACuratedPublishedPoint `json:"series"`
+	BySubclassExecutedAt *WireTime `json:"by_subclass_executed_at,omitempty"`
+	// BySubclassStale and ByCompanyStale apply [rwaCuratedPublishedStaleAfter] to each split's own execution.
+	BySubclassStale bool `json:"by_subclass_stale,omitempty"`
+	// ByCompany is the curator's per-company split for AsOf, each row beside the verified figure for its reviewed identities.
+	// Empty with ByCompanyUnavailable naming why when it cannot be served.
+	ByCompany            []RWACuratedPublishedCompany `json:"by_company"`
+	ByCompanyExecutedAt  *WireTime                    `json:"by_company_executed_at,omitempty"`
+	ByCompanyStale       bool                         `json:"by_company_stale,omitempty"`
+	ByCompanyUnavailable string                       `json:"by_company_unavailable,omitempty"`
+	// Sources names each series' public query and where to open it.
+	Sources []RWACuratedSource         `json:"sources"`
+	Series  []RWACuratedPublishedPoint `json:"series"`
 	// Stale marks a total whose ExecutedAt is older than [rwaCuratedPublishedStaleAfter]: the
 	// curator's query has not moved, even though this index's read of it is fresh.
 	Stale bool `json:"stale,omitempty"`
@@ -234,8 +247,8 @@ type RWACuratedSummary struct {
 const rwaCuratedBasisProse = "What a named third-party curator counts as tokenized real-world assets on Stellar, beside what this index " +
 	"verifies. The curator's per-asset list and its per-asset prices are PRIVATE uploads on the curator's platform, refused to " +
 	"every outside account, so this index cannot read them and admits no row on them; only the totals the curator PUBLISHES " +
-	"from them are read. `published` carries the curator's latest monthly RWA market-cap total, that month's split by the " +
-	"curator's own subclass labels and the full monthly series, exactly as the curator's public dashboard queries last " +
+	"from them are read. `published` carries the curator's latest monthly RWA market-cap total, that month's splits by the " +
+	"curator's own subclass and company labels and the full monthly series, exactly as the curator's public dashboard queries last " +
 	"computed them, and `gap_vs_verified_usd` is that total minus this index's verified total on the same month-end, signed, " +
 	"served only when that day's verified total is exact. Nothing here " +
 	"is verified by this index: no issuer declaration, no directory attestation, no oracle, no market, and no per-asset " +
@@ -507,10 +520,19 @@ func rwaCuratedPublishedBlock(p *timescale.CuratedRWAPublished, verifiedAt func(
 		Stale:      now.Sub(p.ExecutedAt) > rwaCuratedPublishedStaleAfter,
 		Source:     "dune query " + strconv.FormatInt(p.SourceQuery, 10),
 	}
-	if p.SplitSourceQuery != 0 && p.SplitSourceQuery != p.SourceQuery {
-		out.Source += " / " + strconv.FormatInt(p.SplitSourceQuery, 10)
+	out.Sources = []RWACuratedSource{rwaCuratedSourceOf(rwaCuratedSeriesTotal, p.SourceQuery)}
+	for _, q := range []struct {
+		series string
+		id     int64
+	}{{rwaCuratedSeriesSubclass, p.SplitSourceQuery}, {rwaCuratedSeriesCompany, p.CompanySourceQuery}} {
+		if q.id != 0 && q.id != p.SourceQuery {
+			out.Source += " / " + strconv.FormatInt(q.id, 10)
+			out.Sources = append(out.Sources, rwaCuratedSourceOf(q.series, q.id))
+		}
 	}
 	out.BySubclass, out.BySubclassExecutedAt = rwaCuratedPublishedSplit(p, now)
+	out.BySubclassStale = out.BySubclassExecutedAt != nil && now.Sub(p.SplitExecutedAt) > rwaCuratedPublishedStaleAfter
+	out.ByCompany = []RWACuratedPublishedCompany{}
 	for _, pt := range p.Series {
 		if v := ratFromOptionalString(&pt.ValueUSD); v != nil {
 			out.Series = append(out.Series, RWACuratedPublishedPoint{MonthEnd: pt.MonthEnd.UTC().Format("2006-01-02"), ValueUSD: v.FloatString(2)})
@@ -558,7 +580,9 @@ func rwaCuratedPublishedSplit(p *timescale.CuratedRWAPublished, now time.Time) (
 	}
 	for _, sp := range p.BySubclass {
 		if v := ratFromOptionalString(&sp.ValueUSD); v != nil {
-			out = append(out, RWACuratedPublishedSplit{Subclass: sp.Subclass, ValueUSD: v.FloatString(2)})
+			out = append(out, RWACuratedPublishedSplit{
+				Subclass: sp.Label, ValueUSD: v.FloatString(2), Match: RWACuratedUnmatched, MatchReason: rwaCuratedSubclassUnmatchedReason,
+			})
 		}
 	}
 	if len(out) == 0 {
@@ -585,5 +609,6 @@ func (s *Server) attachRWACurated(
 	hist := s.lastRWAValueHistory()
 	verifiedAt := func(day time.Time) *big.Rat { return rwaVerifiedTotalOn(hist, day) }
 	view.Curated = rwaCuratedSummarise(snap, rows, classicSkipped, degraded, ref.ValueUSD, ref.LowerBound, verifiedAt, now)
+	rwaAttachCuratedCompanies(view.Curated.Published, snap.published, view.Assets, view.Summary.Truncated, now)
 	return degraded || unanswered || snap.readFailed
 }
