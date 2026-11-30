@@ -123,6 +123,7 @@ func (s *Server) handleLendingPools(w http.ResponseWriter, r *http.Request) {
 	if s.attachLendingSummaries(out, &vintage, &flags) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
+	noteLendingDegradedCause(lpCtx, flags, "")
 	writeEnvelope(w, Envelope{Data: out, AsOf: vintage.asOf(), Flags: flags})
 }
 
@@ -283,6 +284,7 @@ func summarizeReserves(v LendingPoolReservesView) *LendingPoolSummary {
 	nBorrowed := 0
 	for _, r := range v.Reserves {
 		if r.PriceStale {
+			out.BorrowedLowerBound = true // a lower bound even when nothing is left to sum
 			continue
 		}
 		sup, supOK := parseUSD(r.SuppliedUSD)
@@ -438,6 +440,7 @@ func (s *Server) handleLendingPoolReserves(w http.ResponseWriter, r *http.Reques
 	}
 	flags := res.flags
 	flags.Stale = flags.Stale || cacheStale
+	noteLendingDegradedCause(ctx, flags, "")
 	writeEnvelope(w, Envelope{Data: res.view, AsOf: WireTime(at.UTC()), Flags: flags})
 }
 
@@ -507,9 +510,8 @@ func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserv
 	// afterwards in reserve order so the total does not depend on completion order.
 	views := make([]ReserveView, len(states))
 	suppliedUSD := make([]*big.Rat, len(states))
-	stalePrice := make([]bool, len(states))
 	forEachBounded(s.logger, len(states), readFanoutConcurrency, func(i int) {
-		views[i], suppliedUSD[i], stalePrice[i] = s.buildReserveView(ctx, states[i]) // distinct indices — no mutex needed
+		views[i], suppliedUSD[i], _ = s.buildReserveView(ctx, states[i]) // distinct indices — no mutex needed
 	})
 
 	out := LendingPoolReservesView{
@@ -524,26 +526,41 @@ func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserv
 		}
 		out.omittedWhy[a] = why
 	}
-	for i, stale := range stalePrice {
-		if stale {
-			// The row keeps its price_stale estimate; the total leaves it out and becomes a lower bound.
-			suppliedUSD[i] = nil
-		}
-	}
+	anyStale, allStale := excludeStalePrices(views, suppliedUSD)
 	out.TVLUSD, out.LowerBound = reservesTVLUSD(suppliedUSD)
-	out.LowerBound = out.LowerBound || (out.TVLUSD != nil && len(out.OmittedReserves) > 0)
+	// A stale-priced exclusion is a lower bound even with nothing left to sum, so a null total never reads as "no price".
+	out.LowerBound = out.LowerBound || anyStale || (out.TVLUSD != nil && len(out.OmittedReserves) > 0)
 	// ADR-0041 Decision 4: stamp the lake watermark this current-state
 	// read is fresh to, and flip `flags.stale` when the sink is wedged —
 	// same disclosure the sibling /v1/pools/reserves + account-state
 	// reads carry.
 	wmLedger, stale, _ := s.lakeWatermark(ctx)
 	out.AsOfLedger = wmLedger
+	// Every valued reserve at a stale price: the pool's valuation as a whole is old, e.g. the price pipeline stopped.
+	stale = stale || allStale
 	// A reserve left unvalued by a failed price read is a degraded answer, not a complete one.
 	priceUnread := slices.ContainsFunc(views, func(v ReserveView) bool { return v.usdExclusion == exclusionPriceReadFailed })
 	return poolReserves{
-		view: out, flags: Flags{Stale: stale, Degraded: pr.configsFailed || priceUnread}, pricesStale: slices.Contains(stalePrice, true),
+		view: out, flags: Flags{Stale: stale, Degraded: pr.configsFailed || priceUnread}, pricesStale: anyStale,
 		states: states, version: version, instance: pr.state.Instance,
 	}, nil
+}
+
+// excludeStalePrices drops each stale-priced row's contribution from suppliedUSD; the row keeps its price_stale estimate.
+// all is true when at least one row is valued and every valued row is stale-priced.
+func excludeStalePrices(views []ReserveView, suppliedUSD []*big.Rat) (anyStale, all bool) {
+	valued, stale := 0, 0
+	for i, rv := range views {
+		if rv.PriceUSD == nil {
+			continue
+		}
+		valued++
+		if rv.PriceStale {
+			stale++
+			suppliedUSD[i] = nil
+		}
+	}
+	return stale > 0, stale > 0 && stale == valued
 }
 
 // valuesStale reports whether a USD value read from a reserve row rests on old data or on a stale price.

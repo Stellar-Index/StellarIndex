@@ -71,10 +71,26 @@ function pct(f: number | null): string {
   return f == null ? '—' : `${(f * 100).toFixed(2)}%`;
 }
 
+/** Marks a USD figure derived from a stale price: shown on the row, left out of the pool TVL. */
+function StalePriceMark({ stale }: { stale: boolean | undefined }) {
+  if (!stale) return null;
+  return (
+    <span
+      className="text-warn-500 ml-1 text-xs"
+      title="Valued at a stale price; left out of the pool TVL"
+    >
+      stale price
+    </span>
+  );
+}
+
 function AvailableCell({
   rv,
 }: {
-  rv: Parameters<typeof reserveAvailable>[0] & { decimals: number | null };
+  rv: Parameters<typeof reserveAvailable>[0] & {
+    decimals: number | null;
+    price_stale?: boolean;
+  };
 }) {
   const a = reserveAvailable(rv);
   const tokens = a.units == null ? '—' : tokenAmount(a.units, rv.decimals);
@@ -84,7 +100,14 @@ function AvailableCell({
       className="hidden font-mono tabular-nums sm:table-cell"
       title={a.usd != null ? `${tokens} tokens` : undefined}
     >
-      {a.usd != null ? formatUsdWhole(a.usd) : tokens}
+      {a.usd != null ? (
+        <>
+          {formatUsdWhole(a.usd)}
+          <StalePriceMark stale={rv.price_stale} />
+        </>
+      ) : (
+        tokens
+      )}
     </Td>
   );
 }
@@ -93,10 +116,12 @@ function SupplyCapUsd({
   cap,
   decimals,
   price,
+  stale,
 }: {
   cap: string | null | undefined;
   decimals: number | null | undefined;
   price: string | null | undefined;
+  stale?: boolean;
 }) {
   if (isUnlimitedCap(cap)) return null;
   const whole = baseUnitsDecimal(cap, decimals);
@@ -108,6 +133,7 @@ function SupplyCapUsd({
   return shown == null ? null : (
     <span className="text-ink-muted block text-xs" title={usd ?? undefined}>
       {shown}
+      <StalePriceMark stale={stale} />
     </span>
   );
 }
@@ -185,6 +211,12 @@ export function PoolReserves({ pool }: { pool: string }) {
               '(Σ supplied across priced reserves)'
             )}
           </span>
+        </div>
+      )}
+      {q.data && !q.data.tvl_usd && lowerBound && (
+        <div className="text-ink-body text-sm">
+          Pool TVL: <span className="text-ink-faint">unavailable</span>{' '}
+          <span className="text-ink-muted">(excludes {excluded})</span>
         </div>
       )}
       {inTotal.length > 0 &&
@@ -372,14 +404,7 @@ export function PoolReserves({ pool }: { pool: string }) {
                         title={`${tokenAmount(rv.supplied, rv.decimals)} tokens`}
                       >
                         {formatUsdWhole(rv.supplied_usd)}
-                        {rv.price_stale && (
-                          <span
-                            className="text-warn-500 ml-1 text-xs"
-                            title="Valued at a stale price; left out of the pool TVL"
-                          >
-                            stale price
-                          </span>
-                        )}
+                        <StalePriceMark stale={rv.price_stale} />
                       </span>
                     ) : (
                       tokenAmount(rv.supplied, rv.decimals)
@@ -389,9 +414,14 @@ export function PoolReserves({ pool }: { pool: string }) {
                     align="right"
                     className="hidden font-mono tabular-nums sm:table-cell"
                   >
-                    {rv.borrowed_usd
-                      ? formatUsdWhole(rv.borrowed_usd)
-                      : tokenAmount(rv.borrowed, rv.decimals)}
+                    {rv.borrowed_usd ? (
+                      <>
+                        {formatUsdWhole(rv.borrowed_usd)}
+                        <StalePriceMark stale={rv.price_stale} />
+                      </>
+                    ) : (
+                      tokenAmount(rv.borrowed, rv.decimals)
+                    )}
                   </Td>
                   <AvailableCell rv={rv} />
                   <Td
@@ -454,6 +484,7 @@ export function PoolReserves({ pool }: { pool: string }) {
                       cap={rv.config?.supply_cap}
                       decimals={rv.decimals ?? rv.config?.decimals}
                       price={rv.price_usd}
+                      stale={rv.price_stale}
                     />
                   </Td>
                   <Td align="right">

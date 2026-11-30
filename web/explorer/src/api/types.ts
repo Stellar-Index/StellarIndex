@@ -1914,9 +1914,10 @@ export interface paths {
          *
          *     A failed BLNT read serves the Blend rows alone with
          *     `flags.truncated: true`: the list is then a lower bound.
-         *     `flags.stale` carries a used reserves view's stale lake
-         *     watermark or a cached copy past its bound; a reserve's stale
-         *     price leaves it out of `summary` instead.
+         *     `flags.stale` carries a used reserves view's `flags.stale` (a
+         *     stale lake watermark, or every valued reserve stale-priced) or
+         *     a cached copy past its bound; a stale price on some reserves
+         *     only leaves them out of `summary` instead.
          */
         get: operations["listLendingPools"];
         put?: never;
@@ -1942,7 +1943,10 @@ export interface paths {
          *     is copied from the same per-pool view
          *     `/v1/lending/pools/{pool}/reserves` serves, so the two never
          *     disagree; see that endpoint for how amounts, APRs, USD values
-         *     and `price_stale` are derived.
+         *     and `price_stale` are derived. A row's `price_stale` marks its
+         *     USD values as a display-only estimate: it ranks as unpriced
+         *     under `sort=supplied_usd`, and it raises `flags.stale` only
+         *     when every valued reserve of its pool is stale-priced.
          *
          *     Rows are INCLUDED but marked `obtainable: false` when their APR
          *     is not a yield a new position can earn or pay: the pool is not
@@ -2127,8 +2131,10 @@ export interface paths {
          *     `/v1/lending/pools/{pool}/reserves` serves, so they cannot
          *     disagree with it. A reserve counts only when it carries both
          *     `supplied_usd` and `borrowed_usd` at a fresh price; one with
-         *     `price_stale` is named in `excluded` as `price_stale` and does
-         *     not set `flags.stale`. `available_usd` is supplied
+         *     `price_stale` is named in `excluded` as `price_stale` and sets
+         *     `flags.stale` only when every valued reserve of its pool is
+         *     stale-priced; the totals are then null when nothing else is
+         *     left, with `lower_bound` set. `available_usd` is supplied
          *     minus borrowed over those reserves: the liquidity the pools still
          *     hold. `backstop` sums each pool's backstop tier balances per
          *     backstop token, in that token's base units.
@@ -2187,8 +2193,9 @@ export interface paths {
          *     current-state read is fresh to; `flags.stale` fires when the
          *     watermark's close time trails now by more than 300s, or the
          *     watermark is unmeasured, or a cached copy is served past its
-         *     bound. A stale reserve price is reported by `price_stale`, not
-         *     by `flags.stale`.
+         *     bound, or every valued reserve is stale-priced (the pool's
+         *     valuation as a whole is old). A stale price on some reserves
+         *     only is reported by `price_stale`, not by `flags.stale`.
          */
         get: operations["getLendingPoolReserves"];
         put?: never;
@@ -20549,11 +20556,11 @@ export interface operations {
                             summary?: {
                                 /** @description Decimal USD, the reserves view's tvl_usd; null when no reserve is priced. */
                                 tvl_usd?: string | null;
-                                /** @description tvl_usd leaves out at least one unpriced, stale-priced or omitted reserve. */
+                                /** @description tvl_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when tvl_usd is null. */
                                 lower_bound?: boolean;
                                 /** @description Decimal USD sum of the reserves with a borrowed USD value at a fresh price; null when none has one. */
                                 borrowed_usd?: string | null;
-                                /** @description borrowed_usd leaves out at least one unpriced, stale-priced or omitted reserve. */
+                                /** @description borrowed_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when borrowed_usd is null. */
                                 borrowed_lower_bound?: boolean;
                                 /** @description Borrowed / supplied USD × 100 over the reserves priced on both sides. */
                                 utilization_pct?: number | null;
@@ -20586,7 +20593,7 @@ export interface operations {
                 /** @description Only this asset's reserves: a token contract C-strkey or a canonical asset id. Every alias matches, so `native`, `crypto:XLM` and the XLM SAC select the same rows. */
                 asset?: string;
                 protocol?: "blend" | "blnt";
-                /** @description `supply_apr` (default, highest first), `borrow_apr` (lowest first) or `supplied_usd` (largest first). Rows without the key sort last; ties by pool then asset. */
+                /** @description `supply_apr` (default, highest first), `borrow_apr` (lowest first) or `supplied_usd` (largest first). Rows without the key sort last; under `supplied_usd` a row with `price_stale: true` sorts with them, its served `supplied_usd` being a display-only estimate. Ties by pool then asset. */
                 sort?: "supply_apr" | "borrow_apr" | "supplied_usd";
                 /** @description The one window every row's realised yield is read over. */
                 window?: "24h" | "7d" | "30d";
@@ -21320,7 +21327,7 @@ export interface operations {
                             pool?: string;
                             /** @description Σ supplied_usd across reserves priced at a fresh price; null when none is. A lower bound when `lower_bound` is true. */
                             tvl_usd?: string | null;
-                            /** @description True when `tvl_usd` is rendered but leaves out at least one reserve — a `reserves[]` entry whose `supplied_usd` is null or whose `price_stale` is true, or a reserve named in `omitted_reserves` — so the pool holds at least `tvl_usd`. False when every reserve is priced fresh or when `tvl_usd` is null. */
+                            /** @description True when `tvl_usd` is rendered but leaves out at least one reserve — a `reserves[]` entry whose `supplied_usd` is null or whose `price_stale` is true, or a reserve named in `omitted_reserves` — so the pool holds at least `tvl_usd`. A stale-priced reserve sets it even when `tvl_usd` is null because every valued reserve is stale-priced: the total is then unavailable, not zero. Otherwise false when every reserve is priced fresh or when `tvl_usd` is null. */
                             lower_bound?: boolean;
                             /** @description Reserve assets of the pool with no decoded state in the lake (archived or uncaptured storage). Absent when every reserve is listed in `reserves`. */
                             omitted_reserves?: string[];
@@ -21343,7 +21350,7 @@ export interface operations {
                                 supply_apr?: number | null;
                                 /** @description USD price per whole token that `supplied_usd` / `borrowed_usd` use, decimal string. Null whenever they are. */
                                 price_usd?: string | null;
-                                /** @description True when `price_usd` comes from a price the reader marked stale: `supplied_usd` / `borrowed_usd` are then a display-only estimate that `tvl_usd`, the `/v1/lending/pools` summary and the `/v1/lending/protocols` totals leave out (reason `price_stale`). It does not set `flags.stale`. False when `price_usd` is null. */
+                                /** @description True when `price_usd` comes from a price the reader marked stale: `supplied_usd` / `borrowed_usd` are then a display-only estimate that `tvl_usd`, the `/v1/lending/pools` summary and the `/v1/lending/protocols` totals leave out (reason `price_stale`). It sets `flags.stale` only when every valued reserve of the pool is stale-priced. False when `price_usd` is null. */
                                 price_stale?: boolean;
                                 /**
                                  * @description As `/v1/assets/{asset_id}` `price_basis`: present only when `price_usd` is not a direct market observation. `transitive`: derived through one intermediate hop with both legs substance-gated. Absent for a direct market price.
