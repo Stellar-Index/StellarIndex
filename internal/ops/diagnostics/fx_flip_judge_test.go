@@ -40,37 +40,39 @@ func TestFXFlipJudge_Thresholds(t *testing.T) {
 		p      forex.SourcePolicy
 		ticker string
 		gapPct int64 // signed, in hundredths of a percent
+		accept bool
 		fails  bool
 	}{
-		{"normal within 5%", blend, "GBP", 499, false},
-		{"normal past 5%", blend, "GBP", -501, true},
-		{"listed within its gap plus margin", disputed, "DOP", 1399, false},
-		{"listed past its gap plus margin", disputed, "DOP", -1401, true},
-		{"listed normal ticker", blend, "SCR", 1500, false},
-		{"unlisted dual rate under gross", dual, "XYZ", 4900, false},
-		{"unlisted dual rate gross", dual, "XYZ", 5100, true},
-		{"listed gross", disputed, "MUR", -5100, true},
-		{"ECB judged elsewhere", ecb, "EUR", 900, false},
-		{"peg judged by witnesses", peg, "SAR", 900, false},
+		{"normal within 5%", blend, "GBP", 499, false, false},
+		{"normal past 5%", blend, "GBP", -501, false, true},
+		{"listed within its gap plus margin", dual, "SDG", 999, false, false},
+		{"listed past its gap plus margin", dual, "SDG", -1001, false, true},
+		{"listed normal ticker past its margin", blend, "SOS", 1001, false, true},
+		{"review ticker not accepted", disputed, "DOP", 100, false, true},
+		{"review ticker accepted", disputed, "DOP", -1300, true, false},
+		{"review ticker accepted, gross", blend, "MUR", -5100, true, true},
+		{"accepting a listed ticker does not widen it", dual, "SDG", 1100, true, true},
+		{"unlisted dual rate under gross", dual, "XYZ", 4900, false, false},
+		{"unlisted dual rate gross", dual, "XYZ", 5100, false, true},
+		{"ECB judged elsewhere", ecb, "EUR", 900, false, false},
+		{"peg judged by witnesses", peg, "SAR", 900, false, false},
 	}
 	for _, c := range cases {
-		got := fxFlipJudge(c.p, c.ticker, big.NewRat(c.gapPct, 10000))
+		got := fxFlipJudge(c.p, c.ticker, big.NewRat(c.gapPct, 10000), c.accept)
 		if (got != "") != c.fails {
 			t.Errorf("%s: fxFlipJudge = %q, want failing=%v", c.name, got, c.fails)
 		}
 	}
 }
 
-func TestFXFlipJudge_ExpectedDirection(t *testing.T) {
-	saved := fxFlipExpected["CDF"]
-	fxFlipExpected["CDF"] = struct{ gapPct, direction int64 }{2, 1}
-	defer func() { fxFlipExpected["CDF"] = saved }()
-	p := forex.SourcePolicy{Kind: forex.PolicyProvider, ProviderKey: "BCCCD", Confidence: "disputed"}
-	if got := fxFlipJudge(p, "CDF", big.NewRat(-3, 100)); got != "opposite its expected direction" {
-		t.Errorf("-3%% against an expected +2%% = %q", got)
+// TestFXFlipAccept_OnlyReviewTickers: -accept-review takes review tickers in any case and refuses any other name.
+func TestFXFlipAccept_OnlyReviewTickers(t *testing.T) {
+	t.Parallel()
+	if got, err := fxFlipAccept(" dop,SCR, "); err != nil || !got["DOP"] || !got["SCR"] || len(got) != 2 {
+		t.Errorf("accept = %v, %v; want DOP and SCR", got, err)
 	}
-	if got := fxFlipJudge(p, "CDF", big.NewRat(-1, 100)); got != "" {
-		t.Errorf("-1%% within the margin = %q", got)
+	if _, err := fxFlipAccept("DOP,SDG"); err == nil || !strings.Contains(err.Error(), "SDG") {
+		t.Errorf("accepting a listed, non-review ticker: err = %v, want it refused by name", err)
 	}
 }
 
@@ -96,13 +98,19 @@ func TestFXFlipPegs_WitnessPastHalfAPercent(t *testing.T) {
 	}
 }
 
-// TestFXFlipExpected_NeutralAndBounded: every listed gap is a positive percent under the gross-error bound, with a direction in
-// {-1, 0, 1}.
-func TestFXFlipExpected_NeutralAndBounded(t *testing.T) {
+// TestFXFlipExpected_Capped: every listed gap plus the margin is at most 10%; every review gap is past that, under the
+// gross-error bound; no ticker is in both.
+func TestFXFlipExpected_Capped(t *testing.T) {
 	t.Parallel()
-	for ticker, e := range fxFlipExpected {
-		if len(ticker) != 3 || e.gapPct <= 0 || e.gapPct >= 50 || e.direction < -1 || e.direction > 1 {
-			t.Errorf("%s: %+v", ticker, e)
+	for ticker, gap := range fxFlipExpected {
+		if limit := new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin); len(ticker) != 3 || gap <= 0 || limit.Cmp(fxFlipExpectedCap) > 0 {
+			t.Errorf("expected %s: gap %d%%, tolerance %s past the %s cap", ticker, gap, pct(limit), pct(fxFlipExpectedCap))
+		}
+	}
+	for ticker, gap := range fxFlipReview {
+		limit := new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin)
+		if _, dup := fxFlipExpected[ticker]; dup || limit.Cmp(fxFlipExpectedCap) <= 0 || big.NewRat(gap, 100).Cmp(fxFlipGrossError) >= 0 {
+			t.Errorf("review %s: gap %d%% (listed as expected too: %v)", ticker, gap, dup)
 		}
 	}
 }

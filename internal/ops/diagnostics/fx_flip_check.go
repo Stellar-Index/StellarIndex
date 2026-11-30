@@ -24,7 +24,8 @@ import (
 const fxFlipMinSchema = 248
 
 // Flip thresholds. A normal ticker fails past fxFlipMaxDeviation from its newest stored rate; one in [fxFlipExpected] past its
-// expected gap plus fxFlipExpectedMargin; a disputed or dual-rate ticker not listed only past fxFlipGrossError. A peg fails when
+// expected gap plus fxFlipExpectedMargin; one in [fxFlipReview] unless accepted; a disputed or dual-rate ticker not listed only
+// past fxFlipGrossError. A peg fails when
 // a witness is past fxFlipPegWitness; the ECB tickers are checked against ECB's EUR base instead (forex.ECBRebaseTolerance).
 var (
 	fxFlipMaxDeviation   = big.NewRat(5, 100)
@@ -40,17 +41,21 @@ type fxFlipWitnesses interface {
 }
 
 // fxFlipCheck reports whether this deployment can switch forex.primary to frankfurter: the daily sources in the FX registry,
-// schema, policy coverage of every
-// stored ticker, a live resolve of every policy ticker, agreement with the stored rates, and the ECB entries against ECB's
-// own EUR base. Reads only; five upstream requests.
+// schema, policy coverage of every stored ticker, a live resolve of every policy ticker, agreement with the stored rates, and
+// the ECB entries against ECB's own EUR base. Reads only; five upstream requests.
 func fxFlipCheck(args []string) error {
 	fs := flag.NewFlagSet("fx-flip-check", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to TOML config file (required)")
+	review := fs.String("accept-review", "", "Comma-separated review tickers (DOP, MUR, SCR) whose printed deviation was checked and accepted")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *cfgPath == "" {
 		return fmt.Errorf("-config is required")
+	}
+	accept, err := fxFlipAccept(*review)
+	if err != nil {
+		return err
 	}
 	cfg, err := config.LoadWithEnv(*cfgPath)
 	if err != nil {
@@ -63,7 +68,7 @@ func fxFlipCheck(args []string) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	problems, err := fxFlipProblems(ctx, store, frankfurter.NewV2(), os.Stdout, time.Now())
+	problems, err := fxFlipProblems(ctx, store, frankfurter.NewV2(), os.Stdout, time.Now(), accept)
 	if err != nil {
 		return err
 	}
@@ -83,7 +88,7 @@ type fxFlipStore interface {
 	LatestFXQuotes(ctx context.Context, since time.Time) ([]timescale.FXQuote, error)
 }
 
-func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, out io.Writer, now time.Time) ([]string, error) {
+func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, out io.Writer, now time.Time, accept map[string]bool) ([]string, error) {
 	problems := fxFlipRegistry(external.IsFXSource)
 	if v, dirty, err := store.SchemaMigrationVersion(ctx); err != nil || dirty || v < fxFlipMinSchema {
 		problems = append(problems, fmt.Sprintf("schema %d (dirty=%v, err=%v), want >= %d", v, dirty, err, fxFlipMinSchema))
@@ -115,7 +120,7 @@ func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, 
 	for _, t := range unresolved {
 		problems = append(problems, "policy ticker "+t+" did not resolve")
 	}
-	problems = append(problems, fxFlipDeviations(out, resolved, stored)...)
+	problems = append(problems, fxFlipDeviations(out, resolved, stored, accept)...)
 	problems = append(problems, fxFlipPegs(out, p, resolved)...)
 	return append(problems, fxFlipECB(ctx, v2, now, current)...), nil
 }
@@ -139,7 +144,7 @@ func pct(r *big.Rat) string { return new(big.Rat).Mul(r, big.NewRat(100, 1)).Flo
 
 // fxFlipDeviations prints each resolved rate beside the newest stored one and judges the gap by the ticker's threshold; pegs and
 // ECB tickers are printed only, since they are judged against their witnesses and ECB's own base.
-func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored []timescale.FXQuote) []string {
+func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored []timescale.FXQuote, accept map[string]bool) []string {
 	var problems []string
 	sort.Slice(stored, func(i, j int) bool { return stored[i].Ticker < stored[j].Ticker })
 	for _, q := range stored {
@@ -151,15 +156,16 @@ func fxFlipDeviations(out io.Writer, resolved map[string]forex.Resolved, stored 
 		signed := new(big.Rat).Sub(r.Rate, old)
 		signed.Quo(signed, old)
 		_, _ = fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", q.Ticker, q.RateUSDText, r.RateString(), r.Source, pct(signed))
-		if why := fxFlipJudge(r.Policy, q.Ticker, signed); why != "" {
+		if why := fxFlipJudge(r.Policy, q.Ticker, signed, accept[q.Ticker]); why != "" {
 			problems = append(problems, fmt.Sprintf("%s resolves to %s, %s from the stored %s (%s)", q.Ticker, r.RateString(), pct(signed), q.RateUSDText, why))
 		}
 	}
 	return problems
 }
 
-// fxFlipJudge is "" when a signed relative gap (resolved − stored) ÷ stored is within the ticker's threshold, else the rule it broke.
-func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat) string {
+// fxFlipJudge is "" when a signed relative gap (resolved − stored) ÷ stored is within the ticker's threshold, else the rule it
+// broke. A review ticker passes only when accepted, and never past the gross-error bound.
+func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat, accepted bool) string {
 	dev := new(big.Rat).Abs(signed)
 	if p.Kind == forex.PolicyPeg || (p.Kind == forex.PolicyProvider && p.ProviderKey == "ECB") {
 		return ""
@@ -167,13 +173,15 @@ func fxFlipJudge(p forex.SourcePolicy, ticker string, signed *big.Rat) string {
 	if dev.Cmp(fxFlipGrossError) > 0 {
 		return "gross error"
 	}
-	if e, ok := fxFlipExpected[ticker]; ok {
-		limit := new(big.Rat).Add(big.NewRat(e.gapPct, 100), fxFlipExpectedMargin)
-		if dev.Cmp(limit) > 0 {
-			return "past its expected deviation"
+	if gap, ok := fxFlipReview[ticker]; ok {
+		if accepted {
+			return ""
 		}
-		if e.direction != 0 && int64(signed.Sign()) != e.direction && dev.Cmp(fxFlipExpectedMargin) > 0 {
-			return "opposite its expected direction"
+		return fmt.Sprintf("REVIEW: expected about %d%%; check it, then pass -accept-review %s", gap, ticker)
+	}
+	if gap, ok := fxFlipExpected[ticker]; ok {
+		if dev.Cmp(new(big.Rat).Add(big.NewRat(gap, 100), fxFlipExpectedMargin)) > 0 {
+			return "past its expected deviation"
 		}
 		return ""
 	}

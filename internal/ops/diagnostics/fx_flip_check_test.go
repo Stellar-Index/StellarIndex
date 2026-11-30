@@ -76,7 +76,7 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 			{Ticker: "XAU", RateUSDText: "0.0004"},
 		},
 	}
-	problems, err := fxFlipProblems(context.Background(), store, flipFixtureServer(t), io.Discard, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
+	problems, err := fxFlipProblems(context.Background(), store, flipFixtureServer(t), io.Discard, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 	}
 
 	store.version = fxFlipMinSchema - 1
-	if problems, _ := fxFlipProblems(context.Background(), store, nil, io.Discard, time.Now()); len(problems) != registry+1 ||
+	if problems, _ := fxFlipProblems(context.Background(), store, nil, io.Discard, time.Now(), nil); len(problems) != registry+1 ||
 		!strings.Contains(problems[registry], "schema") {
 		t.Errorf("old schema: problems %q", problems)
 	}
