@@ -112,7 +112,7 @@ var Registry = map[string]Metadata{
 	// /v1/oracle/latest, /v1/oracle/streams, the explorer's oracle board and the /v1/rwa reference
 	// surface. RedistributionBarred: true on a row withholds that source from all of them.
 	"spiko":     {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Spiko", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour},
-	"etherfuse": {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Etherfuse", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour},
+	"etherfuse": {Class: ClassOracle, DefaultWeight: 0, IncludeInVWAP: false, Paid: false, RedistributionBarred: false, Credit: "Etherfuse", BackfillAvailable: false, Backfill: BackfillNoWASM, AmountDecimals: 8, OracleResolution: 24 * time.Hour, NAVRestamped: true},
 }
 
 // Lookup returns metadata for a source; unknown names fall back to class=exchange with included_in_vwap=false, so a typo cannot inject unvetted data into aggregation.

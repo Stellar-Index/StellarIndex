@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -136,15 +137,37 @@ func InitNAVAge(source string, symbols []string) {
 	}
 }
 
-// ObserveNAVAge stamps the newest valuation instant per series among rows; a row dated after now is never fresh.
+// ObserveNAVAge stamps each series' [NAVAgeOrigin] on the NAV-age gauge.
 func ObserveNAVAge(source string, rows []canonical.OracleUpdate, now time.Time) {
-	newest := map[string]time.Time{}
-	for _, u := range rows {
-		if !u.Timestamp.After(now) && u.Timestamp.After(newest[u.Asset.Code]) {
-			newest[u.Asset.Code] = u.Timestamp
-		}
-	}
-	for symbol, ts := range newest {
+	for symbol, ts := range NAVAgeOrigin(source, rows, now) {
 		obs.IssuerNAVAsOfUnix.WithLabelValues(source, symbol).Set(float64(ts.Unix()))
 	}
+}
+
+// NAVAgeOrigin is when each series (Asset.Code) of source's NAV starts ageing; the alert gauge and /v1/rwa/assets both
+// age a NAV from it. For a source whose stamp is the valuation (Spiko's day) it is the newest stamp: a new valuation day
+// is a new figure even at an unchanged value. For a [Metadata.NAVRestamped] source it is the stamp of the oldest row in
+// the unbroken run, newest first, carrying the newest value, so a re-stamped frozen figure does not read younger. A row
+// dated after now is ignored.
+func NAVAgeOrigin(source string, rows []canonical.OracleUpdate, now time.Time) map[string]time.Time {
+	restamped := Lookup(source).NAVRestamped
+	series := map[string][]canonical.OracleUpdate{}
+	for _, u := range rows {
+		if !u.Timestamp.After(now) {
+			series[u.Asset.Code] = append(series[u.Asset.Code], u)
+		}
+	}
+	out := make(map[string]time.Time, len(series))
+	for symbol, rs := range series {
+		sort.Slice(rs, func(i, j int) bool { return rs[i].Timestamp.After(rs[j].Timestamp) })
+		since := rs[0].Timestamp
+		for _, u := range rs[1:] {
+			if !restamped || u.Decimals != rs[0].Decimals || u.Price.BigInt().Cmp(rs[0].Price.BigInt()) != 0 {
+				break
+			}
+			since = u.Timestamp
+		}
+		out[symbol] = since
+	}
+	return out
 }

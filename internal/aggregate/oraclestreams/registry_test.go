@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -82,6 +83,26 @@ func (f *fakeStore) OracleStreamRegistryState(context.Context) (timescale.Oracle
 		}
 	}
 	return st, nil
+}
+
+func (f *fakeStore) OracleStreamFirstSeen(context.Context) (map[timescale.OracleStreamKey]time.Time, error) {
+	out := map[timescale.OracleStreamKey]time.Time{}
+	for k, r := range f.rows {
+		out[timescale.OracleStreamKey{Source: k.source, ContractID: k.contract, Asset: k.asset, Quote: k.quote}] = r.FirstTS
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ForgetOracleStreams(_ context.Context, keys []timescale.OracleStreamKey) (int64, error) {
+	var n int64
+	for _, k := range keys {
+		fk := key{k.Source, k.ContractID, k.Asset, k.Quote}
+		if _, ok := f.rows[fk]; ok {
+			delete(f.rows, fk)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func newTestWorker(store Store, now *time.Time) *Worker {
@@ -264,6 +285,64 @@ func TestRunOnce_EmptyLookbackThenRestartReportsTheNewStream(t *testing.T) {
 	}
 	if got := unmapped(src); got != 1 {
 		t.Errorf("unmapped gauge = %v, want 1", got)
+	}
+}
+
+// navStream is the stream an issuer NAV poller's row lands as, built through the pollers' own row constructor.
+func navStream(t *testing.T, source, symbol, currency string, at time.Time) timescale.OracleStream {
+	t.Helper()
+	u, err := external.NAVUpdate(external.NAVRow{Source: source, Symbol: symbol, Currency: currency, Value: "1.5", AsOf: at, Seed: symbol}, 8)
+	if err != nil {
+		t.Fatalf("NAVUpdate %s: %v", symbol, err)
+	}
+	if u.Asset.IsMapped() {
+		t.Fatalf("issuer NAV row %s is mapped as %s; it must stay raw so no price path reads it", symbol, u.Asset)
+	}
+	return timescale.OracleStream{Source: u.Source, Asset: u.Asset.String(), Quote: u.Quote.String(), FirstLedger: 0, FirstTS: at, LastTS: at}
+}
+
+// The five Etherfuse series a first deploy registered as unmapped are removed and the gauge clears; a later symbol no binding
+// names, or a bound symbol in another currency, is still an unmapped stream and is reported.
+func TestRunOnce_IssuerNAVSeriesAreNotOracleStreams(t *testing.T) {
+	const src = "etherfuse"
+	f := newFakeStore()
+	f.publish("reflector-nav", "CREFL", "crypto:BTC", "fiat:USD", t0.Add(-2*24*time.Hour))
+	bound := [][2]string{{"CETES", "MXN"}, {"EUROB", "EUR"}, {"GILTS", "GBP"}, {"TESOURO", "BRL"}, {"USTRY", "USD"}}
+	for _, b := range bound {
+		st := navStream(t, src, b[0], b[1], t0.Add(-time.Hour))
+		f.rows[key{st.Source, "", st.Asset, st.Quote}] = &registryRow{OracleStream: st}
+		f.published = append(f.published, st)
+	}
+	f.rows[key{"reflector-nav", "CREFL", "crypto:BTC", "fiat:USD"}] = &registryRow{OracleStream: f.published[0], acked: true}
+	obs.OracleUnmappedStreams.WithLabelValues(src).Set(5)
+	unmappedBefore := firstSeen(src, "false")
+
+	now := t0
+	w := newTestWorker(f, &now)
+	mustRun(t, w)
+	if got := unmapped(src); got != 0 {
+		t.Errorf("unmapped gauge = %v after the run, want 0: bound issuer NAV series are not unmapped oracle streams", got)
+	}
+	for k := range f.rows {
+		if k.source == src {
+			t.Errorf("registry still holds issuer NAV series %v", k)
+		}
+	}
+
+	now = t0.Add(DefaultInterval)
+	for _, b := range bound {
+		f.published = append(f.published, navStream(t, src, b[0], b[1], t0.Add(time.Minute)))
+	}
+	f.published = append(f.published, navStream(t, src, "NEWBOND", "MXN", t0.Add(time.Minute)), navStream(t, src, "CETES", "USD", t0.Add(time.Minute)))
+	mustRun(t, w)
+	if got := unmapped(src); got != 2 {
+		t.Errorf("unmapped gauge = %v, want 2 (an unbound symbol and a bound symbol in an unbound currency)", got)
+	}
+	if got := firstSeen(src, "false") - unmappedBefore; got != 2 {
+		t.Errorf("unmapped first sightings = %v, want 2", got)
+	}
+	if _, ok := f.rows[key{src, "", "raw:NEWBOND", "fiat:MXN"}]; !ok {
+		t.Error("an unbound raw symbol was not registered")
 	}
 }
 

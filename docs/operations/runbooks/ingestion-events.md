@@ -65,6 +65,8 @@ Ticket, one per source, MTTR one business day. The aggregator's oracle stream re
 
 Symptom: `max by (source) (stellarindex_oracle_unmapped_streams) > 0`. The value is the number of the source's unacknowledged unmapped streams, so a provider adding 11 feeds is one ticket reading 11. It stays open until every one is acknowledged, survives restarts (the gauge is re-read from `oracle_stream_registry` each run, and `keep_firing_for: 15m` bridges the gap before the new process's first run) and never lapses on its own; after the acknowledge it resolves within about 20 min. When the registry is first seeded (empty table), streams first seen more than 6 h earlier are pre-acknowledged; newer ones are reported as new.
 
+Issuer NAV series (`spiko`, `etherfuse`: `raw:<symbol>` in the currency an `internal/rwa` issuer NAV binding names) are not oracle streams: the job never registers one and deletes any it finds, so they never reach this alert. A `raw:` row from those sources that no binding names is still reported.
+
 Mainnet only today: the test networks do not run the aggregator, so there this registry and its alerts are silent, and since the old per-decode `stellarindex_ingestion_oracle_unknown_symbols` rule is removed, an unmapped symbol on a test network shows only on `stellarindex_source_unknown_symbols_total`.
 
 Do not drop, truncate or re-create `oracle_stream_registry` to clear a ticket: the next run re-seeds it, pre-acknowledges every stream older than 6 h and so silently closes every open ticket, including real ones. A co-firing decode-error alert is a different cause: [decode-errors](ingestion.md#stellarindex_ingestion_decode_error).

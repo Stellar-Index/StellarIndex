@@ -58,6 +58,28 @@ func TestIssuerNAV_IndexRefusesDefects(t *testing.T) {
 	}
 }
 
+// TestIsIssuerNAVStream: every binding's own row shape is an issuer NAV stream; any other source, symbol, currency or a
+// mapped asset id is not.
+func TestIsIssuerNAVStream(t *testing.T) {
+	for _, b := range issuerNAVBindings {
+		if !IsIssuerNAVStream(b.Source, "raw:"+b.Symbol, "fiat:"+b.Currency) {
+			t.Errorf("%s/%s in %s is not recognised", b.Source, b.Symbol, b.Currency)
+		}
+	}
+	for _, c := range [][3]string{
+		{IssuerNAVSourceEtherfuse, "raw:CETES", "fiat:USD"},
+		{IssuerNAVSourceEtherfuse, "raw:NEWBOND", "fiat:MXN"},
+		{IssuerNAVSourceEtherfuse, "rwa:CETES", "fiat:MXN"},
+		{IssuerNAVSourceEtherfuse, "CETES", "fiat:MXN"},
+		{"redstone", "raw:CETES", "fiat:MXN"},
+		{IssuerNAVSourceSpiko, "raw:CETES", "fiat:MXN"},
+	} {
+		if IsIssuerNAVStream(c[0], c[1], c[2]) {
+			t.Errorf("%v recognised as an issuer NAV stream", c)
+		}
+	}
+}
+
 func TestIssuerNAV_ReviewDue(t *testing.T) {
 	b, _ := IssuerNAVFor("", "EUROB", etherfuseIssuer)
 	deadline := reviewDeadline(b.ReviewBy)

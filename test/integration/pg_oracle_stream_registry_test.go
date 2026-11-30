@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/oraclestreams"
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/scale"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -182,6 +185,68 @@ func TestOracleStreamRegistry_FirstSeenRead(t *testing.T) {
 	}
 	if _, ok := got[timescale.OracleStreamKey{Source: regSource, ContractID: regC1, Asset: "crypto:ETH", Quote: "fiat:USD"}]; ok {
 		t.Error("a stream the registry never held was returned")
+	}
+
+	// Forget deletes exactly the named rows, matching the empty contract of an off-chain row, and skips a key not held.
+	n, err := store.ForgetOracleStreams(ctx, []timescale.OracleStreamKey{
+		{Source: regOffchain, Asset: "raw:NOTACOIN", Quote: "fiat:USD"},
+		{Source: regOffchain, Asset: "raw:NEVERHELD", Quote: "fiat:USD"},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("ForgetOracleStreams = %d, %v; want 1 row", n, err)
+	}
+	if got, err = store.OracleStreamFirstSeen(ctx); err != nil || len(got) != 1 {
+		t.Fatalf("after forget: %d rows, %v; want only the on-chain row", len(got), err)
+	}
+}
+
+// OracleSeriesWindow returns every row of the named streams inside the trailing 7 days and up to now, none of another
+// source, quote or asset, none older and none future-dated.
+func TestOracleSeriesWindow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	now := time.Now().UTC().Truncate(time.Second)
+	raw, err := canonical.NewOracleRawAsset("EUROB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := func(source, ccy string, price int64, at time.Time) canonical.OracleUpdate {
+		return canonical.OracleUpdate{
+			Source: source, TxHash: scale.SyntheticTxHash(source + ccy + at.String()), Timestamp: at,
+			Asset: raw, Quote: canonical.Asset{Type: canonical.AssetFiat, Code: ccy}, Price: canonical.NewAmount(big.NewInt(price)), Decimals: 8,
+		}
+	}
+	for _, u := range []canonical.OracleUpdate{
+		row("etherfuse", "EUR", 103380600, now.Add(-2*time.Hour)),
+		row("etherfuse", "EUR", 103380600, now.Add(-time.Hour)),
+		row("etherfuse", "EUR", 103380000, now.Add(-8*24*time.Hour)),
+		row("etherfuse", "EUR", 999900000, now.Add(48*time.Hour)),
+		row("etherfuse", "USD", 103380600, now.Add(-time.Hour)),
+		row("spiko", "EUR", 103380600, now.Add(-time.Hour)),
+	} {
+		if err := store.InsertOracleUpdate(ctx, u); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	got, err := store.OracleSeriesWindow(ctx, []timescale.OracleStreamKey{{Source: "etherfuse", Asset: "raw:EUROB", Quote: "fiat:EUR"}})
+	if err != nil {
+		t.Fatalf("OracleSeriesWindow: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("rows = %+v, want the two etherfuse EUR rows inside the window", got)
+	}
+	for _, u := range got {
+		if u.Source != "etherfuse" || u.Quote.Code != "EUR" || u.Asset != raw || u.Decimals != 8 || u.Price.String() != "103380600" {
+			t.Errorf("row %+v", u)
+		}
 	}
 }
 

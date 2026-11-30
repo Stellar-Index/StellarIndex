@@ -98,6 +98,10 @@ type Metadata struct {
 	// upstream, the base of its stale budget. Nonzero exactly for sources that write
 	// oracle_updates; config.OracleSourceNames mirrors that set (pipeline lockstep test).
 	OracleResolution time.Duration
+
+	// NAVRestamped: the issuer stamps each response, not each valuation, so an unchanged NAV arrives with a new
+	// timestamp every poll and only a change of value marks a new figure ([NAVAgeOrigin]).
+	NAVRestamped bool
 }
 
 // AmountScaleDecimals returns the amount scale, defaulting to 8 when AmountDecimals is unset.
