@@ -6,6 +6,7 @@ package v1
 import (
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/rwa"
@@ -29,6 +30,8 @@ const (
 	RWACuratedSplitNotPublished = "not_published_for_as_of"
 	// RWACuratedSplitTooOld — the split's own query has not run inside [rwaCuratedPublishedMaxAge].
 	RWACuratedSplitTooOld = "not_run_within_7d"
+	// RWACuratedSplitDuplicateLabels — two rows' labels fold to one company; the grain is wrong, so neither is served.
+	RWACuratedSplitDuplicateLabels = "duplicate_labels"
 )
 
 // Series names on RWACuratedSource.
@@ -92,6 +95,9 @@ func rwaAttachCuratedCompanies(
 	case now.Sub(p.CompanyExecutedAt) > rwaCuratedPublishedMaxAge:
 		block.ByCompanyUnavailable = RWACuratedSplitTooOld
 		return
+	case rwaCuratedLabelsRepeat(p.ByCompany):
+		block.ByCompanyUnavailable = RWACuratedSplitDuplicateLabels
+		return
 	}
 	for _, c := range p.ByCompany {
 		v := ratFromOptionalString(&c.ValueUSD)
@@ -112,6 +118,19 @@ func rwaAttachCuratedCompanies(
 	at := WireTime(p.CompanyExecutedAt)
 	block.ByCompanyExecutedAt = &at
 	block.ByCompanyStale = now.Sub(p.CompanyExecutedAt) > rwaCuratedPublishedStaleAfter
+}
+
+// rwaCuratedLabelsRepeat reports two labels equal after trimming and case-folding, the fold the reviewed table matches on.
+func rwaCuratedLabelsRepeat(rows []timescale.CuratedRWAPublishedSplit) bool {
+	seen := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		k := strings.ToLower(strings.TrimSpace(r.Label))
+		if _, dup := seen[k]; dup {
+			return true
+		}
+		seen[k] = struct{}{}
+	}
+	return false
 }
 
 // rwaVerifiedFigureFor sums the reference values of verified rows whose issuer account or contract the binding names:

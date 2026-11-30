@@ -1392,6 +1392,8 @@ describe('RWAView — curated arm', () => {
           label: 'face value, unverified',
           in_verified_total: false,
           assets: 1,
+          lower_bound: false,
+          excluded: [],
           basis: 'Declared by the issuer.',
           by_currency: [
             {

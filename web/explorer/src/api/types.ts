@@ -13304,10 +13304,13 @@ export interface components {
             /** @description True when `by_company_executed_at` is more than 48 hours old. Absent (false) otherwise. */
             by_company_stale?: boolean;
             /**
-             * @description Why `by_company` is empty. Absent when it is served.
+             * @description Why `by_company` is empty. `duplicate_labels`: two stored
+             *     labels are equal after trimming and case-folding, so the
+             *     split is not at one row per company and neither row is
+             *     served. Absent when it is served.
              * @enum {string}
              */
-            by_company_unavailable?: "not_published_for_as_of" | "not_run_within_7d";
+            by_company_unavailable?: "not_published_for_as_of" | "not_run_within_7d" | "duplicate_labels";
             /** @description Each series' public query, with a URL to open its result. */
             sources: components["schemas"]["RWACuratedSource"][];
             /** @description The whole monthly total series, oldest month first; its last point is `as_of` / `total_usd`. */
@@ -13382,8 +13385,11 @@ export interface components {
          *     totalled at one unit of that currency per token, per currency,
          *     never converted. The unit is the issuer's declaration, unchecked
          *     against any price, oracle or NAV: never part of `summary`,
-         *     `by_class`, `by_issuer` or any ordering. Absent when no member
-         *     qualifies.
+         *     `by_class`, `by_issuer` or any ordering. Only a plainly
+         *     unpriced member is summed: a fiat-anchored member whose market
+         *     cap a guard refused, or that lacks a supply or scale, is counted
+         *     in `excluded` under its reason instead. Absent when no member is
+         *     fiat-anchored and unvalued.
          */
         RWAFaceValue: {
             /** @enum {string} */
@@ -13397,8 +13403,23 @@ export interface components {
                 /** @description Exact decimal string in that currency's units. */
                 amount: string;
                 assets: number;
-                /** @description True when a summed supply is a provable floor. */
+                /** @description True when a summed supply is a provable floor, or anything is excluded. */
                 lower_bound: boolean;
+            }[];
+            /** @description True when any member may be missing from the totals (`excluded` is non-empty) or a summed supply is a floor. */
+            lower_bound: boolean;
+            /**
+             * @description What the totals leave out, per reason: a refused market-cap
+             *     reason (`decimals_mismatch`, `supply_stale`,
+             *     `ticker_collision`, `low_liquidity`, ...), a valuation status
+             *     other than `unpriced` / `price_unmeasured`,
+             *     `supply_unavailable`, `decimals_unavailable`, or
+             *     `membership_truncated` (count 1) when a cap or an unread
+             *     source bound the set.
+             */
+            excluded: {
+                reason: string;
+                assets: number;
             }[];
             basis: string;
         };

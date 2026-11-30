@@ -102,6 +102,8 @@ describe('FaceValuePanel', () => {
           label: 'face value, unverified',
           in_verified_total: false,
           assets: 3,
+          lower_bound: true,
+          excluded: [],
           basis: 'The unit is the issuer’s own declaration.',
           by_currency: [
             { currency: 'EUR', amount: '1', assets: 1, lower_bound: false },
@@ -121,6 +123,28 @@ describe('FaceValuePanel', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('≥ 123.46B USD')).toBeInTheDocument();
     expect(screen.getByText('1 EUR')).toBeInTheDocument();
+  });
+
+  it('names what the total left out, even when nothing was summed', () => {
+    render(
+      <FaceValuePanel
+        faceValue={{
+          label: 'face value, unverified',
+          in_verified_total: false,
+          assets: 0,
+          lower_bound: true,
+          excluded: [
+            { reason: 'decimals_mismatch', assets: 2 },
+            { reason: 'membership_truncated', assets: 1 },
+          ],
+          basis: 'b',
+          by_currency: [],
+        }}
+      />,
+    );
+    expect(screen.getByText(/2 × decimals mismatch/)).toBeInTheDocument();
+    expect(screen.getByText(/capped or unread source/)).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
   it('renders nothing when no member qualifies', () => {

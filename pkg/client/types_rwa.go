@@ -187,7 +187,16 @@ type RWAFaceValue struct {
 	InVerifiedTotal bool                `json:"in_verified_total"`
 	Assets          int                 `json:"assets"`
 	ByCurrency      []RWAFaceValueTotal `json:"by_currency"`
-	Basis           string              `json:"basis"`
+	// LowerBound is true when Excluded is non-empty or a summed supply is a floor.
+	LowerBound bool                    `json:"lower_bound"`
+	Excluded   []RWAFaceValueExclusion `json:"excluded"`
+	Basis      string                  `json:"basis"`
+}
+
+// RWAFaceValueExclusion counts the fiat-anchored members one reason kept out of the face-value totals.
+type RWAFaceValueExclusion struct {
+	Reason string `json:"reason"`
+	Assets int    `json:"assets"`
 }
 
 // RWAFaceValueTotal is one currency's exact face-value sum in that currency's units.

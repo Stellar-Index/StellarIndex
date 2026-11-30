@@ -1247,7 +1247,7 @@ func (s *Server) buildRWAAssetsView(ctx context.Context) (rwaAssetsBuild, error)
 	view.Summary = rwaSummarise(view.Assets, trunc)
 	view.ByClass = rwaByClass(view.Assets, trunc)
 	view.ByIssuer = rwaByIssuer(view.Assets, trunc)
-	view.FaceValue = rwaFaceValueOf(view.Assets)
+	view.FaceValue = rwaFaceValueOf(view.Assets, trunc)
 	view.Funnel = rwaFunnelOf(m, join, len(classicAssets), dirCounts.served, listingCounts.served, view.Assets)
 	// The curated arm runs LAST, over the finished verified view, so it can say which of its rows
 	// the verified set carries and never feeds a figure back into the totals above.

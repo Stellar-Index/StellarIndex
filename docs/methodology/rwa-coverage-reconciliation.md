@@ -304,6 +304,9 @@ verified ones:
   valued on neither basis whose issuer-bound SEP-1 entry declares a
   currency as `anchor_asset`, totalled per currency at one unit per token,
   labelled "face value, unverified" and never part of a verified total.
+  Only a plainly unpriced member is summed; one whose market cap a guard
+  refused, or that lacks a supply or scale, is counted in `excluded` by
+  reason, and any exclusion or capped membership makes it a lower bound.
 - `curated.status: published_totals` says exactly that state: the
   totals answered and no per-asset row is readable.
 - `curated_assets[]` and the three-figure comparison

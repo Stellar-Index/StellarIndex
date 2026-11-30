@@ -12,6 +12,8 @@ const UNAVAILABLE: Record<string, string> = {
     'The curator’s per-company split holds no row for this month.',
   not_run_within_7d:
     'The curator’s per-company query has not run in 7 days, so its split is not shown.',
+  duplicate_labels:
+    'The curator’s per-company split names one company twice, so it is not at one row per company and is not shown.',
 };
 
 function usd(value: string | null | undefined): string | null {
@@ -118,7 +120,9 @@ export function FaceValuePanel({
 }: {
   faceValue?: Schemas['RWAFaceValue'];
 }) {
-  if (!faceValue || faceValue.by_currency.length === 0) return null;
+  if (!faceValue) return null;
+  const excluded = faceValue.excluded ?? [];
+  if (faceValue.by_currency.length === 0 && excluded.length === 0) return null;
   return (
     <Panel title="Face value, unverified" headingLevel={2}>
       <p className="text-ink-muted text-sm">
@@ -126,35 +130,50 @@ export function FaceValuePanel({
         {faceValue.assets} member{faceValue.assets === 1 ? '' : 's'} this index
         cannot value, counted at the currency unit the issuer declares.
       </p>
-      <div className="-mx-4 mt-3">
-        <Table>
-          <THead>
-            <TR>
-              <Th>Declared unit</Th>
-              <Th align="right">Face value</Th>
-              <Th align="right">Assets</Th>
-            </TR>
-          </THead>
-          <TBody>
-            {faceValue.by_currency.map((c) => {
-              const amount = formatReadable(c.amount);
-              return (
-                <TR key={c.currency}>
-                  <Td>{c.currency}</Td>
-                  <Td align="right" className="tnum">
-                    {amount == null
-                      ? '—'
-                      : `${c.lower_bound ? '≥ ' : ''}${amount} ${c.currency}`}
-                  </Td>
-                  <Td align="right" className="tnum">
-                    {c.assets}
-                  </Td>
-                </TR>
-              );
-            })}
-          </TBody>
-        </Table>
-      </div>
+      {excluded.length > 0 && (
+        <p className="text-ink-muted mt-2 text-xs">
+          Lower bound — left out:{' '}
+          {excluded
+            .map((e) =>
+              e.reason === 'membership_truncated'
+                ? 'members a capped or unread source kept out of the set'
+                : `${e.assets} × ${e.reason.replaceAll('_', ' ')}`,
+            )
+            .join('; ')}
+          .
+        </p>
+      )}
+      {faceValue.by_currency.length > 0 && (
+        <div className="-mx-4 mt-3">
+          <Table>
+            <THead>
+              <TR>
+                <Th>Declared unit</Th>
+                <Th align="right">Face value</Th>
+                <Th align="right">Assets</Th>
+              </TR>
+            </THead>
+            <TBody>
+              {faceValue.by_currency.map((c) => {
+                const amount = formatReadable(c.amount);
+                return (
+                  <TR key={c.currency}>
+                    <Td>{c.currency}</Td>
+                    <Td align="right" className="tnum">
+                      {amount == null
+                        ? '—'
+                        : `${c.lower_bound ? '≥ ' : ''}${amount} ${c.currency}`}
+                    </Td>
+                    <Td align="right" className="tnum">
+                      {c.assets}
+                    </Td>
+                  </TR>
+                );
+              })}
+            </TBody>
+          </Table>
+        </div>
+      )}
       <p className="text-ink-muted mt-3 text-xs leading-relaxed">
         {faceValue.basis}
       </p>

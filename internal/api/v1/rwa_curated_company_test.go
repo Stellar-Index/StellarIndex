@@ -90,6 +90,18 @@ func TestRWACuratedByCompany_BesideVerifiedNeverInIt(t *testing.T) {
 	}
 }
 
+// Two stored labels folding to one company would set one verified figure beside two curator rows: the split is withheld
+// under its reason, never served with either row.
+func TestRWACuratedByCompany_CaseOnlyLabelsWithholdTheSplit(t *testing.T) {
+	p := getRWA(t, rwaCuratedServer(t, &stubCuratedReader{published: publishedWithCompanies(publishedFixtureExecutedAt,
+		timescale.CuratedRWAPublishedSplit{Label: "Spiko", ValueUSD: "1600000000"},
+		timescale.CuratedRWAPublishedSplit{Label: "spiko ", ValueUSD: "5000000"},
+	)})).Curated.Published
+	if p == nil || len(p.ByCompany) != 0 || p.ByCompanyUnavailable != v1.RWACuratedSplitDuplicateLabels || p.ByCompanyExecutedAt != nil {
+		t.Errorf("case-only duplicate labels: %+v, want the split withheld as %q", p, v1.RWACuratedSplitDuplicateLabels)
+	}
+}
+
 // Missing per-company data is absent with a named reason, never zeros; an old execution is stale, then withheld.
 func TestRWACuratedByCompany_AbsentNotZeroAndAgesOut(t *testing.T) {
 	now := time.Now().UTC()
