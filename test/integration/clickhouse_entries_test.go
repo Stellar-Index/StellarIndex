@@ -2301,7 +2301,7 @@ func TestBlendPoolReserves_CurrentStateProjectionBoundsTheRead(t *testing.T) {
 		staleBRate    = uint64(1_000_000_000_000) // 1.0 at 12 decimals
 		finalBRate    = uint64(2_000_000_000_000) // 2.0 — the winning write
 		quietBRate    = uint64(3_000_000_000_000) // 3.0
-		archivedBRate = uint64(4_000_000_000_000) // 4.0 — must never be served
+		archivedBRate = uint64(4_000_000_000_000) // 4.0 — served as its last write, marked archived
 	)
 	closeTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -2424,7 +2424,7 @@ func TestBlendPoolReserves_CurrentStateProjectionBoundsTheRead(t *testing.T) {
 	// live_until values still straddle it, or the archived assertion below
 	// would pass for the wrong reason (or the quiet one fail spuriously).
 	if liveUntilArchived >= maxLedger {
-		t.Fatalf("assetArchived's live_until (%d) is at/above the lake tip (%d) — it would classify LIVE and the archived-drop assertion would be vacuous", liveUntilArchived, maxLedger)
+		t.Fatalf("assetArchived's live_until (%d) is at/above the lake tip (%d) — it would classify LIVE and the archived assertion would be vacuous", liveUntilArchived, maxLedger)
 	}
 	if liveUntilLive < maxLedger {
 		t.Fatalf("assetQuiet's live_until (%d) is below the lake tip (%d) — it would classify ARCHIVED and the quiet-survives assertion would be testing the opposite property", liveUntilLive, maxLedger)
@@ -2525,17 +2525,20 @@ func TestBlendPoolReserves_CurrentStateProjectionBoundsTheRead(t *testing.T) {
 	// absent).
 	q, ok := byAsset[quietStr]
 	if !ok {
-		t.Error("assetQuiet absent from the reader's result — a QUIET reserve is not a dead one; reading the current-state projection is supposed to retire the 250k-ledger capture-window caveat, and the archived-entry drop must not over-reach into live-but-old entries")
-	} else if want := new(big.Int).SetUint64(quietBRate); q.Data.BRate == nil || q.Data.BRate.Cmp(want) != 0 {
-		t.Errorf("assetQuiet b_rate = %v, want %d", q.Data.BRate, quietBRate)
+		t.Error("assetQuiet absent from the reader's result — a QUIET reserve is not a dead one; reading the current-state projection is supposed to retire the 250k-ledger capture-window caveat")
+	} else if want := new(big.Int).SetUint64(quietBRate); q.Data.BRate == nil || q.Data.BRate.Cmp(want) != 0 || q.Archived {
+		t.Errorf("assetQuiet b_rate = %v archived = %v, want %d and live", q.Data.BRate, q.Archived, quietBRate)
 	}
 
-	// Positively archived: ABSENT. The projection still holds its last value and nothing in the SQL distinguishes it from
-	// assetQuiet; only the TTL verdict does. Skipping it would price a dead pool's reserves into tvl_usd with
-	// flags.stale=false.
-	if got, present := byAsset[archivedStr]; present {
-		t.Errorf("assetArchived present in the reader's result (b_rate=%v) — its TTL lapsed at ledger %d against a lake tip of %d, so its last-known reserves are NOT current liquidity. The pre-#504 250k-ledger window dropped it as a side effect of being narrow; removing that window without an explicit archived-entry drop publishes a fabricated TVL for a dead pool",
-			got.Data.BRate, liveUntilArchived, maxLedger)
+	// Positively archived: SERVED from its last write and marked. The projection holds that value and nothing in the SQL
+	// distinguishes it from assetQuiet; only the TTL verdict does. An archived entry cannot change until a restore rewrites it,
+	// so the last write is its current value: dropping it would understate the pool, serving it unmarked would call it live.
+	if got, present := byAsset[archivedStr]; !present {
+		t.Errorf("assetArchived absent from the reader's result (unavailable=%q) — its last write is its current on-chain value", state.Unavailable[archivedStr])
+	} else if want := new(big.Int).SetUint64(archivedBRate); !got.Archived || got.Ledger != quietLedger || got.ArchivedLedger != quietLedger ||
+		len(got.ArchivedEntries) != 1 || got.ArchivedEntries[0] != chstore.ArchivedReserveData || got.Data.BRate == nil || got.Data.BRate.Cmp(want) != 0 {
+		t.Errorf("assetArchived = archived %v at ledger %d with b_rate %v, want archived at %d with b_rate %d (TTL lapsed at %d, tip %d)",
+			got.Archived, got.Ledger, got.Data.BRate, quietLedger, archivedBRate, liveUntilArchived, maxLedger)
 	}
 
 	// (2) read_rows, one measured call down each path.

@@ -23,6 +23,9 @@ type BackstopBalance struct {
 type BackstopTierState struct {
 	Tier    string // "" for Blend's single, unnamed tier
 	Balance *BackstopBalance
+	// Archived marks a Balance read from a TTL-archived entry: its last write, at Ledger, which cannot change until restored.
+	Archived bool
+	Ledger   uint32 // the balance entry's last-modified ledger; 0 when no entry was read
 	// Asset, Token and TakeRateWeight are a BLNT tier's PoolBackstopConfig entry; zero when the configuration is unread.
 	Asset          string // BackstopAsset: BlntXlm | BlntUsdc | Usdc | Xlm
 	Token          string // that asset's token, from the backstop instance
@@ -31,7 +34,7 @@ type BackstopTierState struct {
 
 // LendingBackstopState is a lending pool's backstop as contract storage holds it.
 type LendingBackstopState struct {
-	Instance *PoolInstance // nil when the pool instance is missing, undecodable or archived; then nothing else is read
+	Instance *PoolInstance // nil when the pool instance is missing or undecodable; then nothing else is read
 	Token    string        // Blend backstop instance "BToken"; "" when unread, and always for BLNT, whose tiers carry their own
 	Tiers    []BackstopTierState
 }
@@ -61,13 +64,15 @@ func (r *ExplorerReader) LendingBackstop(ctx context.Context, pool string, tiere
 	if err != nil {
 		return LendingBackstopState{}, fmt.Errorf("clickhouse: lending pool instance key: %w", err)
 	}
-	vals, err := r.liveContractData(ctx, instKeys)
+	inst, err := r.readContractData(ctx, instKeys)
 	if err != nil {
 		return LendingBackstopState{}, err
 	}
 	var out LendingBackstopState
-	for _, v := range vals {
+	// An archived entry cannot change until a restore rewrites it, so its last value is served, marked; an undecodable one has no value.
+	for k, v := range inst.vals {
 		if pi, ok := poolInstanceFromStorage(v); ok {
+			pi.Ledger, pi.Archived = inst.ledger[k], inst.archived[k]
 			out.Instance = &pi
 		}
 	}
@@ -82,11 +87,11 @@ func (r *ExplorerReader) LendingBackstop(ctx context.Context, pool string, tiere
 	if err != nil {
 		return LendingBackstopState{}, err
 	}
-	vals, archived, err := r.contractData(ctx, keys)
+	entries, err := r.readContractData(ctx, keys)
 	if err != nil {
 		return LendingBackstopState{}, err
 	}
-	out.Token, out.Tiers = assembleBackstop(vals, archived, refByKey, tiered)
+	out.Token, out.Tiers = assembleBackstop(entries, refByKey, tiered)
 	return out, nil
 }
 
@@ -95,7 +100,9 @@ type backstopRead struct {
 	instance *xdr.ScVal
 	config   []blntTierConfig // nil when unread
 	balances map[string]*BackstopBalance
-	unusable map[string]bool // tier's entry exists but is archived or undecodable
+	archived map[string]bool   // tier's balance was read from a TTL-archived entry
+	ledgers  map[string]uint32 // tier's balance entry's last-modified ledger
+	unusable map[string]bool   // tier's entry exists but is undecodable
 }
 
 type blntTierConfig struct {
@@ -105,15 +112,15 @@ type blntTierConfig struct {
 
 // assembleBackstop decodes the read entries into tiers in waterfall order. A BLNT pool with a configuration serves only its
 // configured tiers, and a configured tier with no entry as zero: the contract reads a missing balance as zero
-// (get_persistent_default). An archived or undecodable entry is unavailable, never zero.
-func assembleBackstop(vals map[string]xdr.ScVal, archived map[string]bool, refByKey map[string]keyRef, tiered bool) (string, []BackstopTierState) {
-	rd := backstopRead{balances: map[string]*BackstopBalance{}, unusable: map[string]bool{}}
-	for k, v := range vals {
-		rd.add(refByKey[k], v, archived[k])
+// (get_persistent_default). An archived entry is served from its last write, marked; an undecodable one is unavailable, never zero.
+func assembleBackstop(ce contractEntries, refByKey map[string]keyRef, tiered bool) (string, []BackstopTierState) {
+	rd := backstopRead{balances: map[string]*BackstopBalance{}, archived: map[string]bool{}, ledgers: map[string]uint32{}, unusable: map[string]bool{}}
+	for k, v := range ce.vals {
+		rd.add(refByKey[k], v, ce.archived[k], ce.ledger[k])
 	}
-	for k := range archived {
-		if _, ok := vals[k]; !ok {
-			rd.add(refByKey[k], xdr.ScVal{}, true)
+	for k := range ce.archived {
+		if _, ok := ce.vals[k]; !ok && refByKey[k].kind == backstopKindBalance {
+			rd.unusable[refByKey[k].asset] = true
 		}
 	}
 	if !tiered {
@@ -121,19 +128,20 @@ func assembleBackstop(vals map[string]xdr.ScVal, archived map[string]bool, refBy
 		if rd.instance != nil {
 			token = instanceAddress(*rd.instance, "BToken")
 		}
-		return token, []BackstopTierState{{Balance: rd.balances[""]}}
+		return token, []BackstopTierState{rd.tier("")}
 	}
 	if rd.config == nil {
 		out := make([]BackstopTierState, 0, len(blntBackstopTiers))
 		for _, t := range blntBackstopTiers {
-			out = append(out, BackstopTierState{Tier: t, Balance: rd.balances[t]})
+			out = append(out, rd.tier(t))
 		}
 		return "", out
 	}
 	out := make([]BackstopTierState, 0, len(rd.config))
 	for i, c := range rd.config {
 		t := blntBackstopTiers[i]
-		st := BackstopTierState{Tier: t, Balance: rd.balances[t], Asset: c.asset, TakeRateWeight: &c.weight}
+		st := rd.tier(t)
+		st.Asset, st.TakeRateWeight = c.asset, &c.weight
 		if st.Balance == nil && !rd.unusable[t] {
 			st.Balance = &BackstopBalance{Shares: new(big.Int), Tokens: new(big.Int), Q4W: new(big.Int)}
 		}
@@ -145,24 +153,27 @@ func assembleBackstop(vals map[string]xdr.ScVal, archived map[string]bool, refBy
 	return "", out
 }
 
-func (rd *backstopRead) add(ref keyRef, v xdr.ScVal, archived bool) {
+// tier is the named tier's balance as read; Balance is nil when its entry is missing or undecodable.
+func (rd *backstopRead) tier(name string) BackstopTierState {
+	return BackstopTierState{Tier: name, Balance: rd.balances[name], Archived: rd.archived[name], Ledger: rd.ledgers[name]}
+}
+
+// add records one decoded entry; archived entries are taken as their last write, which no call can change until a restore.
+func (rd *backstopRead) add(ref keyRef, v xdr.ScVal, archived bool, ledger uint32) {
 	switch ref.kind {
 	case backstopKindInstance:
-		if !archived {
-			rd.instance = &v
-		}
+		rd.instance = &v
 	case backstopKindConfig:
-		// Immutable once cached (storage.rs get_pool_backstop_config), so an archived entry's value is still the configuration.
 		if cfg, err := decodeBLNTBackstopConfig(v); err == nil {
 			rd.config = cfg
 		}
 	default:
 		b, err := decodeBackstopBalance(v)
-		if archived || err != nil {
+		if err != nil {
 			rd.unusable[ref.asset] = true
 			return
 		}
-		rd.balances[ref.asset] = &b
+		rd.balances[ref.asset], rd.archived[ref.asset], rd.ledgers[ref.asset] = &b, archived, ledger
 	}
 }
 
@@ -304,15 +315,6 @@ func instanceAddress(v xdr.ScVal, key string) string {
 		}
 	}
 	return ""
-}
-
-// liveContractData is contractData without the TTL-archived entries.
-func (r *ExplorerReader) liveContractData(ctx context.Context, keys []string) (map[string]xdr.ScVal, error) {
-	vals, archived, err := r.contractData(ctx, keys)
-	for k := range archived {
-		delete(vals, k)
-	}
-	return vals, err
 }
 
 // contractDataVersionQuery is blendReserveStateQuery that also returns a removed key's winning row (empty entry_xdr), so the

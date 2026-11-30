@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -327,8 +328,7 @@ func TestScanBlendReserveParts_UndecodableEntryIsSkippedNotFatal(t *testing.T) {
 	if len(byAsset) != 0 {
 		t.Errorf("byAsset = %v, want the reserve reported absent", byAsset)
 	}
-	// The counter is the caller's, once the TTL check rules the entry out as archived
-	// (TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived).
+	// The counter is the caller's (TestBlendPoolReserves_UndecodableEntryIsADecodeFailure).
 	if !reflect.DeepEqual(undecoded, []string{blendTestResDataKey}) {
 		t.Errorf("undecoded = %v, want the reserve's key named as a decode failure", undecoded)
 	}
@@ -358,17 +358,17 @@ func TestScanBlendReserveParts_ResConfigIsStrict(t *testing.T) {
 	}
 }
 
-// TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived: an entry past its TTL is archived whether or not it decodes, and an
-// archived entry is not a decode failure, so it does not count toward the undecodable alert; a live undecodable entry still does.
-func TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived(t *testing.T) {
+// TestBlendPoolReserves_UndecodableEntryIsADecodeFailure: archived values are served, so an entry that does not decode is a decoder
+// failure whatever its TTL or the instance's, and every one counts toward the undecodable alert.
+func TestBlendPoolReserves_UndecodableEntryIsADecodeFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		verdicts  map[string]TTLLiveness
 		want      string
 		wantCount float64
 	}{
-		{"entry archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, ReserveArchived, 0},
-		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, ReserveArchived, 0},
+		{"entry archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, ReserveDecodeFailed, 1},
+		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, ReserveDecodeFailed, 1},
 		{"entry live", map[string]TTLLiveness{blendTestResDataKey: TTLLive}, ReserveDecodeFailed, 1},
 		{"entry TTL unknown", nil, ReserveDecodeFailed, 1},
 	} {
@@ -396,6 +396,87 @@ func TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived(t *testing.T) {
 	}
 }
 
+// TestBlendPoolReserves_ArchivedEntryServesItsLastWrite: an archived entry cannot change until a restore rewrites it, so the
+// reserve is served from its last write with the same amounts and APR inputs, marked Archived, and is not unavailable; a live or
+// unknown TTL leaves it unmarked.
+func TestBlendPoolReserves_ArchivedEntryServesItsLastWrite(t *testing.T) {
+	cfgKey, err := poolDataKeyXDR(mustContractID(t, blendTestPool), "ResConfig", mustContractID(t, blendTestAssetSAC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := decodeLakeReserveConfig(mustValue(t, histResConfig(t, 9_000_000)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := [][]any{
+		{blendTestInstanceKeyPersistent, atLedger(t, poolInstanceEntry(t), 100)},
+		{blendTestResDataKey, atLedger(t, histResData(t, histBRate, histDRate, histBSupply, histDSupply), 200)},
+		{cfgKey, atLedger(t, histResConfig(t, 9_000_000), 150)},
+	}
+	for _, tc := range []struct {
+		name                       string
+		verdicts                   map[string]TTLLiveness
+		wantArchived, wantInstArch bool
+		wantEntries                []string
+		wantLedger                 uint32 // the oldest archived entry's last write
+	}{
+		{"live", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLLive, blendTestResDataKey: TTLLive, cfgKey: TTLLive}, false, false, nil, 0},
+		{"ttl unknown", nil, false, false, nil, 0},
+		{"ResData archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, true, false, []string{ArchivedReserveData}, 200},
+		{"ResConfig archived", map[string]TTLLiveness{cfgKey: TTLArchived}, true, false, []string{ArchivedReserveConfig}, 150},
+		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, true, true, []string{ArchivedPoolInstance}, 100},
+		{
+			"ResData and instance archived",
+			map[string]TTLLiveness{blendTestResDataKey: TTLArchived, blendTestInstanceKeyPersistent: TTLArchived},
+			true, true,
+			[]string{ArchivedReserveData, ArchivedPoolInstance},
+			100,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &stubConn{respond: func(string) (driver.Rows, error) { return &stubRows{data: rows}, nil }}
+			r := &ExplorerReader{conn: conn, ttlVerdicts: fixedTTLCache(tc.verdicts)}
+			st, err := r.BlendPoolReserves(t.Context(), blendTestPool, blend.PoolV2, []string{blendTestAssetSAC},
+				map[string]blend.ReserveConfig{blendTestAssetSAC: cfg})
+			if err != nil {
+				t.Fatalf("BlendPoolReserves: %v", err)
+			}
+			if len(st.Reserves) != 1 || len(st.Unavailable) != 0 {
+				t.Fatalf("reserves=%+v unavailable=%v, want the reserve served", st.Reserves, st.Unavailable)
+			}
+			res := st.Reserves[0]
+			if res.Archived != tc.wantArchived || res.Ledger != 200 || res.LakeConfig == nil || res.ConfigLedger != 150 {
+				t.Errorf("archived=%v ledger=%d lakeConfig=%v configLedger=%d, want archived=%v at 200 with the config at 150",
+					res.Archived, res.Ledger, res.LakeConfig, res.ConfigLedger, tc.wantArchived)
+			}
+			if !slices.Equal(res.ArchivedEntries, tc.wantEntries) || res.ArchivedLedger != tc.wantLedger {
+				t.Errorf("archived entries %v at %d, want %v at %d", res.ArchivedEntries, res.ArchivedLedger, tc.wantEntries, tc.wantLedger)
+			}
+			if !res.Metrics.HasAPR || res.Metrics.SuppliedUnderlying.Cmp(res.Data.SuppliedUnderlying()) != 0 || res.Metrics.SuppliedUnderlying.Sign() <= 0 {
+				t.Errorf("metrics = %+v, want the stored state's amounts and APR", res.Metrics)
+			}
+			if st.Instance == nil || st.Instance.Archived != tc.wantInstArch || st.Instance.Ledger != 100 {
+				t.Errorf("instance = %+v, want archived=%v at ledger 100", st.Instance, tc.wantInstArch)
+			}
+		})
+	}
+}
+
+// atLedger sets a base64 LedgerEntry's last-modified ledger.
+func atLedger(t *testing.T, b64 string, ledger uint32) string {
+	t.Helper()
+	var e xdr.LedgerEntry
+	if err := xdr.SafeUnmarshalBase64(b64, &e); err != nil {
+		t.Fatal(err)
+	}
+	e.LastModifiedLedgerSeq = xdr.Uint32(ledger)
+	out, err := xdr.MarshalBase64(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // TestScanBlendReserveParts_TruncatedStreamIsAnError: unlike a single bad row, a truncated stream may be
 // missing reserves for reasons unrelated to capture. Reporting them absent would present a partially read
 // pool as fully read.
@@ -407,7 +488,7 @@ func TestScanBlendReserveParts_TruncatedStreamIsAnError(t *testing.T) {
 	}
 }
 
-// blendDropFixture is the scan dropArchivedBlendReserves operates on: a two-reserve pool whose instance entry and ResConfig
+// blendDropFixture is the scan archivedBlendEntries operates on: a two-reserve pool whose instance entry and ResConfig
 // entries also came back.
 func blendDropFixture() (reserveParts, map[string]keyRef) {
 	const (
@@ -432,7 +513,7 @@ func blendDropFixture() (reserveParts, map[string]keyRef) {
 	return parts, refs
 }
 
-// fixedTTLCache is a verdict cache wired to a canned answer, so the drop
+// fixedTTLCache is a verdict cache wired to a canned answer, so the archival
 // RULES can be tested without a ClickHouse server.
 func fixedTTLCache(verdicts map[string]TTLLiveness) *ttlLivenessCache {
 	c := newTTLLivenessCache(func(_ context.Context, keys []string) (map[string]TTLLiveness, error) {
@@ -445,65 +526,56 @@ func fixedTTLCache(verdicts map[string]TTLLiveness) *ttlLivenessCache {
 	return c
 }
 
-// TestDropArchivedBlendReserves_DropsOnlyPositivelyArchived pins fail-open: a reserve is dropped only
-// on a positively lapsed TTL; TTLUnknown keeps it, as under-reporting liquidity is as wrong as phantom.
-func TestDropArchivedBlendReserves_DropsOnlyPositivelyArchived(t *testing.T) {
+// TestArchivedBlendEntries_MarksOnlyPositivelyArchived pins fail-open: a reserve is archived only on a positively lapsed TTL of
+// its ResData or ResConfig; TTLUnknown is live. Nothing is removed from the read: archived state is served, marked.
+func TestArchivedBlendEntries_MarksOnlyPositivelyArchived(t *testing.T) {
 	parts, refs := blendDropFixture()
-	data := parts.data
 	cache := fixedTTLCache(map[string]TTLLiveness{
 		"resdata-key-a":   TTLArchived,
-		"resdata-key-b":   TTLUnknown, // unresolved — must be KEPT
-		"resconfig-key-b": TTLArchived,
+		"resdata-key-b":   TTLUnknown,
+		"resconfig-key-b": TTLLive,
 		"instance-key":    TTLLive,
 	})
-	if _, _, err := dropArchivedBlendReserves(t.Context(), cache, parts, refs); err != nil {
-		t.Fatalf("dropArchivedBlendReserves: %v", err)
+	arch, err := archivedBlendEntries(t.Context(), cache, parts, refs)
+	if err != nil {
+		t.Fatalf("archivedBlendEntries: %v", err)
 	}
-	if _, present := parts.configs["assetB"]; present {
-		t.Error("assetB's archived ResConfig survived: an evicted config would value positions as current")
+	if arch.instance || !arch.resData["assetA"] || arch.resData["assetB"] || len(arch.resConfig) != 0 {
+		t.Errorf("archival = %+v, want only assetA archived", arch)
 	}
-	if _, present := parts.configs["assetA"]; !present {
-		t.Error("assetA's ResConfig was dropped with no archived verdict of its own")
-	}
-	if _, present := data["assetA"]; present {
-		t.Error("assetA survived a positively-ARCHIVED verdict — its last-known reserves would be priced as current liquidity")
-	}
-	if _, present := data["assetB"]; !present {
-		t.Error("assetB was dropped on a TTLUnknown verdict — the filter must fail OPEN; only a parsed, lapsed liveUntilLedgerSeq justifies exclusion")
+	if len(parts.data) != 2 || len(parts.configs) != 2 {
+		t.Errorf("data=%v configs=%v, want every entry kept", parts.data, parts.configs)
 	}
 }
 
-// TestDropArchivedBlendReserves_ArchivedInstanceSinksThePool — the pool
-// contract itself is no longer live ledger state, so no reserve under it can
-// be current liquidity, whatever the individual ResData TTLs say.
-func TestDropArchivedBlendReserves_ArchivedInstanceSinksThePool(t *testing.T) {
+// TestArchivedBlendEntries_ArchivedInstanceArchivesThePool: no reserve under an archived pool instance can change until it is
+// restored, whatever the reserves' own TTLs say.
+func TestArchivedBlendEntries_ArchivedInstanceArchivesThePool(t *testing.T) {
 	parts, refs := blendDropFixture()
-	data := parts.data
 	cache := fixedTTLCache(map[string]TTLLiveness{
 		"instance-key":  TTLArchived,
-		"resdata-key-a": TTLLive, // individually live, but the POOL is dead
+		"resdata-key-a": TTLLive,
 		"resdata-key-b": TTLLive,
 	})
-	archived, _, err := dropArchivedBlendReserves(t.Context(), cache, parts, refs)
-	if err != nil || !archived {
-		t.Fatalf("dropArchivedBlendReserves: archived=%v err=%v, want the instance reported archived", archived, err)
+	arch, err := archivedBlendEntries(t.Context(), cache, parts, refs)
+	if err != nil || !arch.instance {
+		t.Fatalf("archival=%+v err=%v, want the instance archived", arch, err)
 	}
-	if len(data) != 0 {
-		t.Errorf("reserves %v survived an ARCHIVED pool instance — a dead pool's reserves are not current liquidity", data)
+	if len(parts.data) != 2 {
+		t.Errorf("data = %v, want both reserves kept", parts.data)
 	}
 }
 
-// TestDropArchivedBlendReserves_NilCacheKeepsEverything — a reader built
-// without a verdict cache (every test-constructed ExplorerReader) must not
-// silently blank every pool. Nil degrades to TTLUnknown, i.e. keep.
-func TestDropArchivedBlendReserves_NilCacheKeepsEverything(t *testing.T) {
+// TestArchivedBlendEntries_NilCacheIsLive: a reader built without a verdict cache resolves every key TTLUnknown, so nothing is
+// marked archived.
+func TestArchivedBlendEntries_NilCacheIsLive(t *testing.T) {
 	parts, refs := blendDropFixture()
-	data := parts.data
-	if _, _, err := dropArchivedBlendReserves(t.Context(), nil, parts, refs); err != nil {
-		t.Fatalf("dropArchivedBlendReserves(nil cache): %v", err)
+	arch, err := archivedBlendEntries(t.Context(), nil, parts, refs)
+	if err != nil {
+		t.Fatalf("archivedBlendEntries(nil cache): %v", err)
 	}
-	if len(data) != 2 {
-		t.Errorf("data = %v, want both reserves kept — a reader with no verdict cache must fail OPEN, not drop everything", data)
+	if arch.instance || len(arch.resData)+len(arch.resConfig) != 0 {
+		t.Errorf("archival = %+v, want nothing archived", arch)
 	}
 }
 
@@ -605,6 +677,25 @@ func TestAssembleBlendReserveStates_CarriesConfig(t *testing.T) {
 	}
 }
 
+// poolInstanceEntry is blendTestPool's instance LedgerEntry, base64, holding a V2 PoolConfig.
+func poolInstanceEntry(t *testing.T) string {
+	t.Helper()
+	pid := mustContractID(t, blendTestPool)
+	entry, err := xdr.MarshalBase64(xdr.LedgerEntry{Data: xdr.LedgerEntryData{
+		Type: xdr.LedgerEntryTypeContractData,
+		ContractData: &xdr.ContractDataEntry{
+			Contract:   xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &pid},
+			Key:        xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance},
+			Durability: xdr.ContractDataDurabilityPersistent,
+			Val:        poolInstanceVal(t, v2PoolConfigMap(t)),
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entry
+}
+
 // poolInstanceVal is a pool contract instance holding Admin and a Config map with cfg's entries.
 func poolInstanceVal(t *testing.T, cfg xdr.ScMap) xdr.ScVal {
 	t.Helper()
@@ -663,19 +754,7 @@ func TestPoolInstanceFromStorage_DecodesConfigAndAdmin(t *testing.T) {
 // TestBlendPoolReserves_ServesInstanceWithoutReserves — a pool with no reserve state (none listed, or none in the lake) still
 // reports its instance config; a pool in setup status has exactly this shape.
 func TestBlendPoolReserves_ServesInstanceWithoutReserves(t *testing.T) {
-	pid := mustContractID(t, blendTestPool)
-	entry, err := xdr.MarshalBase64(xdr.LedgerEntry{Data: xdr.LedgerEntryData{
-		Type: xdr.LedgerEntryTypeContractData,
-		ContractData: &xdr.ContractDataEntry{
-			Contract:   xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &pid},
-			Key:        xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance},
-			Durability: xdr.ContractDataDurabilityPersistent,
-			Val:        poolInstanceVal(t, v2PoolConfigMap(t)),
-		},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	entry := poolInstanceEntry(t)
 	for _, assets := range [][]string{nil, {blendTestAssetSAC}} {
 		conn := &stubConn{respond: func(string) (driver.Rows, error) {
 			return &stubRows{data: [][]any{{blendTestInstanceKeyPersistent, entry}}}, nil

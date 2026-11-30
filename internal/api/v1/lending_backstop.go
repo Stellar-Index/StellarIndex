@@ -42,6 +42,10 @@ type LendingBackstopView struct {
 	ConfigDecimals    int                       `json:"config_decimals"`
 	Tiers             []LendingBackstopTierView `json:"tiers"`
 	AsOfLedger        uint32                    `json:"as_of_ledger,omitempty"`
+	// PoolInstanceArchived marks Backstop and TakeRate read from a TTL-archived pool instance, last written at
+	// PoolInstanceLastWriteLedger; both omitted otherwise.
+	PoolInstanceArchived        bool   `json:"pool_instance_archived,omitempty"`
+	PoolInstanceLastWriteLedger uint32 `json:"pool_instance_last_write_ledger,omitempty"`
 	// TotalUSD sums the valued tiers' tokens_usd; null when none is valued. LowerBound when it leaves something out, and
 	// Excluded names each: an unvalued tier, or the other leg of a Comet LP tier valued at its floor.
 	TotalUSD   *string                   `json:"total_usd"`
@@ -56,13 +60,16 @@ type LendingBackstopExcluded struct {
 	Reason string  `json:"reason"`
 }
 
-// LendingBackstopTierView is one backstop tier's PoolBalance; the amounts are null when the lake holds no live entry.
+// LendingBackstopTierView is one backstop tier's PoolBalance; the amounts are null when the lake holds no decodable entry.
 type LendingBackstopTierView struct {
 	Tier         *string  `json:"tier"` // FirstLoss | SecondLoss | ThirdLoss; null for Blend's single tier
 	Tokens       *string  `json:"tokens"`
 	Shares       *string  `json:"shares"`
 	QueuedShares *string  `json:"queued_shares"`
 	QueuedPct    *float64 `json:"queued_pct"`
+	// Archived marks amounts read from a TTL-archived entry, last written at LastWriteLedger; both omitted otherwise.
+	Archived        bool   `json:"archived,omitempty"`
+	LastWriteLedger uint32 `json:"last_write_ledger,omitempty"`
 	// BackstopAsset, BackstopToken and TakeRateWeight are a BLNT tier's configuration; null for Blend and when unread.
 	BackstopAsset  *string `json:"backstop_asset"`
 	BackstopToken  *string `json:"backstop_token"`
@@ -169,6 +176,9 @@ func fillBackstopView(view *LendingBackstopView, st clickhouse.LendingBackstopSt
 	view.Backstop = strRef(st.Instance.Backstop)
 	view.BackstopToken = nonEmptyPtr(st.Token)
 	view.TakeRate = strRef(u32String(st.Instance.Config.BstopRate))
+	if st.Instance.Archived {
+		view.PoolInstanceArchived, view.PoolInstanceLastWriteLedger = true, st.Instance.Ledger
+	}
 	for _, t := range st.Tiers {
 		tv := LendingBackstopTierView{
 			Tier: nonEmptyPtr(t.Tier), BackstopAsset: nonEmptyPtr(t.Asset), BackstopToken: nonEmptyPtr(t.Token),
@@ -177,6 +187,9 @@ func fillBackstopView(view *LendingBackstopView, st clickhouse.LendingBackstopSt
 		if b := t.Balance; b != nil {
 			tv.Tokens, tv.Shares, tv.QueuedShares = strRef(b.Tokens.String()), strRef(b.Shares.String()), strRef(b.Q4W.String())
 			tv.QueuedPct = sharePct(b.Q4W, b.Shares)
+			if t.Archived {
+				tv.Archived, tv.LastWriteLedger = true, t.Ledger
+			}
 		}
 		view.Tiers = append(view.Tiers, tv)
 	}

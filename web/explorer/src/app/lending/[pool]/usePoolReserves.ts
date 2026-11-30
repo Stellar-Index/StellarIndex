@@ -23,6 +23,8 @@ export interface ReserveRow {
   ir_mod_decimals?: number;
   backstop_credit?: string | null;
   last_update?: string | null;
+  archived?: boolean;
+  last_write_ledger?: number;
 }
 
 export interface ReservesResp {

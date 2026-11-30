@@ -45,6 +45,21 @@ func TestSummarizeReserves_UnpricedReserveIsExcluded(t *testing.T) {
 	}
 }
 
+// An archived reserve's amounts count, but its last stored rate stays out of the pool APRs, as it is not obtainable on
+// /v1/lending/rates.
+func TestSummarizeReserves_ArchivedReserveLeavesTheAPRs(t *testing.T) {
+	got := summarizeReserves(LendingPoolReservesView{Reserves: []ReserveView{
+		{SuppliedUSD: strp("100.00"), BorrowedUSD: strp("50.00"), SupplyAPR: f64p(0.02), BorrowAPR: f64p(0.10)},
+		{SuppliedUSD: strp("200.00"), BorrowedUSD: strp("100.00"), SupplyAPR: f64p(0.90), BorrowAPR: f64p(0.90), Archived: true},
+	}})
+	if got.BorrowedUSD == nil || *got.BorrowedUSD != "150.00" || got.PricedReserveCount != 2 || got.UtilizationPct == nil || *got.UtilizationPct != 50 {
+		t.Errorf("summary = %+v, want the archived reserve's amounts counted", got)
+	}
+	if got.SupplyAPR == nil || *got.SupplyAPR != 0.02 || got.BorrowAPR == nil || *got.BorrowAPR != 0.10 {
+		t.Errorf("apr = %v/%v, want only the live reserve's 0.02/0.10", got.SupplyAPR, got.BorrowAPR)
+	}
+}
+
 // No priced reserve: nulls, never zeros.
 func TestSummarizeReserves_NothingPriced(t *testing.T) {
 	got := summarizeReserves(LendingPoolReservesView{Reserves: []ReserveView{{SupplyAPR: f64p(0.1)}}})

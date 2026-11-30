@@ -289,12 +289,15 @@ func summarizeReserves(v LendingPoolReservesView) *LendingPoolSummary {
 		}
 		sup, supOK := parseUSD(r.SuppliedUSD)
 		bor, borOK := parseUSD(r.BorrowedUSD)
+		// An archived reserve's rate is its last stored one, not obtainable (/v1/lending/rates), so it stays out of the pool APRs.
 		if borOK {
 			borrowed.Add(borrowed, bor)
 			nBorrowed++
-			borrowAPR.add(bor, r.BorrowAPR)
+			if !r.Archived {
+				borrowAPR.add(bor, r.BorrowAPR)
+			}
 		}
-		if supOK {
+		if supOK && !r.Archived {
 			supplyAPR.add(sup, r.SupplyAPR)
 		}
 		if supOK && borOK {
@@ -354,7 +357,7 @@ type LendingPoolReservesView struct {
 	// price_stale — so the pool holds at least TVLUSD.
 	LowerBound bool          `json:"lower_bound"`
 	Reserves   []ReserveView `json:"reserves"`
-	// OmittedReserves are the pool's reserve assets with no decoded state in the lake; TVLUSD leaves them out.
+	// OmittedReserves are the pool's reserve assets with no servable state in the lake; TVLUSD leaves them out.
 	OmittedReserves []string `json:"omitted_reserves,omitempty"`
 	// omittedWhy maps each omitted reserve to its exclusion reason.
 	omittedWhy map[string]string
@@ -395,6 +398,11 @@ type ReserveView struct {
 	IRModDecimals  int       `json:"ir_mod_decimals"`
 	BackstopCredit *string   `json:"backstop_credit"` // underlying base units owed to the backstop
 	LastUpdate     *WireTime `json:"last_update"`
+	// Archived marks state read from TTL-archived entries (ArchivedEntries names them): their last writes, which no call can
+	// change until a restore; LastWriteLedger is the oldest archived entry's. All omitted for a live reserve.
+	Archived        bool     `json:"archived,omitempty"`
+	ArchivedEntries []string `json:"archived_entries,omitempty"`
+	LastWriteLedger uint32   `json:"last_write_ledger,omitempty"`
 	// usdExclusion names why the USD values are null when a reason finer than no_usd_value is known.
 	usdExclusion string
 }
@@ -772,6 +780,9 @@ func reserveStateView(st clickhouse.BlendReserveState) ReserveView {
 		sup := round4(st.Metrics.SupplyAPR)
 		rv.BorrowAPR = &b
 		rv.SupplyAPR = &sup
+	}
+	if st.Archived {
+		rv.Archived, rv.ArchivedEntries, rv.LastWriteLedger = true, st.ArchivedEntries, st.ArchivedLedger
 	}
 	return rv
 }
