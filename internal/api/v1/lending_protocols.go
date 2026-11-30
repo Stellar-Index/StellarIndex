@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
@@ -99,16 +100,11 @@ type LendingStatsExclusion struct {
 }
 
 // readFailed reports an exclusion caused by a failed read rather than by what the chain holds.
-func (e LendingStatsExclusion) readFailed() bool {
-	switch e.Kind {
-	case "pool_list", "pool":
-		return true
-	case "backstop":
-		return e.Reason == exclusionBackstopReadFailed || e.Reason == exclusionBackstopNoReader
-	case "token":
-		return e.Reason == exclusionTokenReadFailed
-	}
-	return false
+func (e LendingStatsExclusion) readFailed() bool { return lendingReasonDegrades(e.Reason) }
+
+// anyReadFailed reports an exclusion in ex caused by a failed read.
+func anyReadFailed(ex []LendingStatsExclusion) bool {
+	return slices.ContainsFunc(ex, LendingStatsExclusion.readFailed)
 }
 
 // protocolPoolRead is one pool's cached reserves view and its backstop read.
@@ -167,7 +163,7 @@ func (s *Server) handleLendingProtocols(w http.ResponseWriter, r *http.Request) 
 	writeEnvelope(w, Envelope{Data: b.stats, AsOf: b.asOf, Flags: flags})
 }
 
-// noteLendingDegradedCause names why a lending body is degraded: flags.Degraded only by a failed read or a lower-bound total
+// noteLendingDegradedCause names why a lending body is degraded: flags.Degraded only by a failed or partial read
 // (partial_read), and lastGood names a last-good copy's cause; a stale input is source_stale.
 func noteLendingDegradedCause(ctx context.Context, flags Flags, lastGood string) {
 	if flags.Degraded {
@@ -198,7 +194,6 @@ func (s *Server) buildLendingProtocols(ctx context.Context) (lendingProtocolsBui
 		reads[i] = s.readProtocolPool(ctx, pools[i]) // distinct indices — no mutex needed
 	})
 	out := make([]LendingProtocolStats, 0, len(lendingProtocols))
-	lowerBound := false
 	revenue, emissions := s.readProtocolRevenue(ctx, reads, blntListFailed), s.readProtocolEmissions(ctx, reads, blntListFailed)
 	for _, pt := range lendingProtocols {
 		st := LendingProtocolStats{
@@ -217,18 +212,17 @@ func (s *Server) buildLendingProtocols(ctx context.Context) (lendingProtocolsBui
 		for _, e := range st.Excluded {
 			st.LowerBound = st.LowerBound || e.Kind == "pool_list" || e.Kind == "pool" || e.Kind == "reserve"
 			st.BackstopLowerBound = st.BackstopLowerBound || e.Kind == "backstop"
-			flags.Degraded = flags.Degraded || e.readFailed()
 		}
+		flags.Degraded = flags.Degraded || anyReadFailed(st.Excluded)
 		backstopStale, backstopUnread := s.valueProtocolBackstop(ctx, &st)
 		flags.Stale = backstopStale || flags.Stale
 		flags.Degraded = backstopUnread || flags.Degraded
-		lowerBound = lowerBound || st.LowerBound
 		out = append(out, st)
 	}
-	failed := flags.Degraded || protocolBlocksDegraded(revenue, emissions)
-	flags.Degraded = failed || lowerBound
+	// A lower bound alone is a complete read of what cannot be valued: flagged on the wire, not degraded.
+	flags.Degraded = flags.Degraded || protocolBlocksDegraded(revenue, emissions)
 	b := lendingProtocolsBuild{stats: out, flags: flags, asOf: vintage.asOf()}
-	if failed {
+	if flags.Degraded {
 		return b, &lendingProtocolsPartial{build: b}
 	}
 	return b, nil

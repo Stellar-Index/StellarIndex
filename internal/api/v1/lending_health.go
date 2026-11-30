@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -163,7 +164,9 @@ func writeLendingHealth(w http.ResponseWriter, built poolTopAccounts, q healthSe
 		view.Accounts = append(view.Accounts, row.view)
 	}
 	env := Envelope{Data: view, AsOf: WireTime(q.at.UTC()), Flags: Flags{
-		Stale: q.cacheStale || built.stale, Degraded: q.noStore || built.degraded || built.unreconciled || view.Summary.LowerBound,
+		Stale: q.cacheStale || built.stale,
+		Degraded: q.noStore || built.degraded || built.unreconciled ||
+			slices.ContainsFunc(view.Summary.Excluded, func(e LendingHealthExclusion) bool { return lendingReasonDegrades(e.Reason) }),
 	}}
 	if next != "" {
 		env.Pagination = &Pagination{Next: next}

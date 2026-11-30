@@ -573,6 +573,45 @@ func TestLendingHealth_DisabledIs404(t *testing.T) {
 	}
 }
 
+// TestLendingHealth_LowerBoundAloneIsNotDegraded: an account the pool's oracle cannot price leaves a complete read's summary
+// a lower bound that is cacheable; an unreadable position, alone or beside it, is degraded and never stored.
+func TestLendingHealth_LowerBoundAloneIsNotDegraded(t *testing.T) {
+	for _, c := range []struct {
+		name                     string
+		verdict, unread, noStore bool
+	}{
+		{name: "valuation only", verdict: true},
+		{name: "read failure only", unread: true, noStore: true},
+		{name: "mixed", verdict: true, unread: true, noStore: true},
+	} {
+		b := hpSnapshot(hpPos(hpAccount(t, 1), 1000, 100))
+		if c.verdict {
+			b.health.prices[hpA] = LendingOraclePrice{Verdict: oracleagg.VerdictPriceStale}
+		}
+		if c.unread {
+			b.positions.Unreadable = 1
+		}
+		w := httptest.NewRecorder()
+		writeLendingHealth(w, hpDerived(b), healthServe{at: hpNow, limit: 10})
+		var body struct{ Data LendingPoolHealthView }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		s := body.Data.Summary
+		if !s.LowerBound || hasHealthExclusion(s, string(oracleagg.VerdictPriceStale)) != c.verdict ||
+			hasHealthExclusion(s, topAccountsReasonUnreadable) != c.unread {
+			t.Errorf("%s: summary %+v", c.name, s)
+		}
+		if got := w.Header().Get("Cache-Control") == "no-store"; got != c.noStore {
+			t.Errorf("%s: no-store = %v, want %v", c.name, got, c.noStore)
+		}
+	}
+}
+
+func hasHealthExclusion(s LendingHealthSummary, reason string) bool {
+	return slices.ContainsFunc(s.Excluded, func(e LendingHealthExclusion) bool { return e.Reason == reason })
+}
+
 // TestLendingHealth_TransientIsNoStore: a failed read on our side is served degraded and never stored; a settled verdict
 // (the chain's answer) is cacheable.
 func TestLendingHealth_TransientIsNoStore(t *testing.T) {
