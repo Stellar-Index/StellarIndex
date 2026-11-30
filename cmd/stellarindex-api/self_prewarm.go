@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
 )
 
 // selfPrewarmAdmitted reports whether authMode lets the credential-less self-prewarm through Auth; under apikey and sep10 it would 401
@@ -76,13 +78,7 @@ func selfPrewarmAssetEndpoints(ctx context.Context, logger *slog.Logger, listenA
 
 	// 60 s matches lightCadence so the readers' 1-2 minute TTLs do not lapse between cycles.
 	runPass()
-	go func() {
-		defer recoverBackgroundWorker(logger, "self-prewarm-build-set")
-		w := newBuildWarmer(logger, get)
-		if state := w.run(ctx); ctx.Err() == nil {
-			buildWarmDone(state)
-		}
-	}()
+	go runBuildWarm(ctx, logger, newBuildWarmer(logger, get).run, buildWarmDone)
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -93,6 +89,19 @@ func selfPrewarmAssetEndpoints(ctx context.Context, logger *slog.Logger, listenA
 			runPass()
 		}
 	}
+}
+
+// runBuildWarm reports run's verdict, or [v1.BuildWarmIncomplete] when run panics, so readyz never stays on running and holds the
+// deploy's wait to its cap. Nothing is reported once ctx ended: the process is stopping.
+func runBuildWarm(ctx context.Context, logger *slog.Logger, run func(context.Context) string, report func(string)) {
+	state := v1.BuildWarmIncomplete
+	defer func() {
+		if ctx.Err() == nil {
+			report(state)
+		}
+	}()
+	defer recoverBackgroundWorker(logger, "self-prewarm-build-set")
+	state = run(ctx)
 }
 
 // explorerAssetListingPaths are the /v1/assets listing reads explorer pages fire on first load (home, /assets, /rwa), copied from
