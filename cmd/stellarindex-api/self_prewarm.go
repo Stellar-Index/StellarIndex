@@ -27,8 +27,8 @@ func selfPrewarmAdmitted(authMode string) bool {
 
 // selfPrewarmAssetEndpoints GETs every [selfPrewarmPaths] path every 60 s against our own listener, warming every cache the real
 // handler touches with byte-identical arguments. After the first pass it starts the one-shot warm of the explorer build's reads
-// alongside the loop, hands its verdict ([v1.BuildWarmDone] or [v1.BuildWarmIncomplete]) to buildWarmDone and, when done, keeps
-// its short-lived reads fresh through the build that follows ([buildWarmer.rewarm]).
+// alongside the loop, hands its verdict ([v1.BuildWarmDone] or [v1.BuildWarmIncomplete]) to buildWarmDone, then keeps the asset
+// reads fresh through the build that follows ([buildWarmer.rewarm]).
 func selfPrewarmAssetEndpoints(ctx context.Context, logger *slog.Logger, listenAddr string, verifiedAssetIDs []string, buildWarmDone func(string)) {
 	// Guarded here because it runs on a detached goroutine and exercises more code than any other
 	// warmer.
