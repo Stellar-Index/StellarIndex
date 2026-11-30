@@ -78,8 +78,8 @@ func (s *Server) backstopUnitUSD(ctx context.Context, protocol, asset, token str
 }
 
 // valueBackstopView sets each tier's tokens_usd and the view's total_usd; the total is a lower bound when a tier is unvalued.
-// degraded reports a tier left unvalued by a failed price read.
-func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopView, st clickhouse.LendingBackstopState) (anyStale, degraded bool) {
+// flags.Degraded reports a tier left unvalued by a failed read; lastGood names why an LP state is a last-good copy.
+func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopView, st clickhouse.LendingBackstopState) (flags Flags, lastGood string) {
 	protocol := ""
 	if view.Protocol != nil {
 		protocol = *view.Protocol
@@ -93,7 +93,7 @@ func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopVie
 		}
 		usd, stale, failed := s.valueBackstopTier(ctx, lp, protocol, t, token, &view.Tiers[i])
 		vals = append(vals, usd)
-		anyStale, degraded = anyStale || stale, degraded || failed
+		flags.Stale, flags.Degraded = flags.Stale || stale, flags.Degraded || failed
 	}
 	sum, _ := reservesUSDSum(vals)
 	view.Excluded = backstopExcluded(view.Tiers)
@@ -101,7 +101,8 @@ func (s *Server) valueBackstopView(ctx context.Context, view *LendingBackstopVie
 	if sum != nil {
 		view.TotalUSD = strRef(usdCents(sum, view.LowerBound))
 	}
-	return anyStale || lp.flags.Stale, degraded || lp.flags.Degraded
+	flags.Stale, flags.Degraded = flags.Stale || lp.flags.Stale, flags.Degraded || lp.flags.Degraded
+	return flags, lp.lastGood
 }
 
 // backstopExcluded names what a sum of the tiers' tokens_usd leaves out: each unvalued tier, and the other leg of each LP

@@ -31,11 +31,11 @@ func TestBackstopValue_FailedPriceReadIsAReadFailureNotUnpriced(t *testing.T) {
 	st := clickhouse.LendingBackstopState{Tiers: []clickhouse.BackstopTierState{
 		{Tier: "FirstLoss", Asset: "Xlm", Token: xlmSAC, Balance: &clickhouse.BackstopBalance{Shares: big.NewInt(1), Tokens: big.NewInt(1e7), Q4W: big.NewInt(0)}},
 	}}
-	_, degraded := s.valueBackstopView(context.Background(), &view, st)
+	flags, _ := s.valueBackstopView(context.Background(), &view, st)
 	if tv := view.Tiers[0]; tv.TokensUSD != nil || strPtrOr(tv.USDReason) != exclusionPriceReadFailed {
 		t.Errorf("tier tokens_usd=%s usd_reason=%s, want null with %s", strPtrOr(tv.TokensUSD), strPtrOr(tv.USDReason), exclusionPriceReadFailed)
 	}
-	if !degraded {
+	if !flags.Degraded {
 		t.Error("a failed price read did not degrade the backstop response")
 	}
 }
@@ -51,7 +51,8 @@ func TestBackstopValue_WithheldPriceIsWithheldNotUnpriced(t *testing.T) {
 	st := clickhouse.LendingBackstopState{Tiers: []clickhouse.BackstopTierState{
 		{Tier: "FirstLoss", Asset: "Xlm", Token: xlmSAC, Balance: &clickhouse.BackstopBalance{Shares: big.NewInt(1), Tokens: big.NewInt(1e7), Q4W: big.NewInt(0)}},
 	}}
-	_, degraded := s.valueBackstopView(context.Background(), &view, st)
+	flags, _ := s.valueBackstopView(context.Background(), &view, st)
+	degraded := flags.Degraded
 	if tv := view.Tiers[0]; tv.TokensUSD != nil || tv.PriceUSD != nil || strPtrOr(tv.USDReason) != exclusionPriceWithheld {
 		t.Errorf("tier tokens_usd=%s price_usd=%s usd_reason=%s, want null with %s",
 			strPtrOr(tv.TokensUSD), strPtrOr(tv.PriceUSD), strPtrOr(tv.USDReason), exclusionPriceWithheld)
