@@ -20,6 +20,19 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.152.0] - 2026-11-30
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Changed
+
+- **api, explorer:** a stale price on the lending routes is reported on the object it values. The protocol token carries `price_stale`, and a stale-priced backstop entry is left out of `backstop_total_usd` and listed under `excluded`. The envelope's `flags.stale` is set only when the state or the cache is old or every price in the response is stale; before, one stale token price marked the whole of `/v1/lending/protocols` stale (#4528).
+- **api:** `warm` on `/v1/readyz` gains the value `incomplete`, reported when a listing did not answer or fewer than 98 % of the warm's reads returned 200 (#4529).
+
+### Fixed
+
+- **api, ci:** the post-start warm for the explorer build no longer exhausts the shared fill slots and reports `done` on a failed run. Fill-backed reads use two lanes, failed reads are retried within a 15-minute budget, and the warm's own requests are exempt from the anonymous rate limit through a per-process token (#4529).
+
 ## [v0.151.0] - 2026-11-30
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -115,21 +128,4 @@ Tested against Stellar protocol 27. Migration 0242 adds one new empty table, `or
 - **api:** a not-found coins refresh is a result, not an error. A Soroban wrapper that stopped trading left `asset_volume_24h`, the refresh got `sql.ErrNoRows`, counted `refresh_error` and kept serving the departed row, adding its last 24 h volume to its classic twin's figure indefinitely (driving `stellarindex_api_cache_refresh_failing{cache="coins",op="coin_by_asset"}`). The cache now holds the not-found for the TTL and returns `sql.ErrNoRows`, so callers behave as on a cold miss; a cold not-found is still uncached, other refresh errors still keep the stale value and count, a cached not-found whose refresh fails is reported stale and degraded, and a cancelled caller is served stale with a detached, uncounted refresh (#4483).
 - **api:** a caller-cancelled trailing fetch is no longer counted as a pricing-guard fail-open. On `context.Canceled` the guard logs at debug, does not increment `pricingguard_trailing_fetch_failed_total`, counts `pricingguard_degraded_total{reason="unvalidated"}` and answers unvalidated (`lowConfidence=true`; `ok=false`), so no caller can keep or publish the unchecked bucket as a guarded price; a deadline still counts as a fail-open. The price stream publisher stops before publishing once its run context is done (#4482).
 - **indexer:** the external trade retry buffer drains after the sink workers. On SIGTERM the buffer ran its final pass while workers were still handing it rows, found it empty, and the lane abandoned rows without a write attempt (4 coinbase fills lost on a restart with Postgres healthy). The final pass now runs after every worker has returned, under a fresh context ending inside `ShutdownDeadline`, retrying with capped backoff; only rows that cannot be written by then are abandoned, with the existing log and `stellarindex_sink_undrained_rows_total`. The abandon error no longer points operators to `backfill-external`, which writes candles and cannot restore fills (#4479).
-
-## [v0.147.0] - 2026-11-28
-
-Tested against Stellar protocol 27. No migration (schema version stays 241). No `pkg/*` break. No ClickHouse DDL change. Operator step after deploy: the scoped lending-state walk for the three Comet pools (see Added). New config section `[lending_health]` (`enabled = false` by default; role variable `stellarindex_lending_health_enabled`). API: new route `GET /v1/lending/pools/{pool}/health`, which answers 404 `lending-health-not-enabled` until the flag is set. One new ticket alert, `stellarindex_lending_health_fill_failing` (346 ticket rules).
-
-### Added
-
-- **api:** `GET /v1/lending/pools/{pool}/health` (off by default) serves per-account health factors for a Blend pool, computed on read and priced only on the pool's own oracle at one ledger. An account is called `liquidatable` only when every reserve it holds has an oracle price no older than 24 h, no user-liquidation auction entry exists for it, it is not the pool or its backstop, and the class is the same at both ends of an interest-accrual bound; otherwise it is `healthy`, `bad_debt`, `in_auction`, `liquidation_exempt`, `indeterminate` or `unpriced` with a named reason. Reserve config, reserve state, positions, auctions and the pool instance are read from ledger entries, and anything modified after the evaluation ledger is `state_newer`. Totals cover priced accounts only and are lower bounds naming what is excluded. A present auction entry always counts as live, so an expired auction can keep an account `in_auction` but never makes it `liquidatable`. BLNT pools answer `health_formula_unverified`; V1 accounts with pending interest are `accrual_unbounded`. Pages are cut from one cached view per fill; the cursor carries the view's ledger and `view_changed` says when two pages came from different ledgers (#4473).
-- **api:** pool reserves can be priced on the pool's own oracle. For the two audited `oracle-aggregator` programs (v2.0.0 and v1.0.0, byte-identical to upstream releases) the adapter's `lastprice` is reproduced from its on-chain config and the Reflector feed rows already ingested, cross-checked against the feed's own on-chain round history. Every case where the contract would return nothing is a named verdict (`oracle_price_stale`, `oracle_deviation`, `oracle_feed_incomplete`, `oracle_state_newer`, `oracle_unsupported`, …), never an older or market price. Used only by the health route (#4471).
-- **blend:** `docs/protocols/blend.md` gains a "Yields" section pinning every yield definition to upstream source, and `internal/sources/blend` gains exact realised-rate math (`RealisedAPR`, `ComposeNetYield`, `Rankable`). A realised rate is the growth of the on-chain claim between two accruals; a rate too coarse for its window returns `ErrLowResolution`, and a reserve that is frozen, fully utilised or carrying backstop-held liabilities is not rankable. Nothing serves it yet (#4474).
-- **ops:** the lending-state history now also records the three Comet pools whose LP shares the Blend and BLNT backstops hold (record balances and weights, total LP supply, instance), gated on the audited pool contracts and WASM hashes, and a new pure package values those shares in integers: a floor that uses the pool's own two-step exit rounding, so it is never above what the shares redeem for in the quote token; an implied and a marked value flagged approximate; a daily lower median. A pool worth less than one base unit is `0` with `lp_value_below_precision`. `ch-entry-history -lending-only -from N -lending-contract C,…` re-walks only the named contracts' keys without moving the watermark or arming the interest redo; history for the new keys needs that scoped walk once per host (runbook in `deploy/clickhouse/lending_state.sql`), and the reader refuses with `ErrCometPoolNotWalked` until it has run. Nothing serves these values yet (#4476).
-- **explorer:** the Blend and BLNT protocol pages show a token emissions panel from `/v1/lending/protocols`: one row per stream (never summed), a USD / token toggle, "at least" for lower bounds and the reason in words for a figure that is withheld (#4472).
-- **monitoring:** `stellarindex_lending_health_fill_failing` (ticket) fires on sustained failures to read a pool's positions for the health route (#4473).
-
-### Fixed
-
-- **monitoring:** `stellarindex_textfile_producer_stale` no longer fires for the weekly lending-interest proof job's textfile, which has its own 8-day alert. A new lint fails when a timer that runs less often than daily is not declared beside the rule (#4470).
 
