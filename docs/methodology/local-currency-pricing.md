@@ -81,7 +81,8 @@ The two legs have different clocks, and this matters:
   ECB rate fixed on Friday serves until Monday's fix). After 124 hours
   without a newer rate the price is withheld (`errors/price-withheld`,
   "FX leg unavailable") rather than composed from a stale or a live
-  rate. `/v1/price/tip` converts at the live rate instead.
+  rate. `/v1/price/tip` converts at the newest daily rate already
+  binding, without the 3-hour lag, and labels it the same way.
 
 `observed_at` on the response is the USD leg's timestamp — the market
 observation the price derives from. The FX side is on the row itself:
@@ -99,7 +100,9 @@ rate is for. `fx_rate_kind` is `reference`, `peg` or
 `fx_confidence: disputed` marks a currency whose published rates
 disagree materially; treat its local-currency price as indicative.
 `flags.stale` is set when the USD leg is stale, or when the rate's next
-publication is more than 6 hours overdue on its publisher's calendar.
+publication is more than 6 hours overdue on its publisher's calendar
+(TARGET business days for the ECB, weekdays for another central bank,
+every day for the blend).
 A deployment still on the hourly series binds an hourly close instead
 (`fx_resolution: hourly`, no value-date fields), stale when it trails
 its bind point by more than 4 hours outside the weekend close.

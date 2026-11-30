@@ -369,6 +369,47 @@ func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
 	}
 }
 
+// TestRederiveFXQuotes_RollbackServesTheRederivedHistory pins the rollback boundary: after a re-derive is applied, setting
+// forex.primary back to massive serves the re-derived rows for the buckets it overwrote (the hourly values exist only in
+// fx_quotes_archive), and the hourly values for buckets it left alone.
+func TestRederiveFXQuotes_RollbackServesTheRederivedHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+
+	d1, d2 := time.Date(2020, 4, 1, 0, 0, 0, 0, time.UTC), time.Date(2020, 4, 2, 0, 0, 0, 0, time.UTC)
+	if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{
+		{Bucket: d1, Ticker: "EUR", RateUSD: 0.9, Source: "massive"},
+		{Bucket: d2, Ticker: "EUR", RateUSD: 0.8, Source: "massive"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.SetDeriveGeneration(1_700_000_000)
+	run := timescale.FXRederiveOptions{Run: "sha256:rollback", DecompressChunks: true}
+	if _, err := store.RederiveFXQuotes(ctx, run, []timescale.FXQuoteText{
+		{Bucket: d1, Ticker: "EUR", RateUSD: "0.91", Source: forex.HistoricalSource},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.UseForexPrimary(config.ForexPrimaryMassive, time.Time{})
+	got, err := store.ListFXHistory(ctx, "EUR", d1, d2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := map[time.Time]string{}
+	for _, q := range got {
+		served[q.Bucket.UTC()] = q.RateUSDText + "/" + q.Source
+	}
+	if served[d1] != "0.91/"+forex.HistoricalSource || served[d2] != "0.8/massive" {
+		t.Errorf("after rollback served %v; want d1 re-derived, d2 the hourly value", served)
+	}
+	var archived string
+	if err := db.QueryRowContext(ctx, `SELECT rate_usd::text FROM fx_quotes_archive WHERE ticker = 'EUR' AND bucket = $1 AND archive_run = $2`,
+		d1, run.Run).Scan(&archived); err != nil || archived != "0.9" {
+		t.Errorf("archive holds %q (err %v), want the hourly 0.9", archived, err)
+	}
+}
+
 // TestRederiveFXQuotes_ResumesOverCompressedChunks: a run over compressed chunks refuses unless allowed to decompress; a run
 // stopped after its first commit, with a later original already archived, resumes to the right rows with every original
 // archived exactly once, the chunks recompressed and the compression policy scheduled again.
