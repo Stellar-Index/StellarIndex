@@ -64,8 +64,8 @@ var testBuildReads = []string{
 }
 
 // fakeAPI answers each path from a script: the i-th ask of a path gets script[path][i] (the last entry repeats), where an entry is
-// a status (body: the listing rows for a listing path) or a literal body served 200. Unscripted paths answer 200, except /v1/pools
-// under fillFor, which models the markets cache: a cold ask starts a fill lasting fillFor and answers 503 (the request gave up),
+// a status (body: the listing rows for a listing path) or a literal body served 200. Unscripted paths answer 200, except fill-backed
+// ones (/v1/pools, the /v1/markets listing) under fillFor, which models the markets cache: a cold ask starts a fill lasting fillFor and answers 503 (the request gave up),
 // an ask during it joins it (503), an ask after it answers 200.
 type fakeAPI struct {
 	mu      sync.Mutex
@@ -89,7 +89,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var entry any = http.StatusOK
 	if len(entries) > 0 {
 		entry = entries[min(n, len(entries)-1)]
-	} else if f.fillFor > 0 && strings.HasPrefix(path, "/v1/pools") {
+	} else if f.fillFor > 0 && fillBacked(path) {
 		entry = f.fillLocked(path)
 	}
 	f.mu.Unlock()
@@ -201,7 +201,8 @@ func TestBuildWarmer_WarmsEveryBuildRead(t *testing.T) {
 	}
 }
 
-// TestBuildWarmer_HoldsAtMostTwoFills: a cold /v1/pools fill outlives its request (503 at once, filled 30 s later). The warm
+// TestBuildWarmer_HoldsAtMostTwoFills: a cold /v1/pools or /v1/markets fill outlives its request (503 at once, filled 30 s
+// later), the markets listing's included. The warm
 // re-asks the same path until it fills rather than starting another, so it never has more than two fills running and leaves the
 // rest of the markets cache's six fill slots to real clients.
 func TestBuildWarmer_HoldsAtMostTwoFills(t *testing.T) {

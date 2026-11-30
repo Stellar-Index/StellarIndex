@@ -259,11 +259,28 @@ func (w *buildWarmer) ask(path string) (int, time.Duration) {
 }
 
 // listing reads one listing until it answers 200 with rows, or with no rows [buildWarmEmptyListingTries] times (legitimately
-// empty), or the deadline passes; ok reports it answered.
+// empty), or the deadline passes; ok reports it answered. It asks within the lane caps and, like a fill-backed read, keeps its lane
+// across re-asks for up to [buildWarmFillHold], so the fill a refused ask started counts against them.
 func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Time) (buildWarmListing, bool) {
+	fill, held, heldSince := fillBacked(path), false, time.Time{}
+	defer func() {
+		if held {
+			w.release(fill)
+		}
+	}()
 	backoff, empty := buildWarmBackoffMin, 0
 	for attempt := 1; ; attempt++ {
+		if !held {
+			if !w.acquire(ctx, fill) {
+				return nil, false
+			}
+			held, heldSince = true, w.now()
+		}
 		rows, code, answered, wait := w.readListing(path)
+		if answered || w.now().Sub(heldSince) >= buildWarmFillHold {
+			w.release(fill)
+			held = false
+		}
 		if len(rows) > 0 {
 			return rows, true
 		}
