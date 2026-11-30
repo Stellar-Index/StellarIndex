@@ -221,7 +221,7 @@ func TestBuildRewarm_StopsOnCancel(t *testing.T) {
 	})
 	w.rewarmEnd = time.Now().Add(time.Hour)
 	w.rewarms = []rewarmReads{{
-		name: "asset_detail", listingKey: "assetListing", template: "assetDetail",
+		name: "asset_detail", listingKey: "assetListing", template: "assetDetail", lanes: w.lanes,
 		period: 10 * time.Millisecond, bound: v1.AssetDetailCacheTTL, rows: buildWarmListing{{AssetID: "native"}},
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -240,6 +240,72 @@ func TestBuildRewarm_StopsOnCancel(t *testing.T) {
 	srv.Close()
 	transport.CloseIdleConnections()
 	goleak.VerifyNone(t, ignore)
+}
+
+// TestBuildRewarm_SlowChartsDoNotDelayAssetCycles: the chart re-warm reads on its own single lane, so while every chart read
+// hangs the asset-detail cycles keep running on theirs.
+func TestBuildRewarm_SlowChartsDoNotDelayAssetCycles(t *testing.T) {
+	const assetCycles = 5
+	var (
+		mu                      sync.Mutex
+		assetAsks, chartsActive int
+		chartsMax               int
+	)
+	release, assetsDone := make(chan struct{}), make(chan struct{})
+	assetRows := make(buildWarmListing, 3)
+	for i := range assetRows {
+		assetRows[i].AssetID = fmt.Sprintf("A%d", i)
+	}
+	pairRows := make(buildWarmListing, 2*buildWarmLanes)
+	for i := range pairRows {
+		pairRows[i].Base, pairRows[i].Quote = fmt.Sprintf("B%d", i), "fiat:USD"
+	}
+	w := newBuildWarmer(slog.New(slog.DiscardHandler), func(path string) *http.Response {
+		if strings.HasPrefix(path, "/v1/chart") {
+			mu.Lock()
+			chartsActive++
+			chartsMax = max(chartsMax, chartsActive)
+			mu.Unlock()
+			<-release
+			mu.Lock()
+			chartsActive--
+			mu.Unlock()
+		} else if strings.HasPrefix(path, "/v1/assets") {
+			mu.Lock()
+			if assetAsks++; assetAsks == assetCycles*(1+len(assetRows)) {
+				close(assetsDone)
+			}
+			mu.Unlock()
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}
+	})
+	w.rewarmEnd = time.Now().Add(time.Minute)
+	w.rewarms = []rewarmReads{
+		{
+			name: "asset_detail", listingKey: "assetListing", template: "assetDetail", lanes: w.lanes,
+			period: time.Millisecond, bound: v1.AssetDetailCacheTTL, rows: assetRows,
+		},
+		{
+			name: "pair_chart", listingKey: "marketListing", template: "pairChart", lanes: w.chartLanes,
+			period: time.Millisecond, bound: buildChartRewarmPeriod, rows: pairRows,
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); w.rewarm(ctx) }()
+	select {
+	case <-assetsDone:
+	case <-time.After(10 * time.Second):
+		t.Error("asset cycles stalled behind hanging chart reads")
+	}
+	cancel()
+	close(release)
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if chartsMax != 1 {
+		t.Errorf("%d chart reads in flight at once, want the one chart lane", chartsMax)
+	}
 }
 
 // TestBuildRewarm_StaysWithinLanes: a cycle over many asset details never has more than [buildWarmLanes] reads in flight.
@@ -268,7 +334,7 @@ func TestBuildRewarm_StaysWithinLanes(t *testing.T) {
 	}
 	w.rewarmEnd = time.Now().Add(200 * time.Millisecond)
 	w.rewarms = []rewarmReads{{
-		name: "asset_detail", listingKey: "assetListing", template: "assetDetail",
+		name: "asset_detail", listingKey: "assetListing", template: "assetDetail", lanes: w.lanes,
 		period: time.Millisecond, bound: v1.AssetDetailCacheTTL, rows: rows,
 	}}
 	w.rewarm(context.Background())

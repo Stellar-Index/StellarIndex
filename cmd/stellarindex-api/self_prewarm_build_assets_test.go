@@ -314,6 +314,31 @@ func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	}
 }
 
+// TestBuildWarmer_ClientErrorIsAnsweredNotRetried: a read the API refuses for good (/v1/markets lists a pair whose chart is
+// withheld: 404; any 4xx but 408 and 429) is asked once, logged by status, and left out of the verdict's share.
+func TestBuildWarmer_ClientErrorIsAnsweredNotRetried(t *testing.T) {
+	gone, bad, limited := testBuildReads[6], testBuildReads[7], testBuildReads[0]
+	f := &fakeAPI{script: map[string][]any{
+		gone:    {http.StatusNotFound},
+		bad:     {http.StatusBadRequest},
+		limited: {http.StatusTooManyRequests, http.StatusOK},
+	}}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone {
+		t.Fatalf("state %q, want done: 6 of the 6 retryable reads answered; log:\n%s", state, logs)
+	}
+	if f.asked(gone) != 1 || f.asked(bad) != 1 {
+		t.Errorf("asked the 404 %d and the 400 %d times, want once each", f.asked(gone), f.asked(bad))
+	}
+	if f.asked(limited) != 2 {
+		t.Errorf("asked the 429 %d times, want it retried to its 200", f.asked(limited))
+	}
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=done paths=8 ok=6 client_errors=2`) ||
+		!strings.Contains(logs, `status="200=6 400=1 404=1"`) {
+		t.Errorf("client errors not logged by status:\n%s", logs)
+	}
+}
+
 // TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes: two /v1/pools reads that never answer (a scan outlasting its fill) are
 // handed back to the next pass after one fill's worth of re-asks, so the other fill-backed reads still get the lanes and the
 // verdict counts only the two.

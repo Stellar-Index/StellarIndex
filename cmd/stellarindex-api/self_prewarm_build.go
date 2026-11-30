@@ -40,6 +40,11 @@ const (
 	// six shared fill slots for up to 30 s after its request answers 503 at 8 s. A lane refused 503 re-asks the SAME path, joining
 	// that fill, before it takes another, so the warm never holds more than this many slots and leaves four to real clients.
 	buildWarmFillLanes = 2
+	// buildChartRewarmLanes is the pair-chart re-warm's own lane, apart from the asset-detail re-warm's, so a slow chart cycle
+	// never stretches an asset cycle past its TTL. One lane rebuilds 500 pairs inside the 10-minute period at up to 1.2 s a cold
+	// read (past it the cycle warns). Every entry expires at the hour close, so pair n, in listing (volume) order, is cold for n
+	// reads' time after it; past 1.8 s a read a cycle outlasts the 15-minute refresh bound and the tail lapses between rebuilds.
+	buildChartRewarmLanes = 1
 	// buildWarmFillHold bounds those re-asks: one 30 s fill budget plus margin. Past it the path's fill has ended, so a path still
 	// refused (a scan outlasting the budget) goes back to the next pass instead of pinning the lane for the whole warm.
 	buildWarmFillHold = 40 * time.Second
@@ -82,8 +87,9 @@ type buildWarmer struct {
 	now    func() time.Time
 	// sleep waits d, reporting false when ctx ended first.
 	sleep func(ctx context.Context, d time.Duration) bool
-	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by both listings' reads.
-	lanes, fillLanes chan struct{}
+	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by both listings' reads; chartLanes is
+	// [buildChartRewarmLanes].
+	lanes, fillLanes, chartLanes chan struct{}
 	// rewarmPeriod, chartRewarmPeriod and rewarmWindow are [buildRewarmPeriod], [buildChartRewarmPeriod] and [buildRewarmWindow].
 	rewarmPeriod, chartRewarmPeriod, rewarmWindow time.Duration
 	// rewarmEnd is when [buildWarmer.rewarm] stops; rewarms the reads it keeps warm, one per listing that answered.
@@ -95,6 +101,7 @@ func newBuildWarmer(logger *slog.Logger, get func(string) *http.Response) *build
 	return &buildWarmer{
 		logger: logger, get: get, budget: buildWarmBudget, now: time.Now, sleep: sleepCtx,
 		lanes: make(chan struct{}, buildWarmLanes), fillLanes: make(chan struct{}, buildWarmFillLanes),
+		chartLanes:   make(chan struct{}, buildChartRewarmLanes),
 		rewarmPeriod: buildRewarmPeriod, chartRewarmPeriod: buildChartRewarmPeriod, rewarmWindow: buildRewarmWindow,
 	}
 }
@@ -115,13 +122,14 @@ func fillBacked(path string) bool {
 	return strings.HasPrefix(path, "/v1/pools") || strings.HasPrefix(path, "/v1/markets")
 }
 
-// buildWarmPhase is one listing's outcome: whether the listing answered, and its reads' final statuses.
+// buildWarmPhase is one listing's outcome: whether the listing answered, and its reads' final statuses. clientErrors are reads
+// refused for good ([clientError]), answered and left out of the verdict's share.
 type buildWarmPhase struct {
-	listingOK   bool
-	total, ok   int
-	passes      int
-	finalCounts map[int]int
-	rows        buildWarmListing
+	listingOK               bool
+	total, ok, clientErrors int
+	passes                  int
+	finalCounts             map[int]int
+	rows                    buildWarmListing
 }
 
 // run warms both listings' reads at once and returns [v1.BuildWarmDone] when both listings answered (rows, or legitimately empty)
@@ -144,7 +152,7 @@ func (w *buildWarmer) run(ctx context.Context) string {
 		markets = w.phase(ctx, "marketListing", deadline)
 	}()
 	wg.Wait()
-	total, ok := assets.total+markets.total, assets.ok+markets.ok
+	total, ok, clientErrors := assets.total+markets.total, assets.ok+markets.ok, assets.clientErrors+markets.clientErrors
 	final := map[int]int{}
 	for _, p := range []buildWarmPhase{assets, markets} {
 		for code, n := range p.finalCounts {
@@ -152,7 +160,7 @@ func (w *buildWarmer) run(ctx context.Context) string {
 		}
 	}
 	state := v1.BuildWarmIncomplete
-	if ctx.Err() == nil && assets.listingOK && markets.listingOK && ok*100 >= buildWarmDonePercent*total {
+	if ctx.Err() == nil && assets.listingOK && markets.listingOK && ok*100 >= buildWarmDonePercent*(total-clientErrors) {
 		state = v1.BuildWarmDone
 	}
 	// The build runs after an incomplete warm too, so a listing's reads stay warm whenever it answered.
@@ -160,18 +168,18 @@ func (w *buildWarmer) run(ctx context.Context) string {
 		w.rewarmEnd = w.now().Add(w.rewarmWindow)
 		if assets.listingOK {
 			w.rewarms = append(w.rewarms, rewarmReads{
-				name: "asset_detail", listingKey: "assetListing", template: "assetDetail",
+				name: "asset_detail", listingKey: "assetListing", template: "assetDetail", lanes: w.lanes,
 				period: w.rewarmPeriod, bound: v1.AssetDetailCacheTTL, rows: assets.rows,
 			})
 		}
 		if markets.listingOK {
 			w.rewarms = append(w.rewarms, rewarmReads{
-				name: "pair_chart", listingKey: "marketListing", template: "pairChart",
+				name: "pair_chart", listingKey: "marketListing", template: "pairChart", lanes: w.chartLanes,
 				period: w.chartRewarmPeriod, aligned: true, bound: w.chartRewarmPeriod, rows: markets.rows,
 			})
 		}
 	}
-	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", ok,
+	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", ok, "client_errors", clientErrors,
 		"asset_listing_ok", assets.listingOK, "market_listing_ok", markets.listingOK,
 		"passes", max(assets.passes, markets.passes), "status", statusBreakdown(final),
 		"duration", w.now().Sub(start).Round(time.Second).String())
@@ -181,7 +189,9 @@ func (w *buildWarmer) run(ctx context.Context) string {
 // rewarmReads is one listing's re-warmed reads: its template's read for every row, re-asked each period.
 type rewarmReads struct {
 	name, listingKey, template string
-	period                     time.Duration
+	// lanes are the slots its reads take: the asset re-warm keeps the warm's, the chart re-warm its own.
+	lanes  chan struct{}
+	period time.Duration
 	// aligned starts cycles on the wall-clock multiples of period, so one starts as each bucket of that grid closes.
 	aligned bool
 	// bound is the cycle length past which entries may have lapsed.
@@ -190,7 +200,7 @@ type rewarmReads struct {
 }
 
 // rewarm runs every [rewarmReads] the warm left until [buildRewarmWindow] after it ended: the warm is one-shot, and a prewarm ask
-// rebuilds and re-stores its entry, so without it the build reads entries that lapsed after the warm. Both share the warm's lanes.
+// rebuilds and re-stores its entry, so without it the build reads entries that lapsed after the warm.
 func (w *buildWarmer) rewarm(ctx context.Context) {
 	defer recoverBackgroundWorker(w.logger, "self-prewarm-build-rewarm")
 	var wg sync.WaitGroup
@@ -225,7 +235,7 @@ func (w *buildWarmer) rewarmLoop(ctx context.Context, rr rewarmReads) {
 			break
 		}
 		start := w.now()
-		fresh, code, ok := w.rewarmListing(ctx, rr.listingKey)
+		fresh, code, ok := w.rewarmListing(ctx, rr.lanes, rr.listingKey)
 		if !ok {
 			break
 		}
@@ -234,7 +244,7 @@ func (w *buildWarmer) rewarmLoop(ctx context.Context, rr rewarmReads) {
 		}
 		counts := map[int]int{code: 1}
 		paths := buildWarmPaths(map[string]string{rr.template: explorerBuildWarmSet[rr.template]}, rows, rows)
-		for _, c := range w.pass(ctx, paths, end) {
+		for _, c := range w.pass(ctx, rr.lanes, paths, end) {
 			counts[c]++
 		}
 		for c, n := range counts {
@@ -255,20 +265,27 @@ func (w *buildWarmer) rewarmLoop(ctx context.Context, rr rewarmReads) {
 		"longest_cycle", longest.Round(time.Second).String())
 }
 
-// rewarmListing reads a listing once within the lanes: its rows when it answered, and its status; ok is false when ctx ended
+// rewarmListing reads a listing once within lanes: its rows when it answered, and its status; ok is false when ctx ended
 // before a lane freed.
-func (w *buildWarmer) rewarmListing(ctx context.Context, listingKey string) (buildWarmListing, int, bool) {
+func (w *buildWarmer) rewarmListing(ctx context.Context, lanes chan struct{}, listingKey string) (buildWarmListing, int, bool) {
 	path := explorerBuildWarmSet[listingKey]
 	fill := fillBacked(path)
-	if !w.acquire(ctx, fill) {
+	if !w.acquire(ctx, lanes, fill) {
 		return nil, 0, false
 	}
-	defer w.release(fill)
+	defer w.release(lanes, fill)
 	rows, code, _, _ := w.readListing(path)
 	return rows, code, true
 }
 
-// phase reads one listing, then asks the reads its rows fill in passes until every one answered 200 or the deadline passes.
+// clientError is a status the API will repeat for the same read: a 4xx but 408 and 429, such as the 404 for a listed pair whose
+// chart is withheld. It is answered, so never retried.
+func clientError(code int) bool {
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
+}
+
+// phase reads one listing, then asks the reads its rows fill in passes until every one answered 200 or a [clientError], or the
+// deadline passes.
 func (w *buildWarmer) phase(ctx context.Context, listingKey string, deadline time.Time) buildWarmPhase {
 	rows, listingOK := w.listing(ctx, explorerBuildWarmSet[listingKey], deadline)
 	var pending []string
@@ -281,13 +298,17 @@ func (w *buildWarmer) phase(ctx context.Context, listingKey string, deadline tim
 	backoff := buildWarmBackoffMin
 	for len(pending) > 0 && ctx.Err() == nil && w.now().Before(deadline) {
 		res.passes++
-		codes := w.pass(ctx, pending, deadline)
+		codes := w.pass(ctx, w.lanes, pending, deadline)
 		passCounts, retry := map[int]int{}, pending[:0:0]
 		for i, code := range codes {
 			passCounts[code]++
-			if code == http.StatusOK {
+			switch {
+			case code == http.StatusOK:
 				res.ok++
-			} else {
+			case clientError(code):
+				res.clientErrors++
+				res.finalCounts[code]++
+			default:
 				retry = append(retry, pending[i])
 			}
 		}
@@ -306,22 +327,22 @@ func (w *buildWarmer) phase(ctx context.Context, listingKey string, deadline tim
 
 // pass asks each path once, within the shared lane caps, and returns each path's status (0: no response, or not sent before the
 // deadline or cancellation).
-func (w *buildWarmer) pass(ctx context.Context, paths []string, deadline time.Time) []int {
+func (w *buildWarmer) pass(ctx context.Context, lanes chan struct{}, paths []string, deadline time.Time) []int {
 	codes := make([]int, len(paths))
 	var wg sync.WaitGroup
 	for i, path := range paths {
 		fill := fillBacked(path)
-		if !w.acquire(ctx, fill) {
+		if !w.acquire(ctx, lanes, fill) {
 			break
 		}
 		if !w.now().Before(deadline) {
-			w.release(fill)
+			w.release(lanes, fill)
 			break
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer w.release(fill)
+			defer w.release(lanes, fill)
 			defer recoverBackgroundWorker(w.logger, "self-prewarm-build-lane")
 			codes[i] = w.askUntilAnswered(ctx, path, fill, deadline)
 		}()
@@ -330,10 +351,10 @@ func (w *buildWarmer) pass(ctx context.Context, paths []string, deadline time.Ti
 	return codes
 }
 
-// acquire takes a lane (and a fill lane for a fill-backed read), false when ctx ended first.
-func (w *buildWarmer) acquire(ctx context.Context, fill bool) bool {
+// acquire takes one of lanes (and a fill lane for a fill-backed read), false when ctx ended first.
+func (w *buildWarmer) acquire(ctx context.Context, lanes chan struct{}, fill bool) bool {
 	select {
-	case w.lanes <- struct{}{}:
+	case lanes <- struct{}{}:
 	case <-ctx.Done():
 		return false
 	}
@@ -344,16 +365,16 @@ func (w *buildWarmer) acquire(ctx context.Context, fill bool) bool {
 	case w.fillLanes <- struct{}{}:
 		return true
 	case <-ctx.Done():
-		<-w.lanes
+		<-lanes
 		return false
 	}
 }
 
-func (w *buildWarmer) release(fill bool) {
+func (w *buildWarmer) release(lanes chan struct{}, fill bool) {
 	if fill {
 		<-w.fillLanes
 	}
-	<-w.lanes
+	<-lanes
 }
 
 // askUntilAnswered asks path and, while it is refused (429, 503, no response), holds off for Retry-After while keeping its lane.
@@ -389,20 +410,20 @@ func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Ti
 	fill, held, heldSince := fillBacked(path), false, time.Time{}
 	defer func() {
 		if held {
-			w.release(fill)
+			w.release(w.lanes, fill)
 		}
 	}()
 	backoff, empty := buildWarmBackoffMin, 0
 	for attempt := 1; ; attempt++ {
 		if !held {
-			if !w.acquire(ctx, fill) {
+			if !w.acquire(ctx, w.lanes, fill) {
 				return nil, false
 			}
 			held, heldSince = true, w.now()
 		}
 		rows, code, answered, wait := w.readListing(path)
 		if answered || w.now().Sub(heldSince) >= buildWarmFillHold {
-			w.release(fill)
+			w.release(w.lanes, fill)
 			held = false
 		}
 		if len(rows) > 0 {
