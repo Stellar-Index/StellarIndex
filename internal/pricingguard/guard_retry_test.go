@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +49,14 @@ func TestGuardServedVWAP1m_TrailingReadRetriesOnceOnDeadConnection(t *testing.T)
 	badConn := fmt.Errorf("timescale: RecentClosedVWAP1mCombined: %w", driver.ErrBadConn)
 	reset := errors.New("timescale: RecentClosedVWAP1mCombined: read tcp 10.0.0.1:5432: connection reset by peer")
 	eof := fmt.Errorf("timescale: RecentClosedVWAP1mCombined: %w", io.ErrUnexpectedEOF)
-	queryErr := fmt.Errorf("timescale: RecentClosedVWAP1mCombined: %w", &pgconn.PgError{Code: "42P01", Message: "relation does not exist"})
+	pgErr := func(code string) error {
+		return fmt.Errorf("timescale: RecentClosedVWAP1mCombined: %w", &pgconn.PgError{Code: code})
+	}
+	queryErr := pgErr("42P01")
+	pipe := fmt.Errorf("timescale: RecentClosedVWAP1mCombined: write tcp: %w", syscall.EPIPE)
+	dnsErr := fmt.Errorf("timescale: RecentClosedVWAP1mCombined: %w", &net.DNSError{Err: "no such host", Name: "db", IsNotFound: true})
+	ioTimeout := fmt.Errorf("timescale: RecentClosedVWAP1mCombined: %w",
+		&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded})
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -66,7 +76,12 @@ func TestGuardServedVWAP1m_TrailingReadRetriesOnceOnDeadConnection(t *testing.T)
 		{"bad connection once, then ok", context.Background(), []error{badConn}, 2, true, 0, 1},
 		{"connection reset once, then ok", context.Background(), []error{reset}, 2, true, 0, 1},
 		{"unexpected EOF once, then ok", context.Background(), []error{eof}, 2, true, 0, 1},
+		{"broken pipe once, then ok", context.Background(), []error{pipe}, 2, true, 0, 1},
 		{"bad connection twice", context.Background(), []error{badConn, badConn}, 2, false, 1, 0},
+		{"too many connections is not retried", context.Background(), []error{pgErr("53300")}, 1, false, 1, 0},
+		{"server starting up is not retried", context.Background(), []error{pgErr("57P03")}, 1, false, 1, 0},
+		{"DNS failure is not retried", context.Background(), []error{dnsErr}, 1, false, 1, 0},
+		{"i/o timeout is not retried", context.Background(), []error{ioTimeout}, 1, false, 1, 0},
 		{"query error is not retried", context.Background(), []error{queryErr}, 1, false, 1, 0},
 		{"deadline is not retried", context.Background(), []error{context.DeadlineExceeded}, 1, false, 1, 0},
 		{"expired context is not retried", expired, []error{badConn}, 1, false, 1, 0},

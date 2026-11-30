@@ -17,10 +17,13 @@ package pricingguard
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"log/slog"
 	"math/big"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/robuststat"
@@ -177,9 +180,15 @@ func readTrailing(ctx context.Context, path string, read func(context.Context) (
 	return rows, err
 }
 
-// deadConnection is [timescale.IsInfraError] plus the EOF a server-closed idle connection reads as.
+// deadConnection reports a stale pooled connection only. Unreachable or overloaded Postgres (53xxx, 57P03, DNS, i/o
+// timeout) is excluded: retrying those doubles connection attempts during a storm.
 func deadConnection(err error) bool {
-	return timescale.IsInfraError(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe")
 }
 
 // callerCancelled reports a trailing-fetch failure on a cancelled context: the guard answers unvalidated rather than

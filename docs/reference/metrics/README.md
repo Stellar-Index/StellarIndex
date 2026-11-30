@@ -1457,13 +1457,13 @@ Fires once per thin-market verdict served flagged because the request opted in w
 
 Counter, label `path` (`latest` | `at`).
 
-Fires once per serving-sanity guard trailing-baseline fetch that errored. The guard fails OPEN, serving the candidate unguarded. A fetch whose context was cancelled is not counted: the guard does not fail open there, it answers unvalidated (counted on `stellarindex_pricingguard_degraded_total{reason="unvalidated"}`). A deadline (ours or a caller's) is counted. A read that failed on a dead connection is retried once first, within the request's deadline; only a failed retry counts here. Correlate with the timescale readyz probe, as `stellarindex_ratelimit_fail_open_total` does with redis.
+Fires once per serving-sanity guard trailing-baseline fetch that errored. The guard fails OPEN, serving the candidate unguarded. A fetch whose context was cancelled is not counted: the guard does not fail open there, it answers unvalidated (counted on `stellarindex_pricingguard_degraded_total{reason="unvalidated"}`). A deadline (ours or a caller's) is counted. A read that failed on a dead pooled connection (bad connection, connection reset, broken pipe, EOF) is retried once first, within the request's deadline; only a failed retry counts here. Unreachable or overloaded Postgres (too many connections, starting up, DNS failure, i/o timeout) is not retried. Correlate with the timescale readyz probe, as `stellarindex_ratelimit_fail_open_total` does with redis.
 
 ### `stellarindex_pricingguard_trailing_fetch_recovered_total`
 
 Counter, label `path` (`latest` | `at`).
 
-Fires once per trailing-baseline fetch that failed on a dead database connection (bad connection, reset, broken pipe, EOF) and succeeded on the guard's single retry, so the guard was applied. Not a fail-open and not alerted. A steady rate means the pool is handing out connections the server already closed.
+Fires once per trailing-baseline fetch that failed on a dead pooled connection (bad connection, connection reset, broken pipe, EOF) and succeeded on the guard's single retry, so the guard was applied. Not a fail-open and not alerted. A steady rate means the pool is handing out connections the server already closed.
 
 ### `stellarindex_pricingguard_degraded_total`
 
