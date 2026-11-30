@@ -25591,6 +25591,21 @@ export interface operations {
                                  * @description When compute-completeness last ran for this source.
                                  */
                                 completeness_computed_at?: string;
+                                /**
+                                 * Format: int64
+                                 * @description Last ledger this source's writer committed: its projector cursor, or the ingest (ledgerstream) cursor for sources written in the ingest pass (sdex, band, soroswap-router). Absent when unmeasured.
+                                 */
+                                processed_ledger?: number;
+                                /**
+                                 * Format: int64
+                                 * @description Seconds between the response's as_of and the close time of processed_ledger (the newest landed lake ledger at or before it, so a trailing lake over-states, never under-states). Not the time since the source's last event. Absent, never 0, when unmeasured.
+                                 */
+                                live_lag_seconds?: number;
+                                /**
+                                 * @description The cursor behind processed_ledger.
+                                 * @enum {string}
+                                 */
+                                live_lag_from?: "projector" | "ingest";
                             }[];
                             /**
                              * Format: date-time
