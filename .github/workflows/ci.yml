@@ -993,6 +993,8 @@ jobs:
         # (not the constant-body /v1/healthz) must gate, and testnet and
         # futurenet must get a real /v1/assets read, not only the probe.
         run: ./scripts/ci/deploy-served-path-smoke-test.sh
+      - name: explorer dispatch waits for the API's build warm
+        run: ./scripts/ci/wait-build-warm-test.sh
       - name: Pages deploy branch label (built ref vs --branch)
         # A Cloudflare Pages deploy labelled `main` is production, so
         # every `pages deploy` job must resolve its label through
