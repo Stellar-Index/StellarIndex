@@ -398,6 +398,53 @@ func (w *Worker) refreshOnce(ctx context.Context) {
 		fixingTickers = namedTickers(w.stalePrimaryCodes, names)
 	}
 	w.appendFixings(ctx, fixingTickers, snap)
+	w.stagePendingFixings(ctx)
+}
+
+// fixingStageWindow is how long before forex.switch_at the pending primary's fx_fixings rows are written. None binds before
+// switch_at − lag ([FixingBindLag]), so no earlier bucket changes, and the bucket ending at switch_at binds a row already stored.
+const fixingStageWindow = 24 * time.Hour
+
+// stagePendingFixings writes the pending primary's fixing candidates in the window before its switch, so the first buckets after
+// the switch do not wait on the first post-switch cycle. It touches no served state, gauge or disagreement flag of the current
+// primary.
+func (w *Worker) stagePendingFixings(ctx context.Context) {
+	if w.pending == nil || w.fixingWriter == nil || w.pendingAt.Sub(w.clock()) > fixingStageWindow {
+		return
+	}
+	names, err := w.pending.CurrencyNames(ctx)
+	if err != nil {
+		w.logger.Warn("forex: staging the pending primary's fixings: names fetch failed", "err", err)
+		return
+	}
+	codes := make([]string, 0, len(names))
+	for code := range names {
+		codes = append(codes, code)
+	}
+	now := w.clock().UTC()
+	staged := 0
+	for _, ticker := range namedTickers(codes, names) {
+		if ctx.Err() != nil {
+			return
+		}
+		accepted, _, err := w.pending.FixingCandidates(ctx, ticker, now)
+		if err != nil {
+			w.logger.Warn("forex: staging the pending primary's fixings failed", "ticker", ticker, "err", err)
+			if IsRateLimited(err) {
+				return
+			}
+			continue
+		}
+		if len(accepted) == 0 {
+			continue
+		}
+		if err := w.fixingWriter.InsertFXFixingBatch(ctx, accepted); err != nil {
+			w.logger.Warn("forex: staging the pending primary's fixings: insert failed", "ticker", ticker, "err", err)
+			continue
+		}
+		staged += len(accepted)
+	}
+	w.logger.Info("forex: staged the pending primary's fixings", "primary", w.pending.Name(), "switch_at", w.pendingAt, "bars", staged)
 }
 
 // maxHeldRateAge bounds how long [servedSnapshot] serves a rate no refresh has re-confirmed; it mirrors fxQuotesSnapLookback in

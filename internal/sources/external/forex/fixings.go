@@ -27,6 +27,12 @@ const (
 	// fixing only once it ended at least this long ago.
 	FixingSettle = 5 * time.Minute
 
+	// FixingBindLag is timescale.FXFixingLag: a bucket ending at E binds the row effective at or before E − lag.
+	FixingBindLag = 3 * time.Hour
+
+	// fixingMaxSettle is timescale.FXMaxSettle: the latest binds_at fx_fixings accepts is bar_end plus this.
+	fixingMaxSettle = 72 * time.Hour
+
 	// fixingLiveWindow is how far back each live cycle re-offers bars, so
 	// a missed tick or a vendor late-fill still lands.
 	fixingLiveWindow = 48 * time.Hour

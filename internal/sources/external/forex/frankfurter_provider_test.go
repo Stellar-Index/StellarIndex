@@ -87,6 +87,30 @@ func newTestFrankfurter(t *testing.T, now time.Time, switchAt time.Time) (*Frank
 	return p, writer, &hits
 }
 
+// TestFrankfurterProvider_SwitchClampStaysInsideTheBindsAtWindow: at a switch three days after a fix, the clamped binds_at of
+// that fix would break fx_fixings' binds_at <= bar_end + 72 h check and fail the ticker's whole batch; it is left out, and every
+// candidate of every ticker stays inside the window.
+func TestFrankfurterProvider_SwitchClampStaysInsideTheBindsAtWindow(t *testing.T) {
+	t.Parallel()
+	switchAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	p, _, _ := newTestFrankfurter(t, switchAt.Add(time.Hour), switchAt)
+	eur, _, err := p.FixingCandidates(context.Background(), "EUR", switchAt.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eur) != 1 || !eur[0].BarEnd.Equal(time.Date(2026, 11, 27, 16, 0, 0, 0, time.UTC)) || !eur[0].BindsAt.Equal(switchAt.Add(-FixingBindLag)) {
+		t.Errorf("EUR candidates = %+v, want only the 27th's fix, binding from switch_at less the lag", eur)
+	}
+	for _, ticker := range []string{"EUR", "GBP", "HKD", "KYD", "LBP", "MOP"} {
+		bars, _, _ := p.FixingCandidates(context.Background(), ticker, switchAt.Add(time.Hour))
+		for _, b := range bars {
+			if b.BindsAt.Before(b.BarStart) || b.BindsAt.After(b.BarEnd.Add(72*time.Hour)) {
+				t.Errorf("%s bar %v-%v binds at %v, outside fx_fixings' window", ticker, b.BarStart, b.BarEnd, b.BindsAt)
+			}
+		}
+	}
+}
+
 func TestFrankfurterProvider_LatestResolvesUnderPolicy(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -128,8 +152,9 @@ func TestFrankfurterProvider_DailyFixingSchedule(t *testing.T) {
 	if err != nil || len(eur) != 2 {
 		t.Fatalf("EUR candidates = %+v, %v; want the two ECB dates", eur, err)
 	}
-	// 1/1.0975 has no finite decimal: 12 places. The 26th's fix predates the switch, so it binds at the switch.
-	if b := eur[0]; b.CloseText != "0.911161731207" || !b.BarEnd.Equal(day(26, 16)) || !b.BindsAt.Equal(switchAt) ||
+	// 1/1.0975 has no finite decimal: 12 places. The 26th's fix predates the switch, so it binds from the bucket ending at the
+	// switch: switch_at less the fixing lag.
+	if b := eur[0]; b.CloseText != "0.911161731207" || !b.BarEnd.Equal(day(26, 16)) || !b.BindsAt.Equal(switchAt.Add(-FixingBindLag)) ||
 		b.Provider != "ECB" || b.Source != FrankfurterSource || b.Grain != GrainDay {
 		t.Errorf("EUR 26th = %+v", b)
 	}
