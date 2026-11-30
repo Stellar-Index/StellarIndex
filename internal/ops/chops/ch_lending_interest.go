@@ -8,7 +8,9 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -217,27 +219,25 @@ func (r lendingRun) deriveInterest(ctx context.Context, log io.Writer, wm uint32
 }
 
 // bringUpPools backfills each pool below the watermark up to it, as -interest-pool does, so the shared advance (which
-// refuses while any pool is uncovered) can follow. The timer's pass brings each up at most lendingInterestTimerBacklog
-// ledgers a run and reports covered false until they reach the watermark; any failure stops the run.
+// refuses while any pool is uncovered) can follow. The timer's pass shares one lendingInterestTimerBacklog budget across
+// the pools, in pool order, and reports covered false while a pool it cut short is still below; a pool run in full yet
+// still below, or any failure, stops the run.
 func (r lendingRun) bringUpPools(ctx context.Context, log io.Writer, wm uint32, hb *opsutil.JobHeartbeat,
 	gaps []clickhouse.LendingInterestPoolGap, pools []clickhouse.LendingContract,
 ) (bool, error) {
-	clipped := false
+	gaps = slices.SortedFunc(slices.Values(gaps), func(a, b clickhouse.LendingInterestPoolGap) int { return strings.Compare(a.Pool, b.Pool) })
+	var budget *uint32
+	if r.timerInterest() {
+		b := uint32(lendingInterestTimerBacklog)
+		budget = &b
+	}
+	cut := map[string]bool{}
 	for _, g := range gaps {
-		rp := r
-		rp.interest.pool = g.Pool
-		plan, err := rp.interestPoolPlan(ctx, wm)
-		if err == nil && r.timerInterest() && plan.last >= plan.start && plan.last-plan.start >= lendingInterestTimerBacklog {
-			plan.last, clipped = plan.start+lendingInterestTimerBacklog-1, true
-		}
-		if err == nil {
-			_, _ = fmt.Fprintf(log, "%s: pool %s is below the watermark %d (through %d); bringing it up over [%d,%d]\n",
-				lendingInterestJob, g.Pool, wm, g.Thru, plan.start, plan.last)
-			err = rp.runPlan(ctx, log, plan, wm, hb)
-		}
+		short, err := r.bringUpPool(ctx, log, wm, hb, g, budget)
 		if err != nil {
 			return false, fmt.Errorf("lending interest: bring pool %s up to the watermark %d: %w", g.Pool, wm, err)
 		}
+		cut[g.Pool] = short
 	}
 	if r.dryRun {
 		return true, nil
@@ -246,15 +246,40 @@ func (r lendingRun) bringUpPools(ctx context.Context, log io.Writer, wm uint32, 
 	if err != nil {
 		return false, err
 	}
-	switch {
-	case len(left) == 0:
-		return true, nil
-	case clipped:
+	if full := slices.DeleteFunc(slices.Clone(left), func(g clickhouse.LendingInterestPoolGap) bool { return cut[g.Pool] }); len(full) > 0 {
+		return false, fmt.Errorf("lending interest: pools still below the watermark %d after their backfill: %+v", wm, full)
+	}
+	if len(left) > 0 {
 		_, _ = fmt.Fprintf(log, "%s: pools still below the watermark %d after this run's bounded backfill: %+v; the next run continues\n",
 			lendingInterestJob, wm, left)
 		return false, nil
 	}
-	return false, fmt.Errorf("lending interest: pools still below the watermark %d after their backfill: %+v", wm, left)
+	return true, nil
+}
+
+// bringUpPool backfills g's pool toward the watermark, spending at most *budget ledgers when budget is set; short
+// reports that the budget cut the backfill short (or left nothing for it).
+func (r lendingRun) bringUpPool(ctx context.Context, log io.Writer, wm uint32, hb *opsutil.JobHeartbeat,
+	g clickhouse.LendingInterestPoolGap, budget *uint32,
+) (short bool, err error) {
+	rp := r
+	rp.interest.pool = g.Pool
+	plan, err := rp.interestPoolPlan(ctx, wm)
+	if err != nil {
+		return false, err
+	}
+	if budget != nil && plan.last >= plan.start {
+		if *budget == 0 {
+			return true, nil
+		}
+		if span := plan.last - plan.start + 1; span > *budget {
+			plan.last, short = plan.start+*budget-1, true
+		}
+		*budget -= plan.last - plan.start + 1
+	}
+	_, _ = fmt.Fprintf(log, "%s: pool %s is below the watermark %d (through %d); bringing it up over [%d,%d]\n",
+		lendingInterestJob, g.Pool, wm, g.Thru, plan.start, plan.last)
+	return short, rp.runPlan(ctx, log, plan, wm, hb)
 }
 
 // runPlan derives plan's range.

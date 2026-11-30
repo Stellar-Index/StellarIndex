@@ -41,8 +41,9 @@ type fakeInterestLake struct {
 	code                    map[string][]clickhouse.ContractCodeVersion
 	tamper                  func([]clickhouse.LendingInterestStateRow)
 	gaps                    []clickhouse.LendingInterestPoolGap
-	noReserveKeys           bool  // the pools hold no ResData key yet
-	refuse                  error // every mark refuses with it
+	stuckPools              map[string]bool // pools whose pool marks never cover them
+	noReserveKeys           bool            // the pools hold no ResData key yet
+	refuse                  error           // every mark refuses with it
 	underived               []clickhouse.LendingInterestUnderived
 	redo                    *clickhouse.LendingInterestRedo
 	seedHash                string // the seeded instance's WASM hash ("" = liV2)
@@ -151,22 +152,23 @@ func (f *fakeInterestLake) install(t *testing.T) {
 	lendingInterestFloor = func(context.Context, string) (uint32, error) { return f.floor, nil }
 	lendingInterestStateWM = func(context.Context, string) (uint32, error) { return f.stateWM, nil }
 	lendingInterestHour = func(_ context.Context, _ string, seq uint32) (clickhouse.LedgerHour, error) { return f.hour(seq), nil }
-	lendingInterestKeys = func(_ context.Context, _ string, _ []clickhouse.LendingContract, hi uint32) ([]clickhouse.LendingInterestKey, error) {
+	lendingInterestKeys = func(_ context.Context, _ string, pools []clickhouse.LendingContract, hi uint32) ([]clickhouse.LendingInterestKey, error) {
 		if hi > f.stateWM {
 			return nil, clickhouse.ErrLendingInterestAheadOfState
 		}
-		inst := clickhouse.LendingInterestKey{Key: "inst", Pool: liPool, Kind: lendinginterest.KindConfig}
+		inst := clickhouse.LendingInterestKey{Key: "inst", Pool: firstPool(pools), Kind: lendinginterest.KindConfig}
 		if f.noReserveKeys {
 			return []clickhouse.LendingInterestKey{inst}, nil
 		}
 		return []clickhouse.LendingInterestKey{inst, {Key: "res", Pool: liPool, Kind: lendinginterest.KindReserve, Asset: liAsset}}, nil
 	}
-	lendingInterestSeeds = func(_ context.Context, _ string, _ []clickhouse.LendingContract, _ []clickhouse.LendingInterestKey, h time.Time, before uint32) (clickhouse.LendingInterestSeedSet, error) {
+	lendingInterestSeeds = func(_ context.Context, _ string, pools []clickhouse.LendingContract, _ []clickhouse.LendingInterestKey, h time.Time, before uint32) (clickhouse.LendingInterestSeedSet, error) {
 		f.seeds++
 		f.seedBefore = before
-		s := clickhouse.LendingInterestSeedSet{Seeds: lendinginterest.Seeds{CommittedBefore: h, Configs: map[string][]uint32{liPool: {2_000_000}}}}
+		pool := firstPool(pools)
+		s := clickhouse.LendingInterestSeedSet{Seeds: lendinginterest.Seeds{CommittedBefore: h, Configs: map[string][]uint32{pool: {2_000_000}}}}
 		s.Rows = []clickhouse.LendingInterestStateRow{{
-			Key: clickhouse.LendingInterestKey{Pool: liPool, Kind: lendinginterest.KindConfig}, Hour: liT0, Ledger: 1, Before: true,
+			Key: clickhouse.LendingInterestKey{Pool: pool, Kind: lendinginterest.KindConfig}, Hour: liT0, Ledger: 1, Before: true,
 			Value: lendinginterest.Version{BstopRate: 2_000_000, WasmHash: f.seedHash},
 		}}
 		if s.Rows[0].Value.WasmHash == "" {
@@ -226,8 +228,14 @@ func (f *fakeInterestLake) install(t *testing.T) {
 		}
 		return f.state(from, to), nil
 	}
-	lendingInterestUncovered = func(context.Context, string, []clickhouse.LendingContract) ([]clickhouse.LendingInterestPoolGap, error) {
-		return f.gaps, nil
+	lendingInterestUncovered = func(_ context.Context, _ string, pools []clickhouse.LendingContract) ([]clickhouse.LendingInterestPoolGap, error) {
+		var out []clickhouse.LendingInterestPoolGap
+		for _, g := range f.gaps {
+			if slices.ContainsFunc(pools, func(c clickhouse.LendingContract) bool { return c.ID == g.Pool }) {
+				out = append(out, g)
+			}
+		}
+		return out, nil
 	}
 	insertLendingInterest = func(_ context.Context, _ string, rows []lendinginterest.HourRow, rev uint16) error {
 		if rev != lendingInterestRev {
@@ -253,7 +261,7 @@ func (f *fakeInterestLake) install(t *testing.T) {
 		}
 		// As storage records the pool's row: covered once it reaches the watermark.
 		for i := range f.gaps {
-			if f.gaps[i].Pool == c.ID {
+			if f.gaps[i].Pool == c.ID && !f.stuckPools[c.ID] {
 				f.gaps[i].Thru = thru
 			}
 		}
@@ -268,6 +276,15 @@ func (f *fakeInterestLake) install(t *testing.T) {
 	openLendingCodeHistory = func(context.Context, string) (lendingCodeHistory, func(), error) {
 		return fakeCodeHistory(f.code), func() {}, nil
 	}
+}
+
+// firstPool is the pool the fake's instance key and seed belong to: the run's first, which is liPool but on a
+// per-pool backfill.
+func firstPool(pools []clickhouse.LendingContract) string {
+	if len(pools) == 0 {
+		return liPool
+	}
+	return pools[0].ID
 }
 
 // mark refuses as the storage advance does: past lending_state, not ending a closed hour, not starting one (or the
