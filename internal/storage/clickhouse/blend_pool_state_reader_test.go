@@ -327,8 +327,7 @@ func TestScanBlendReserveParts_UndecodableEntryIsSkippedNotFatal(t *testing.T) {
 	if len(byAsset) != 0 {
 		t.Errorf("byAsset = %v, want the reserve reported absent", byAsset)
 	}
-	// The counter is the caller's, once the TTL check rules the entry out as archived
-	// (TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived).
+	// The counter is the caller's (TestBlendPoolReserves_UndecodableEntryIsADecodeFailure).
 	if !reflect.DeepEqual(undecoded, []string{blendTestResDataKey}) {
 		t.Errorf("undecoded = %v, want the reserve's key named as a decode failure", undecoded)
 	}
@@ -358,17 +357,17 @@ func TestScanBlendReserveParts_ResConfigIsStrict(t *testing.T) {
 	}
 }
 
-// TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived: an entry past its TTL is archived whether or not it decodes, and an
-// archived entry is not a decode failure, so it does not count toward the undecodable alert; a live undecodable entry still does.
-func TestBlendPoolReserves_ArchivedUndecodableEntryIsArchived(t *testing.T) {
+// TestBlendPoolReserves_UndecodableEntryIsADecodeFailure: archived values are served, so an entry that does not decode is a decoder
+// failure whatever its TTL or the instance's, and every one counts toward the undecodable alert.
+func TestBlendPoolReserves_UndecodableEntryIsADecodeFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		verdicts  map[string]TTLLiveness
 		want      string
 		wantCount float64
 	}{
-		{"entry archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, ReserveArchived, 0},
-		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, ReserveArchived, 0},
+		{"entry archived", map[string]TTLLiveness{blendTestResDataKey: TTLArchived}, ReserveDecodeFailed, 1},
+		{"pool instance archived", map[string]TTLLiveness{blendTestInstanceKeyPersistent: TTLArchived}, ReserveDecodeFailed, 1},
 		{"entry live", map[string]TTLLiveness{blendTestResDataKey: TTLLive}, ReserveDecodeFailed, 1},
 		{"entry TTL unknown", nil, ReserveDecodeFailed, 1},
 	} {
@@ -540,17 +539,14 @@ func TestArchivedBlendEntries_MarksOnlyPositivelyArchived(t *testing.T) {
 // restored, whatever the reserves' own TTLs say.
 func TestArchivedBlendEntries_ArchivedInstanceArchivesThePool(t *testing.T) {
 	parts, refs := blendDropFixture()
-	parts.undecoded = []string{"resdata-key-c"}
-	refs["resdata-key-c"] = keyRef{asset: "assetC", kind: "ResData"}
 	cache := fixedTTLCache(map[string]TTLLiveness{
 		"instance-key":  TTLArchived,
 		"resdata-key-a": TTLLive,
 		"resdata-key-b": TTLLive,
-		"resdata-key-c": TTLLive,
 	})
 	arch, err := archivedBlendEntries(t.Context(), cache, parts, refs)
-	if err != nil || !arch.instance || !arch.undecoded["assetC"] {
-		t.Fatalf("archival=%+v err=%v, want the instance and the undecoded reserve archived", arch, err)
+	if err != nil || !arch.instance {
+		t.Fatalf("archival=%+v err=%v, want the instance archived", arch, err)
 	}
 	if len(parts.data) != 2 {
 		t.Errorf("data = %v, want both reserves kept", parts.data)

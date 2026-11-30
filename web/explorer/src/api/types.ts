@@ -2153,8 +2153,7 @@ export interface paths {
          *     `price_read_failed`, `backstop_read_failed`,
          *     `backstop_reader_unavailable`, `token_read_failed`). A floor left
          *     by what a complete read cannot value (`no_usd_value`, `withheld`,
-         *     `price_stale`, `not_captured`, an archived reserve whose last
-         *     value did not decode, a pool of unknown lineage) keeps
+         *     `price_stale`, `not_captured`, a pool of unknown lineage) keeps
          *     `lower_bound` and its `excluded` entries
          *     and stays cacheable, as does a backstop or token gap the chain
          *     itself explains.
@@ -8453,7 +8452,7 @@ export interface components {
             /** @description Reserve token C-strkey for a `reserve`, `supply` or `borrow` exclusion; the backstop token for an account's `backstop` leg; the ticker for a `token` exclusion. */
             asset: string | null;
             /**
-             * @description For a `reserve` with no servable state: `reserve_archived` when its entry or the pool instance is TTL-archived and the entry's last value did not decode (an archived entry that decodes is served from its last write, marked `archived`, and counted), `decode_failed` when the lake holds its live entry but it did not decode, `not_captured` when the lake holds no entry for it (`no_decoded_reserve_state` is no longer emitted; kept for compatibility). For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`).
+             * @description For a `reserve` with no servable state: `decode_failed` when the lake holds its entry, live or TTL-archived, but it did not decode (the response is also degraded), `not_captured` when the lake holds no entry for it. A TTL-archived entry that decodes is served from its last write, marked `archived`, and counted. `no_decoded_reserve_state` and `reserve_archived` are no longer emitted; kept for compatibility. For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`).
              * @enum {string}
              */
             reason: "pool_list_read_failed" | "pool_read_failed" | "reserves_read_failed" | "reserves_read_failed_recently" | "reserves_read_timed_out" | "pool_lineage_unknown" | "no_decoded_reserve_state" | "reserve_archived" | "decode_failed" | "not_captured" | "no_usd_value" | "price_read_failed" | "price_stale" | "backstop_reader_unavailable" | "backstop_read_failed" | "blend_v1_unsupported" | "pool_instance_unavailable" | "backstop_balance_unavailable" | "token_not_in_catalogue" | "token_read_failed" | "withheld" | "unpriced";

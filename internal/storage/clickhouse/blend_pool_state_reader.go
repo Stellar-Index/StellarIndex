@@ -130,15 +130,11 @@ func (r *ExplorerReader) poolReserves(ctx context.Context, pool string, assets [
 	if inst != nil {
 		inst.Archived = arch.instance
 	}
+	// Archived values are served, so an entry that does not decode is a decoder failure whatever its TTL.
 	unavailable := make(map[string]string, len(undecoded))
 	for _, k := range undecoded {
-		a := refByKey[k].asset
-		if arch.undecoded[a] {
-			unavailable[a] = ReserveArchived
-			continue
-		}
 		obs.LendingReserveUndecodableTotal.Inc()
-		unavailable[a] = ReserveDecodeFailed
+		unavailable[refByKey[k].asset] = ReserveDecodeFailed
 	}
 	states := assembleReserveStates(pool, assets, dataByAsset, configs, inst, model.metrics)
 	for i := range states {
@@ -155,8 +151,8 @@ var errUndecodableEntry = errors.New("contract data entry did not decode")
 
 // Reasons a requested reserve has no state in [BlendPoolState.Unavailable].
 const (
-	ReserveArchived     = "reserve_archived" // its entry, or the pool instance, is TTL-archived and its last value did not decode
-	ReserveDecodeFailed = "decode_failed"    // the lake holds its live entry but it did not decode
+	ReserveArchived     = "reserve_archived" // no longer emitted: an archived entry is served, marked; kept for compatibility
+	ReserveDecodeFailed = "decode_failed"    // the lake holds its entry, live or archived, but it did not decode
 )
 
 // assembleBlendReserveStates builds states in the caller's asset order. Without the config: config-free metrics and placeholder decimals 7
@@ -250,9 +246,8 @@ type reserveRows interface {
 	Err() error
 }
 
-// reserveParts is one reserve scan, before the TTL filter. matched lists the keys that produced a decoded row: the TTL filter is
-// scoped to them, as judging keys the lake never returned could over-drop reserves we would have served. undecoded lists the keys of
-// ResData rows that were returned but did not decode; the caller TTL-checks them before counting a decode failure.
+// reserveParts is one reserve scan, before the TTL check. matched lists the keys that produced a decoded row: the TTL check is
+// scoped to them. undecoded lists the keys of ResData rows that were returned but did not decode: decode failures.
 type reserveParts struct {
 	data               map[string]*blend.ReserveData
 	ledgers            map[string]uint32 // ResData last-modified ledger by asset
@@ -343,9 +338,8 @@ func decodeLakeReserveConfig(v xdr.ScVal) (blend.ReserveConfig, error) {
 
 // blendArchival is which entries of one reserve read are TTL-archived.
 type blendArchival struct {
-	instance  bool            // the pool instance: every reserve under it is archived
-	reserves  map[string]bool // assets whose ResData or ResConfig entry is archived
-	undecoded map[string]bool // assets of undecoded ResData keys that are archived, by their own TTL or the instance's
+	instance bool            // the pool instance: every reserve under it is archived
+	reserves map[string]bool // assets whose ResData or ResConfig entry is archived
 }
 
 // archivedBlendEntries resolves which of the read's entries are TTL-archived. FAIL-OPEN: only a positively lapsed
@@ -353,11 +347,11 @@ type blendArchival struct {
 // An archived persistent entry cannot change until a restore rewrites it, so its last lake value is its current value; Blend
 // accrues lazily, so its stored rates are served as stored, never projected forward.
 func archivedBlendEntries(ctx context.Context, verdicts *ttlLivenessCache, parts reserveParts, refByKey map[string]keyRef) (blendArchival, error) {
-	out := blendArchival{reserves: map[string]bool{}, undecoded: map[string]bool{}}
-	if len(parts.matched)+len(parts.undecoded) == 0 {
+	out := blendArchival{reserves: map[string]bool{}}
+	if len(parts.matched) == 0 {
 		return out, nil
 	}
-	liveness, err := verdicts.resolve(ctx, slices.Concat(parts.matched, parts.undecoded))
+	liveness, err := verdicts.resolve(ctx, parts.matched)
 	if err != nil {
 		return blendArchival{}, err
 	}
@@ -369,11 +363,6 @@ func archivedBlendEntries(ctx context.Context, verdicts *ttlLivenessCache, parts
 			out.instance = true
 		} else {
 			out.reserves[ref.asset] = true
-		}
-	}
-	for _, k := range parts.undecoded {
-		if out.instance || liveness[k] == TTLArchived {
-			out.undecoded[refByKey[k].asset] = true
 		}
 	}
 	return out, nil

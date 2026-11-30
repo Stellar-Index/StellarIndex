@@ -18,7 +18,7 @@ var lendingReasonReadFailed = map[string]bool{
 	poolReasonReadFailed:           true,
 	backstopReasonUnknown:          false,
 	exclusionNotCaptured:           false,
-	clickhouse.ReserveArchived:     false, // only an archived entry whose last value did not decode; a decodable one is served
+	clickhouse.ReserveArchived:     false, // no longer emitted: an archived entry is served, marked
 	clickhouse.ReserveDecodeFailed: true,  // the lake holds the entry; our decoder could not read it
 	exclusionNoUSDValue:            false,
 	exclusionPriceWithheld:         false,
