@@ -20705,9 +20705,9 @@ export interface operations {
                                 borrowed_lower_bound?: boolean;
                                 /** @description Borrowed / supplied USD × 100 over the reserves priced on both sides. */
                                 utilization_pct?: number | null;
-                                /** @description Supply APR (fraction) weighted by supplied USD over priced reserves with a rate. */
+                                /** @description Supply APR (fraction) weighted by supplied USD over priced reserves with a rate, leaving out archived reserves (not obtainable on `/v1/lending/rates`). */
                                 supply_apr?: number | null;
-                                /** @description Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate. */
+                                /** @description Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate, leaving out archived reserves. */
                                 borrow_apr?: number | null;
                                 /** @description Reserves with both supplied and borrowed USD values at a fresh price; utilization and APRs cover these. */
                                 priced_reserve_count?: number;

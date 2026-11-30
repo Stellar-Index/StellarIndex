@@ -3802,8 +3802,8 @@ paths:
                                 borrowed_usd:         { type: [string, "null"], description: "Decimal USD sum of the reserves with a borrowed USD value at a fresh price; null when none has one." }
                                 borrowed_lower_bound: { type: boolean, description: "borrowed_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when borrowed_usd is null." }
                                 utilization_pct:      { type: [number, "null"], description: "Borrowed / supplied USD × 100 over the reserves priced on both sides." }
-                                supply_apr:           { type: [number, "null"], description: "Supply APR (fraction) weighted by supplied USD over priced reserves with a rate." }
-                                borrow_apr:           { type: [number, "null"], description: "Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate." }
+                                supply_apr:           { type: [number, "null"], description: "Supply APR (fraction) weighted by supplied USD over priced reserves with a rate, leaving out archived reserves (not obtainable on `/v1/lending/rates`)." }
+                                borrow_apr:           { type: [number, "null"], description: "Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate, leaving out archived reserves." }
                                 priced_reserve_count:      { type: integer, description: "Reserves with both supplied and borrowed USD values at a fresh price; utilization and APRs cover these." }
                                 reserve_count:       { type: integer, description: "The pool's reserves, including any the reserves view omits." }
                             summary_pending: { type: boolean, description: "The pool's reserves view is still being built; summary is null." }

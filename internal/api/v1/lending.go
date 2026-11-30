@@ -289,12 +289,15 @@ func summarizeReserves(v LendingPoolReservesView) *LendingPoolSummary {
 		}
 		sup, supOK := parseUSD(r.SuppliedUSD)
 		bor, borOK := parseUSD(r.BorrowedUSD)
+		// An archived reserve's rate is its last stored one, not obtainable (/v1/lending/rates), so it stays out of the pool APRs.
 		if borOK {
 			borrowed.Add(borrowed, bor)
 			nBorrowed++
-			borrowAPR.add(bor, r.BorrowAPR)
+			if !r.Archived {
+				borrowAPR.add(bor, r.BorrowAPR)
+			}
 		}
-		if supOK {
+		if supOK && !r.Archived {
 			supplyAPR.add(sup, r.SupplyAPR)
 		}
 		if supOK && borOK {
