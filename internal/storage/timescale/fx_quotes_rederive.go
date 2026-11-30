@@ -3,6 +3,7 @@ package timescale
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math/big"
@@ -70,10 +71,25 @@ func (s *Store) PlanFXRederive(ctx context.Context, run string, rows []FXQuoteTe
 	return out, nil
 }
 
+// FXRederiveLockKey is the session advisory lock a running re-derive holds (pg_locks: locktype advisory, classid 0, this objid).
+// Postgres releases it when the session ends, so a killed run never leaves it held.
+const FXRederiveLockKey int64 = 1179144772
+
 // RederiveFXQuotes overwrites fx_quotes with rows, one transaction per group, first copying every row it changes into
 // fx_quotes_archive under the run. A row stored at a higher derive generation is left alone and not archived. An interrupted
 // run is resumed by running it again: a group already applied plans no change and is skipped, and an original is archived once.
+// It refuses while another run holds [FXRederiveLockKey], while the fx_quotes compression policy is paused, and while a chunk
+// in range the policy would have compressed is decompressed, unless DecompressChunks lets it recompress that chunk first.
 func (s *Store) RederiveFXQuotes(ctx context.Context, o FXRederiveOptions, rows []FXQuoteText) (out map[string]FXRederiveCounts, err error) {
+	unlock, err := s.lockFXRederive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	pol, err := s.fxRederivePreflight(ctx, o, rows)
+	if err != nil {
+		return nil, err
+	}
 	groups, err := s.planFXRederive(ctx, o.Run, rows)
 	if err != nil {
 		return nil, err
@@ -87,12 +103,11 @@ func (s *Store) RederiveFXQuotes(ctx context.Context, o FXRederiveOptions, rows 
 	if len(compressed) > 0 && !o.DecompressChunks {
 		return nil, fmt.Errorf("%w: %s", ErrFXRederiveCompressed, strings.Join(compressed, ", "))
 	}
-	if len(compressed) > 0 {
-		restore, err := s.pauseFXQuotesCompression(ctx)
-		if err != nil {
+	if len(compressed) > 0 && pol.job != 0 {
+		if err := s.SetJobScheduled(ctx, pol.job, false); err != nil {
 			return nil, err
 		}
-		defer func() { err = errors.Join(err, restore()) }()
+		defer func() { err = errors.Join(err, s.SetJobScheduled(context.WithoutCancel(ctx), pol.job, true)) }()
 	}
 	out = map[string]FXRederiveCounts{}
 	for _, g := range groups {
@@ -167,23 +182,96 @@ func groupFXRederive(rows []FXQuoteText, chunks []TradeChunk) []fxRederiveGroup 
 	return out
 }
 
-// pauseFXQuotesCompression unschedules the fx_quotes compression policy so it cannot recompress a chunk mid-write; the returned
-// func puts back the state it found, on a context that ignores cancellation.
-func (s *Store) pauseFXQuotesCompression(ctx context.Context) (func() error, error) {
-	var job int
-	var scheduled bool
-	err := s.db.QueryRowContext(ctx, `SELECT job_id, scheduled FROM timescaledb_information.jobs
-		WHERE hypertable_name = 'fx_quotes' AND proc_name = 'policy_compression'`).Scan(&job, &scheduled)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !scheduled) {
-		return func() error { return nil }, nil
+// lockFXRederive takes [FXRederiveLockKey] on a dedicated session, refusing at once if another session holds it.
+func (s *Store) lockFXRederive(ctx context.Context) (func() error, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("timescale: fx re-derive lock: %w", err)
+	}
+	var got bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, FXRederiveLockKey).Scan(&got); err != nil || !got {
+		_ = conn.Close()
+		if err == nil {
+			err = fmt.Errorf("another session holds advisory lock %d: an fx re-derive is already running", FXRederiveLockKey)
+		}
+		return nil, fmt.Errorf("timescale: fx re-derive lock: %w", err)
+	}
+	return func() error {
+		_, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, FXRederiveLockKey)
+		if err != nil {
+			// A pooled session would keep the lock; discarding it ends the session.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		return errors.Join(err, conn.Close())
+	}, nil
+}
+
+// fxQuotesPolicy is the fx_quotes compression job (job 0: none) and the instant before which it compresses a chunk's end.
+type fxQuotesPolicy struct {
+	job       int
+	scheduled bool
+	cutoff    time.Time
+}
+
+func (s *Store) fxQuotesCompressionPolicy(ctx context.Context) (fxQuotesPolicy, error) {
+	var p fxQuotesPolicy
+	err := s.db.QueryRowContext(ctx, `SELECT job_id, scheduled, now() - (config->>'compress_after')::interval
+		FROM timescaledb_information.jobs WHERE hypertable_name = 'fx_quotes' AND proc_name = 'policy_compression'`).
+		Scan(&p.job, &p.scheduled, &p.cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fxQuotesPolicy{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("timescale: fx_quotes compression policy: %w", err)
+		return fxQuotesPolicy{}, fmt.Errorf("timescale: fx_quotes compression policy: %w", err)
 	}
-	if err := s.SetJobScheduled(ctx, job, false); err != nil {
-		return nil, err
+	return p, nil
+}
+
+// fxRederivePreflight refuses a paused compression policy and handles leftover decompressed chunks; it returns the policy.
+func (s *Store) fxRederivePreflight(ctx context.Context, o FXRederiveOptions, rows []FXQuoteText) (fxQuotesPolicy, error) {
+	pol, err := s.fxQuotesCompressionPolicy(ctx)
+	if err != nil {
+		return pol, err
 	}
-	return func() error { return s.SetJobScheduled(context.WithoutCancel(ctx), job, true) }, nil
+	if pol.job != 0 && !pol.scheduled {
+		return pol, fmt.Errorf("timescale: the fx_quotes compression policy (job %d) is paused, as a killed re-derive leaves it; "+
+			"once nothing else needs it paused, run: SELECT alter_job(%d, scheduled => true);", pol.job, pol.job)
+	}
+	return pol, s.recompressFXLeftovers(ctx, o, pol, rows)
+}
+
+// recompressFXLeftovers handles chunks in the rows' range that are decompressed though the policy would have compressed them,
+// as a killed run leaves them: recompressed under DecompressChunks, else refused by name.
+func (s *Store) recompressFXLeftovers(ctx context.Context, o FXRederiveOptions, pol fxQuotesPolicy, rows []FXQuoteText) error {
+	if pol.job == 0 || len(rows) == 0 {
+		return nil
+	}
+	byBucket := func(a, b FXQuoteText) int { return a.Bucket.Compare(b.Bucket) }
+	from, to := slices.MinFunc(rows, byBucket).Bucket, slices.MaxFunc(rows, byBucket).Bucket
+	chunks, err := s.chunksInRange(ctx, "fx_quotes", fxQuotesChunksInRangeSelect, from, to.Add(time.Nanosecond))
+	if err != nil {
+		return err
+	}
+	var left []TradeChunk
+	for _, c := range chunks {
+		if !c.Compressed && c.RangeEnd.Before(pol.cutoff) {
+			left = append(left, c)
+		}
+	}
+	if len(left) > 0 && !o.DecompressChunks {
+		names := make([]string, len(left))
+		for i, c := range left {
+			names[i] = c.String()
+		}
+		return fmt.Errorf("%w: %s are decompressed though older than the compression policy's age; "+
+			"allow decompression to recompress them first", ErrFXRederiveCompressed, strings.Join(names, ", "))
+	}
+	for _, c := range left {
+		if err := s.CompressTradesChunk(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) applyFXRederiveGroup(ctx context.Context, run string, g fxRederiveGroup) (applied map[string]FXRederiveCounts, err error) {

@@ -378,7 +378,8 @@ func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
 		{Bucket: d2, Ticker: "EUR", RateUSD: "0.9", Source: forex.HistoricalSource},
 		{Bucket: d3, Ticker: "EUR", RateUSD: "0.92", Source: forex.HistoricalSource},
 	}
-	run := timescale.FXRederiveOptions{Run: "sha256:test"}
+	// The 2020 chunks are past the policy's age but not yet compressed, so the run recompresses them first.
+	run := timescale.FXRederiveOptions{Run: "sha256:test", DecompressChunks: true}
 	plan, err := store.PlanFXRederive(ctx, run.Run, rows)
 	if err != nil || plan["EUR"] != (timescale.FXRederiveCounts{Archive: 1, Overwrite: 1, Insert: 1}) {
 		t.Fatalf("plan = %+v err=%v, want 1/1/1", plan, err)
@@ -451,6 +452,76 @@ func TestRederiveFXQuotes_ResumesOverCompressedChunks(t *testing.T) {
 	if archived != len(orig) || dupes != 0 || wrong != 0 || uncompressed != 0 || unscheduled != 0 {
 		t.Errorf("archived %d (want %d), duplicate archives %d, wrong rows %d, uncompressed chunks %d, unscheduled policy %d",
 			archived, len(orig), dupes, wrong, uncompressed, unscheduled)
+	}
+}
+
+// TestRederiveFXQuotes_RecoversFromAKilledRun: a second run refuses while another session holds the lock. A run killed between
+// decompressing a chunk and writing it leaves the policy paused and the chunk decompressed; the next run refuses with the
+// statement that re-enables the policy, then refuses the leftover chunk by name unless allowed to decompress, then recompresses
+// it first and completes.
+func TestRederiveFXQuotes_RecoversFromAKilledRun(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+	var orig []timescale.FXQuote
+	var rows []timescale.FXQuoteText
+	for d := 1; d <= 3; d++ {
+		b := time.Date(2019, 1, d, 0, 0, 0, 0, time.UTC)
+		orig = append(orig, timescale.FXQuote{Bucket: b, Ticker: "GBP", RateUSD: 1.25, Source: "massive"})
+		rows = append(rows, timescale.FXQuoteText{Bucket: b, Ticker: "GBP", RateUSD: fmt.Sprintf("1.3%d", d), Source: forex.HistoricalSource})
+	}
+	if err := store.InsertFXQuoteBatch(ctx, orig); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, ctx, db, `SELECT compress_chunk(c) FROM show_chunks('fx_quotes') c`)
+	run := timescale.FXRederiveOptions{Run: "sha256:killed", DecompressChunks: true}
+
+	holder, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExecConn(t, ctx, holder, `SELECT pg_advisory_lock($1)`, timescale.FXRederiveLockKey)
+	if _, err := store.RederiveFXQuotes(ctx, run, rows); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("run beside a held lock: err=%v, want the already-running refusal", err)
+	}
+	mustExecConn(t, ctx, holder, `SELECT pg_advisory_unlock($1)`, timescale.FXRederiveLockKey)
+	_ = holder.Close()
+
+	var job int
+	if err := db.QueryRowContext(ctx, `SELECT job_id FROM timescaledb_information.jobs
+		WHERE hypertable_name = 'fx_quotes' AND proc_name = 'policy_compression'`).Scan(&job); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, ctx, db, `SELECT alter_job($1, scheduled => false)`, job)
+	mustExec(t, ctx, db, `SELECT decompress_chunk(c) FROM show_chunks('fx_quotes') c`)
+	enable := fmt.Sprintf("SELECT alter_job(%d, scheduled => true);", job)
+	if _, err := store.RederiveFXQuotes(ctx, run, rows); err == nil || !strings.Contains(err.Error(), enable) {
+		t.Fatalf("run over a paused policy: err=%v, want a refusal printing %q", err, enable)
+	}
+	mustExec(t, ctx, db, enable)
+	if _, err := store.RederiveFXQuotes(ctx, timescale.FXRederiveOptions{Run: run.Run}, rows); !errors.Is(err, timescale.ErrFXRederiveCompressed) ||
+		!strings.Contains(err.Error(), "_chunk are decompressed") {
+		t.Fatalf("run over a leftover chunk without decompression: err=%v, want it refused by name", err)
+	}
+	got, err := store.RederiveFXQuotes(ctx, run, rows)
+	if err != nil || got["GBP"] != (timescale.FXRederiveCounts{Archive: 3, Overwrite: 3}) {
+		t.Fatalf("resume = %+v err=%v, want 3 archived and 3 overwritten", got, err)
+	}
+	var uncompressed, unscheduled int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_name = 'fx_quotes' AND NOT is_compressed),
+		(SELECT count(*) FROM timescaledb_information.jobs WHERE job_id = $1 AND NOT scheduled)`, job).Scan(&uncompressed, &unscheduled); err != nil {
+		t.Fatal(err)
+	}
+	if uncompressed != 0 || unscheduled != 0 {
+		t.Errorf("after resume: %d uncompressed chunks, policy unscheduled %d; want 0 and 0", uncompressed, unscheduled)
+	}
+}
+
+func mustExecConn(t *testing.T, ctx context.Context, c *sql.Conn, q string, args ...any) {
+	t.Helper()
+	if _, err := c.ExecContext(ctx, q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
 	}
 }
 
