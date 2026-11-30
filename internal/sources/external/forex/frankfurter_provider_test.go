@@ -170,8 +170,8 @@ func TestFrankfurterProvider_DailyFixingSchedule(t *testing.T) {
 	// The anchor is the served HKD rate (12 places), so MOP = 1.03 × that, exactly.
 	hkd, _ := new(big.Rat).SetString(RateText(new(big.Rat).Quo(big.NewRat(85774, 10000), big.NewRat(10957, 10000))))
 	want := RateText(new(big.Rat).Mul(big.NewRat(103, 100), hkd))
-	if len(mop) != 2 || mop[1].CloseText != want || mop[1].Source != FrankfurterSource+"+"+PegSource {
-		t.Errorf("MOP = %+v, want 1.03 × HKD on the ECB schedule", mop)
+	if len(mop) != 2 || mop[1].CloseText != want || mop[1].Source != FrankfurterSource+"+"+PegSource || mop[1].Provider != "ECB" {
+		t.Errorf("MOP = %+v, want 1.03 × HKD on the ECB schedule, carrying the anchor's provider", mop)
 	}
 	kyd, _, _ := p.FixingCandidates(context.Background(), "KYD", now)
 	last := kyd[len(kyd)-1]

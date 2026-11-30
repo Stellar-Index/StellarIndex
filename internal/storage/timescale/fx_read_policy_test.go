@@ -94,6 +94,7 @@ func TestSelectFXFixing_HourlyRuleNeverBindsDailyRows(t *testing.T) {
 		{Ticker: "EUR", Grain: FXGrainHour, BarEnd: cutoff.Add(-2 * time.Hour), RateUSD: "0.95", Source: "massive"},
 		{Ticker: "EUR", Grain: FXGrainDay, BarEnd: cutoff.Add(-20 * time.Hour), BindsAt: cutoff.Add(-time.Hour), RateUSD: "0.91", Source: "frankfurter"},
 		{Ticker: "KYD", Grain: FXGrainDay, BarEnd: cutoff.Add(12 * time.Hour), BindsAt: cutoff.Add(-12 * time.Hour), RateUSD: "0.83", Source: "fx-peg"},
+		{Ticker: "ANG", Grain: FXGrainDay, BarEnd: cutoff.Add(12 * time.Hour), BindsAt: cutoff.Add(-12 * time.Hour), RateUSD: "1.79", Source: "fx-peg+fx-peg"},
 	}
 	for _, tc := range []struct {
 		policy FXReadPolicy
@@ -102,6 +103,8 @@ func TestSelectFXFixing_HourlyRuleNeverBindsDailyRows(t *testing.T) {
 	}{
 		{FXReadPolicy{}, "EUR", "massive"},
 		{FXReadPolicy{}, "KYD", ""},
+		{FXReadPolicy{}, "ANG", ""},
+		{FXReadPolicyFor("frankfurter"), "ANG", "fx-peg+fx-peg"},
 		{FXReadPolicyFor("frankfurter"), "EUR", "frankfurter"},
 		{FXReadPolicyFor("frankfurter"), "KYD", "fx-peg"},
 	} {

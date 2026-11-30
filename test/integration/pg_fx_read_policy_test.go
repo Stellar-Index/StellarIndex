@@ -40,7 +40,7 @@ func openFXPolicyStore(t *testing.T, ctx context.Context) (*timescale.Store, *sq
 // bind before it, and re-derived generations.
 func randomFixings(r *rand.Rand, base time.Time, n int) []timescale.FXFixing {
 	tickers := []string{"EUR", "GBP", "AED"}
-	sources := []string{"massive", forex.FrankfurterSource, forex.PegSource}
+	sources := []string{"massive", forex.FrankfurterSource, forex.PegSource, forex.PegSource + "+" + forex.PegSource}
 	out := make([]timescale.FXFixing, 0, n)
 	seen := map[[3]string]bool{}
 	for len(out) < n {
@@ -93,7 +93,7 @@ func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
 		}
 		byTicker := map[string][]timescale.FXFixing{}
 		for _, f := range rows {
-			if policy.IsExcluded(f.Source) {
+			if policy.IsExcluded(f.Source) || (!policy.Active() && timescale.FXDailySource(f.Source)) {
 				t.Fatalf("policy %+v: window served excluded row %+v", policy, f)
 			}
 			byTicker[f.Ticker] = append(byTicker[f.Ticker], f)

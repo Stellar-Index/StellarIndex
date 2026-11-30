@@ -149,3 +149,21 @@ func TestPriceClosedFX_DailyRatesCarryTheirBasis(t *testing.T) {
 		}
 	}
 }
+
+// TestSources_ListsTheDailyFXPrimaryOnlyFromTheSwitch: before forex.switch_at /v1/sources lists no daily-primary label, so its
+// output is what it was under the hourly vendor; from the switch it lists them.
+func TestSources_ListsTheDailyFXPrimaryOnlyFromTheSwitch(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		srv := v1.New(v1.Options{FXFixings: &dailyFXFixings{stubFXFixings: *fixingsOf(), active: active}})
+		ts := startHTTPTest(t, srv.Handler())
+		status, body := getBody(t, ts.URL+"/v1/sources")
+		if status != http.StatusOK {
+			t.Fatalf("active=%v: status %d: %s", active, status, body)
+		}
+		for _, name := range []string{`"frankfurter"`, `"frankfurter-historical"`, `"fx-peg"`} {
+			if strings.Contains(body, `"name":`+name) != active {
+				t.Errorf("active=%v: %s listed = %v", active, name, !active)
+			}
+		}
+	}
+}

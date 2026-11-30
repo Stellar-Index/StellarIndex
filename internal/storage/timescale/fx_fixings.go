@@ -108,7 +108,8 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 }
 
 // fxFixingAtOrBeforeSelect: per ticker, greatest effective time (binds_at, else bar_end) <= cutoff within its grain's max age
-// ($3 hourly, $5 daily); ties go hourly over daily, then highest generation, then latest bar; excluded sources ($4) never bind. Parameters are cast
+// ($3 hourly, $5 daily); ties go hourly over daily, then highest generation, then latest bar; excluded sources ($4) and labels
+// made only of excluded parts ($7) never bind. Parameters are cast
 // (untyped beside an interval fails operator resolution). The bar_start bounds let the planner exclude chunks and the bar_end
 // bounds range-scan (ticker, bar_end DESC); both are redundant because binds_at lies in [bar_start, bar_end + settle ($6)].
 const fxFixingAtOrBeforeSelect = `
@@ -124,6 +125,7 @@ const fxFixingAtOrBeforeSelect = `
 	   AND bar_end   <= $2::timestamptz + interval '1 day'
 	   AND bar_end   >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval
 	   AND source <> ALL($4::text[])
+	   AND NOT (string_to_array(source, '+') <@ $7::text[])
 	 ORDER BY ticker, COALESCE(binds_at, bar_end) DESC, grain DESC, generation DESC, bar_start DESC
 `
 
@@ -171,8 +173,8 @@ func (s *Store) FXFixingAtOrBeforeUnder(ctx context.Context, p FXReadPolicy, tic
 // fxFixingRowsAtOrBefore runs [fxFixingAtOrBeforeSelect] for tickers at
 // cutoff; a ticker with no row in (cutoff − maxAge, cutoff] is absent.
 func (s *Store) fxFixingRowsAtOrBefore(ctx context.Context, p FXReadPolicy, tickers []string, cutoff time.Time, maxAge time.Duration) (map[string]FXFixing, error) {
-	rows, err := s.db.QueryContext(ctx, fxFixingAtOrBeforeSelect, tickers, cutoff.UTC(), pgInterval(maxAge), p.fixingsExcluded(),
-		pgInterval(p.dailyAge(maxAge)), pgInterval(FXMaxSettle))
+	rows, err := s.db.QueryContext(ctx, fxFixingAtOrBeforeSelect, tickers, cutoff.UTC(), pgInterval(maxAge), p.excluded(),
+		pgInterval(p.dailyAge(maxAge)), pgInterval(FXMaxSettle), p.dailyPartsExcluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings at or before: %w", err)
 	}
@@ -258,10 +260,11 @@ func (s *Store) fxFixingFirstBarEnds(ctx context.Context, p FXReadPolicy, ticker
 		        SELECT COALESCE(binds_at, bar_end) AS effective FROM fx_fixings
 		         WHERE ticker = t.ticker
 		           AND source <> ALL($2::text[])
+		           AND NOT (string_to_array(source, '+') <@ $3::text[])
 		         ORDER BY bar_start ASC, bar_end ASC
 		         LIMIT 1) f
 	`
-	rows, err := s.db.QueryContext(ctx, q, tickers, p.fixingsExcluded())
+	rows, err := s.db.QueryContext(ctx, q, tickers, p.excluded(), p.dailyPartsExcluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings first bar_end: %w", err)
 	}
@@ -302,12 +305,14 @@ func (s *Store) LoadFXFixingWindow(ctx context.Context, horizon time.Duration, i
 		   AND COALESCE(binds_at, bar_end) >= $1::timestamptz
 		   AND ($2::timestamptz IS NULL OR ingested_at > $2::timestamptz)
 		   AND source <> ALL($3::text[])
+		   AND NOT (string_to_array(source, '+') <@ $5::text[])
 	`
 	var after any
 	if !ingestedAfter.IsZero() {
 		after = ingestedAfter.UTC()
 	}
-	rows, err := tx.QueryContext(ctx, q, floor, after, s.FXReadPolicy().fixingsExcluded(), pgInterval(FXMaxSettle))
+	p := s.FXReadPolicy()
+	rows, err := tx.QueryContext(ctx, q, floor, after, p.excluded(), pgInterval(FXMaxSettle), p.dailyPartsExcluded())
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("timescale: LoadFXFixingWindow: %w", err)
 	}

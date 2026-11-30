@@ -131,7 +131,8 @@ func Resolve(p SourcePolicy, day Cells, anchor func(ticker string) (Resolved, er
 			return Resolved{}, err
 		}
 		out.Rate = new(big.Rat).Mul(peg, a.Rate)
-		out.Source = a.Source + "+" + PegSource
+		// The anchor's provider: the row follows its publication schedule, so its staleness follows that publisher's calendar.
+		out.Source, out.Provider = a.Source+"+"+PegSource, a.Provider
 		return out, nil
 	}
 	return Resolved{}, errWithheld

@@ -125,9 +125,10 @@ have to defend. For those, use an execution venue's own quote.
 - **An invented rate.** A currency with no FX rate within the
   lookback of the bucket gets a 404 (`errors/price-withheld`, "FX leg
   unavailable") rather than a guess or today's live rate.
-- **A rate we cannot source.** A currency with no reliable daily
-  reference rate (JMD and CUP today) is withheld in every currency
-  surface, as is one with no source policy.
+- **A rate with no reliable source.** Under daily reference rates, a
+  currency with no reliable daily reference rate (JMD and CUP at
+  present) is withheld in every currency surface, as is one with no
+  source policy.
 - **A price for an asset we cannot value in USD.** The USD leg is the
   anchor; without it there is nothing to convert.
 

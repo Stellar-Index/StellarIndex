@@ -183,10 +183,17 @@ func TestSources_NetworkScoped(t *testing.T) {
 		return out
 	}
 
+	// Without the daily FX primary in force its labels are not listed (TestSources_ListsTheDailyFXPrimaryOnlyFromTheSwitch).
+	full := 0
+	for name := range external.Registry {
+		if !timescale.FXDailySource(name) {
+			full++
+		}
+	}
 	def, pub := names(""), names("pubnet")
-	if len(def) != len(external.Registry) || len(pub) != len(external.Registry) {
+	if len(def) != full || len(pub) != full {
 		t.Fatalf("pubnet must serve the full registry: default=%d pubnet=%d registry=%d",
-			len(def), len(pub), len(external.Registry))
+			len(def), len(pub), full)
 	}
 
 	for _, network := range []string{"testnet", "futurenet"} {

@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { X } from 'lucide-react';
 
+import { apiGet } from '@/api/client';
 import { useDialog } from '@/lib/useDialog';
 
 type Source = { name: string; href: string; note: string };
@@ -55,14 +56,9 @@ const GROUPS: { title: string; sources: Source[] }[] = [
         note: 'Source: ECB euro foreign exchange reference rates.',
       },
       {
-        name: 'Frankfurter',
-        href: 'https://frankfurter.dev',
-        note: 'Daily central-bank reference rates; pegged currencies use their official peg.',
-      },
-      {
         name: 'Massive',
         href: 'https://massive.com',
-        note: 'Hourly fiat exchange rates, where a deployment still serves the hourly series.',
+        note: 'Fiat exchange rates.',
       },
     ],
   },
@@ -88,11 +84,43 @@ const GROUPS: { title: string; sources: Source[] }[] = [
   },
 ];
 
+// Listed only while the API lists the daily FX primary among its sources,
+// which it does from the deployment's switch to daily reference rates.
+const FRANKFURTER: Source = {
+  name: 'Frankfurter',
+  href: 'https://frankfurter.dev',
+  note: 'Daily central-bank reference rates; pegged currencies use their official peg.',
+};
+
+function withDailyFX(dailyFX: boolean): typeof GROUPS {
+  if (!dailyFX) return GROUPS;
+  return GROUPS.map((g) =>
+    g.title === 'Foreign exchange'
+      ? { ...g, sources: [g.sources[0], FRANKFURTER, ...g.sources.slice(1)] }
+      : g,
+  );
+}
+
 /** Footer link that opens the list of data sources and their required credits. */
 export function DataSourceDisclosures() {
   const [open, setOpen] = useState(false);
+  const [dailyFX, setDailyFX] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   const dialogRef = useDialog<HTMLDivElement>(open, close);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    apiGet<{ data?: { name: string }[] }>('/v1/sources')
+      .then((r) => {
+        if (live)
+          setDailyFX(Boolean(r.data?.some((s) => s.name === 'frankfurter')));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open]);
 
   return (
     <>
@@ -134,7 +162,7 @@ export function DataSourceDisclosures() {
               </button>
             </header>
             <div className="text-ink-muted space-y-5 text-[13px]">
-              {GROUPS.map((g) => (
+              {withDailyFX(dailyFX).map((g) => (
                 <section key={g.title} className="space-y-2">
                   <h3 className="text-ink-faint text-[11px] font-medium tracking-wider uppercase">
                     {g.title}

@@ -271,8 +271,13 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) { //nolin
 	}
 
 	out := make([]Source, 0, len(external.Registry))
+	dailyFX := s.fxFixings != nil && s.fxFixings.currentPolicy().Active()
 	for name, md := range external.Registry {
 		if classFilter != "" && string(md.Class) != classFilter {
+			continue
+		}
+		// The daily FX primary's labels serve nothing before forex.switch_at, so they are listed only from it.
+		if !dailyFX && timescale.FXDailySource(name) {
 			continue
 		}
 		// The registry is compiled in for every network; a test net must

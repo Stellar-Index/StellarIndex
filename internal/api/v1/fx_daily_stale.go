@@ -1,7 +1,6 @@
 package v1
 
 import (
-	"strings"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -12,10 +11,11 @@ const fxDailyStaleGrace = 6 * time.Hour
 
 // fxDailyStale reports whether a daily-primary leg bound at e is stale: the next publication on its publisher's calendar, which
 // takes effect as long after this row as the two value dates are apart, is more than [fxDailyStaleGrace] overdue at e − lag. A USD
-// peg is never stale; the ECB series, the ECB standby and a peg on an ECB currency publish on TARGET business days; another
-// central bank's series on weekdays (no per-bank holiday calendar is kept, so its holiday reads stale); the blend every calendar
-// day. A pure function of e and the row, so every region agrees. Legs without a basis (the hourly vendor) are judged by
-// [fxFixingStale] alone.
+// peg is never stale. A cross peg carries its anchor's provider and follows that calendar: the ECB series, the ECB standby and
+// a peg on an ECB currency publish on TARGET business days; another central bank's series, or a peg on one, on weekdays (no
+// per-bank holiday calendar is kept, so its holiday reads stale); the blend, or a peg on a blend or USD-peg anchor, every
+// calendar day. A pure function of e and the row, so every region agrees. Legs without a basis (the hourly vendor) are judged
+// by [fxFixingStale] alone.
 func fxDailyStale(e time.Time, leg fxLeg) bool {
 	if leg.basis == nil || leg.Source == fxPegSource {
 		return false
@@ -23,7 +23,7 @@ func fxDailyStale(e time.Time, leg fxLeg) bool {
 	day := leg.basis.valueDate
 	var next time.Time
 	switch {
-	case leg.Provider == fxECBProvider || leg.Source == fxECBSource || strings.HasSuffix(leg.Source, "+"+fxPegSource):
+	case leg.Provider == fxECBProvider || leg.Source == fxECBSource:
 		next = nextTARGETDay(day)
 	case leg.Provider != "":
 		next = nextWeekday(day)
