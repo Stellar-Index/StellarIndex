@@ -1188,9 +1188,22 @@ describe('RWAView — curated arm', () => {
     as_of: '2025-08-31',
     executed_at: '2026-09-17T04:58:12Z',
     by_subclass: [
-      { subclass: 'US Treasuries', value_usd: '3100000000.00' },
-      { subclass: 'Private Credit', value_usd: '904795860.00' },
+      {
+        subclass: 'US Treasuries',
+        value_usd: '3100000000.00',
+        match: 'unmatched' as const,
+        match_reason: 'curator vocabulary',
+      },
+      {
+        subclass: 'Private Credit',
+        value_usd: '904795860.00',
+        match: 'unmatched' as const,
+        match_reason: 'curator vocabulary',
+      },
     ],
+    by_company: [] as Schemas['RWACuratedPublishedCompany'][],
+    by_company_unavailable: 'not_published_for_as_of' as const,
+    sources: [],
     series: [
       { month_end: '2025-07-31', value_usd: '3900000000.10' },
       { month_end: '2025-08-31', value_usd: '4004795860.00' },
@@ -1355,6 +1368,48 @@ describe('RWAView — curated arm', () => {
     // An empty "counted by the curator" cell would read as "counts nothing".
     absent('Counted by the curator, not verified here', 'No — curator only');
     expect(screen.queryByText('$4B', headline)).not.toBeInTheDocument();
+  });
+
+  it('shows the curator’s per-company split inside the curated panel and the face-value total in its own, apart from the verified headline', async () => {
+    show(
+      view({
+        curated: curated({
+          status: 'published_totals',
+          published: {
+            ...PUBLISHED,
+            by_company_unavailable: undefined,
+            by_company: [
+              {
+                company: 'Realiz',
+                value_usd: '558900000.00',
+                match: 'unmatched',
+                match_reason: 'no reviewed row',
+              },
+            ],
+          },
+        }),
+        face_value: {
+          label: 'face value, unverified',
+          in_verified_total: false,
+          assets: 1,
+          basis: 'Declared by the issuer.',
+          by_currency: [
+            {
+              currency: 'USD',
+              amount: '7000000',
+              assets: 1,
+              lower_bound: false,
+            },
+          ],
+        },
+      }),
+    );
+
+    await screen.findByText('By company, as the curator publishes it');
+    present('Realiz', '$558.9M', 'unmatched', 'Face value, unverified');
+    present('7M USD', 'Not part of the verified total');
+    expect(screen.queryByText('$558.9M', headline)).not.toBeInTheDocument();
+    expect(screen.queryByText('7M USD', headline)).not.toBeInTheDocument();
   });
 
   // The served gap is taken against the history's EXACT month-end total, so
