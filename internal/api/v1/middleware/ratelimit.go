@@ -438,11 +438,10 @@ func SkipHealthAndMetrics(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, "/errors/")
 }
 
-// SkipRateLimit is the API's Skip predicate: [SkipHealthAndMetrics] plus the API's own loopback prewarm, which otherwise
-// spends the loopback IP's anonymous budget (its post-start warm alone asks ~1000 reads in a minute). The trust boundary is
-// [obs.IsSyntheticRequest]: loopback peer, no X-Forwarded-For, so no proxied or remote client can claim it with a User-Agent.
+// SkipRateLimit is the API's Skip predicate: [SkipHealthAndMetrics] plus the API's own prewarm ([IsSelfPrewarm]), which otherwise
+// spends the loopback IP's anonymous budget (its post-start warm alone asks ~1000 reads in a minute).
 func SkipRateLimit(r *http.Request) bool {
-	return SkipHealthAndMetrics(r) || (obs.IsSyntheticRequest(r) && strings.HasPrefix(r.UserAgent(), "stellarindex-prewarm/"))
+	return SkipHealthAndMetrics(r) || IsSelfPrewarm(r)
 }
 
 // rlProblem is a minimal RFC 9457 body duplicated here because v1 imports middleware (cycle).

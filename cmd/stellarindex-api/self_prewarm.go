@@ -12,6 +12,7 @@ import (
 	"time"
 
 	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
+	"github.com/Stellar-Index/StellarIndex/internal/api/v1/middleware"
 )
 
 // selfPrewarmAdmitted reports whether authMode lets the credential-less self-prewarm through Auth; under apikey and sep10 it would 401
@@ -49,8 +50,9 @@ func selfPrewarmAssetEndpoints(ctx context.Context, logger *slog.Logger, listenA
 			return nil
 		}
 		// Marked synthetic so obs.HTTPMetrics keeps these cold requests out of the customer
-		// latency histogram and SLO, and middleware.SkipRateLimit leaves them off the loopback IP's anonymous budget.
+		// latency histogram and SLO. The token keeps them off the loopback IP's anonymous budget (middleware.SkipRateLimit).
 		req.Header.Set("User-Agent", "stellarindex-prewarm/1")
+		req.Header.Set(middleware.HeaderPrewarmToken, middleware.PrewarmToken())
 		resp, err := client.Do(req)
 		elapsed := time.Since(start)
 		if err != nil {
