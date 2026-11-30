@@ -77,7 +77,7 @@ func randomFixings(r *rand.Rand, base time.Time, n int) []timescale.FXFixing {
 func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	store, db := openFXPolicyStore(t, ctx)
+	store, _ := openFXPolicyStore(t, ctx)
 
 	base := time.Now().UTC().Truncate(time.Hour).Add(-24 * time.Hour)
 	r := rand.New(rand.NewPCG(7, 11))
@@ -114,40 +114,6 @@ func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
 			}
 		}
 	}
-	logFXBindingPlan(t, ctx, db, base)
-}
-
-// boundedFXFixingSelect mirrors the bar_end-bounded binding query, for its plan only.
-const boundedFXFixingSelect = `EXPLAIN SELECT DISTINCT ON (ticker) ticker, bar_start FROM fx_fixings
-	 WHERE ticker = ANY($1::text[])
-	   AND COALESCE(binds_at, bar_end) <= $2::timestamptz
-	   AND COALESCE(binds_at, bar_end) >  $2::timestamptz - CASE WHEN grain = '1d' THEN $5::interval ELSE $3::interval END
-	   AND bar_start <= $2::timestamptz
-	   AND bar_start >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval - interval '1 day'
-	   AND bar_end   <= $2::timestamptz + interval '1 day'
-	   AND bar_end   >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval
-	   AND source <> ALL($4::text[])
-	 ORDER BY ticker, COALESCE(binds_at, bar_end) DESC, grain DESC, generation DESC, bar_start DESC`
-
-func logFXBindingPlan(t *testing.T, ctx context.Context, db *sql.DB, at time.Time) {
-	t.Helper()
-	rows, err := db.QueryContext(ctx, boundedFXFixingSelect, []string{"EUR", "GBP"}, at, "76 hours", []string{"massive"}, "124 hours", "72 hours")
-	if err != nil {
-		t.Fatalf("EXPLAIN: %v", err)
-	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("binding plan:\n%s", strings.Join(plan, "\n"))
 }
 
 // legacyFXFixingSelect is the binding query as it read before binds_at existed; the massive primary must answer exactly as it.
