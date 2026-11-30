@@ -163,6 +163,9 @@ var (
 	pegWitnessWarn = big.NewRat(5, 1000)
 )
 
+// PegMedianLimit is the witnesses' median limit (2%), a copy.
+func PegMedianLimit() *big.Rat { return new(big.Rat).Set(pegMedianLimit) }
+
 // PegWitnessCheck judges a peg against its witnesses for one value date. home is the home central bank's last two observations
 // (oldest first; empty without one); others is each other witness's observation. departed means no peg row may be written, so the
 // binding ages out to withheld instead of smoothing over a break; warn means some witness is past 0.5%.

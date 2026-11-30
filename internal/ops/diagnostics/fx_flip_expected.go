@@ -2,9 +2,12 @@ package diagnostics
 
 import (
 	"fmt"
+	"maps"
 	"math/big"
-	"sort"
+	"slices"
 	"strings"
+
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 )
 
 // fxFlipExpectedCap bounds an expected entry's tolerance: its gap plus fxFlipExpectedMargin.
@@ -30,22 +33,25 @@ var fxFlipReview = map[string]int64{
 	"SCR": 15,
 }
 
-// fxFlipAccept parses -accept-review: a comma-separated list of [fxFlipReview] tickers.
-func fxFlipAccept(list string) (map[string]bool, error) {
+// fxFlipAccept parses -accept-review: a comma-separated list of tickers, checked by [fxFlipAcceptable] once policies are read.
+func fxFlipAccept(list string) map[string]bool {
 	out := map[string]bool{}
 	for _, t := range strings.Split(list, ",") {
-		if t = strings.ToUpper(strings.TrimSpace(t)); t == "" {
+		if t = strings.ToUpper(strings.TrimSpace(t)); t != "" {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// fxFlipAcceptable refuses an accepted ticker that is neither an [fxFlipReview] ticker nor a peg under current.
+func fxFlipAcceptable(accept map[string]bool, current map[string]forex.SourcePolicy) error {
+	for _, t := range slices.Sorted(maps.Keys(accept)) {
+		if _, review := fxFlipReview[t]; review || current[t].Kind == forex.PolicyPeg {
 			continue
 		}
-		if _, ok := fxFlipReview[t]; !ok {
-			names := make([]string, 0, len(fxFlipReview))
-			for n := range fxFlipReview {
-				names = append(names, n)
-			}
-			sort.Strings(names)
-			return nil, fmt.Errorf("-accept-review %s: not a review ticker (%s)", t, strings.Join(names, ", "))
-		}
-		out[t] = true
+		names := slices.Sorted(maps.Keys(fxFlipReview))
+		return fmt.Errorf("-accept-review %s: neither a review ticker (%s) nor a peg", t, strings.Join(names, ", "))
 	}
-	return out, nil
+	return nil
 }
