@@ -85,6 +85,8 @@ var issuerNAVBindings = []IssuerNAVBinding{
 type issuerNAVTable struct {
 	byContract map[string]IssuerNAVBinding
 	byPair     map[instrumentKey]IssuerNAVBinding
+	// bySeries is keyed source + "/" + symbol.
+	bySeries map[string]IssuerNAVBinding
 }
 
 var issuerNAVIndex = func() issuerNAVTable {
@@ -98,8 +100,9 @@ var issuerNAVIndex = func() issuerNAVTable {
 // indexIssuerNAV stamps ReviewBy and refuses an identity or series bound twice, or a binding
 // naming both identity kinds or neither.
 func indexIssuerNAV(bindings []IssuerNAVBinding) (issuerNAVTable, error) {
-	t := issuerNAVTable{byContract: map[string]IssuerNAVBinding{}, byPair: map[instrumentKey]IssuerNAVBinding{}}
-	series := map[string]bool{}
+	t := issuerNAVTable{
+		byContract: map[string]IssuerNAVBinding{}, byPair: map[instrumentKey]IssuerNAVBinding{}, bySeries: map[string]IssuerNAVBinding{},
+	}
 	for i, b := range bindings {
 		reviewBy, err := reviewByDate(b.VerifiedOn, ConstantNAVReviewInterval)
 		if err != nil {
@@ -110,10 +113,10 @@ func indexIssuerNAV(bindings []IssuerNAVBinding) (issuerNAVTable, error) {
 		if (b.ContractID == "") == (b.Code == "" || b.Issuer == "") {
 			return issuerNAVTable{}, fmt.Errorf("issuer NAV binding %s: set a contract or a (code, issuer), not both", b.Symbol)
 		}
-		if series[b.Source+"/"+b.Symbol] {
+		if _, dup := t.bySeries[b.Source+"/"+b.Symbol]; dup {
 			return issuerNAVTable{}, fmt.Errorf("issuer NAV binding %s/%s: series bound twice", b.Source, b.Symbol)
 		}
-		series[b.Source+"/"+b.Symbol] = true
+		t.bySeries[b.Source+"/"+b.Symbol] = b
 		if b.ContractID != "" {
 			if _, dup := t.byContract[b.ContractID]; dup {
 				return issuerNAVTable{}, fmt.Errorf("issuer NAV binding %s: contract %s bound twice", b.Symbol, b.ContractID)
@@ -153,9 +156,26 @@ func IssuerNAVBindings(source string) []IssuerNAVBinding {
 	return out
 }
 
+// AllIssuerNAVBindings returns a copy of every binding, of every source.
+func AllIssuerNAVBindings() []IssuerNAVBinding {
+	return append([]IssuerNAVBinding(nil), issuerNAVBindings...)
+}
+
 // IsIssuerNAVSource reports whether source publishes issuer NAV series.
 func IsIssuerNAVSource(source string) bool {
 	return source == IssuerNAVSourceSpiko || source == IssuerNAVSourceEtherfuse
+}
+
+// IsIssuerNAVStream reports whether an oracle_updates stream, as wire ids, is a bound issuer NAV series exactly as its
+// binding states it: `raw:<symbol>` in `fiat:<currency>` from the binding's source. Such a row stays raw on purpose so
+// no price path reads it; it is matched to its Stellar identity here, not by a symbol mapping.
+func IsIssuerNAVStream(source, asset, quote string) bool {
+	symbol, raw := strings.CutPrefix(asset, "raw:")
+	if !raw {
+		return false
+	}
+	b, ok := issuerNAVIndex.bySeries[source+"/"+symbol]
+	return ok && quote == "fiat:"+b.Currency
 }
 
 // ReviewDue reports whether the binding is strictly past its review deadline at now.

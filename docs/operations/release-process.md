@@ -68,9 +68,15 @@ A failure found mid-release wastes a tag and forces a `.N+1` cut.
    `origin/main`; the tag does not exist locally or on origin; a
    **non-empty** `## [vX.Y.Z] - YYYY-MM-DD` section exists; the newest
    `docs/operations/sla-proof-YYYY-MM-DD.md` is within
-   `SLA_PROOF_MAX_AGE_DAYS` (default 45) and records `Verdict: PROVEN`
-   (any other verdict refuses unless `SLA_PROOF_OVERRIDE_REASON` carries a
-   non-empty reason, which the script echoes); and
+   `SLA_PROOF_MAX_AGE_DAYS` (default 45) and records `Verdict: PROVEN`, or
+   is `NOT PROVEN` only through latency misses its JSON record shows to be
+   tolerable (every availability row held, each missed p95/p99 row over
+   target for at most 1.0 % of the window, no missed endpoint repeating
+   from the preceding proof — the proof whose window ends where this one
+   starts, with the same endpoints — and a clean window), which passes with a `WARN`
+   naming each miss. Any other verdict refuses unless
+   `SLA_PROOF_OVERRIDE_REASON` carries a non-empty reason, which the
+   script echoes ([the rule](sla-proof-procedure.md#the-release-gates-reading-of-a-proof)); and
    `make prepush` prints `ALL REQUIRED CHECKS PASSED` (~20 min) with `main`
    unmoved. Non-TTY runs must pass `--yes` or `--dry-run` (exit 2 otherwise).
    Before prepush it dispatches the full `ci.yml` run that `release.yml`

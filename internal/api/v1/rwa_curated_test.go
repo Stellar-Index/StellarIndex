@@ -78,8 +78,8 @@ func publishedFixtureAt(executedAt time.Time) *timescale.CuratedRWAPublished {
 		SplitExecutedAt:  executedAt,
 		ObservedAt:       time.Now().UTC(),
 		BySubclass: []timescale.CuratedRWAPublishedSplit{
-			{Subclass: "US Treasuries", ValueUSD: "3100000000"},
-			{Subclass: "Private Credit", ValueUSD: "904795860.00"},
+			{Label: "US Treasuries", ValueUSD: "3100000000"},
+			{Label: "Private Credit", ValueUSD: "904795860.00"},
 		},
 		Series: []timescale.CuratedRWAPublishedPoint{
 			{MonthEnd: month(2025, 6, 30), ValueUSD: "3800000000.5"},

@@ -8,6 +8,7 @@ import { Panel } from '@/components/reveal';
 import { RWAHistoryPanel } from './RWAHistoryPanel';
 import { RWAPremiumPanel } from './RWAPremiumPanel';
 import { PremiumBars, ShareBars } from './RWACharts';
+import { CuratedCompanies, FaceValuePanel } from './RWACuratedCompanies';
 import { apiGet, asExample } from '@/api/client';
 import type { Envelope } from '@/api/client';
 import { useAssets } from '@/api/hooks';
@@ -637,6 +638,7 @@ export function RWAView() {
             rows={data.curated_assets ?? []}
             verifiedFloor={summary.reference_valuation?.lower_bound === true}
           />
+          <FaceValuePanel faceValue={data.face_value} />
         </div>
       )}
 
@@ -907,6 +909,10 @@ function PublishedTotals({
         {published.series.length === 1 ? '' : 's'} published ·{' '}
         {published.source}
       </p>
+      <CuratedCompanies
+        published={published}
+        month={monthLabel(published.as_of)}
+      />
     </>
   );
 }

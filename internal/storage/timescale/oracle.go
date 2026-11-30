@@ -597,6 +597,50 @@ func (s *Store) LatestOracleStreams(ctx context.Context) ([]canonical.OracleUpda
 	return out, nil
 }
 
+// OracleSeriesWindow returns every row of the named (source, asset, quote) streams in LatestOracleStreams' trailing 7-day
+// window, up to now, carrying source, ts, asset, quote, price and decimals only. ContractID in a key is ignored.
+func (s *Store) OracleSeriesWindow(ctx context.Context, keys []OracleStreamKey) ([]canonical.OracleUpdate, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	src, asset, quote := make([]string, len(keys)), make([]string, len(keys)), make([]string, len(keys))
+	for i, k := range keys {
+		src[i], asset[i], quote[i] = k.Source, k.Asset, k.Quote
+	}
+	const q = `
+        SELECT o.source, o.ts, o.asset, o.quote, o.price, o.decimals
+          FROM unnest($1::text[], $2::text[], $3::text[]) AS k(source, asset, quote)
+          JOIN oracle_updates o ON o.asset = k.asset AND o.quote = k.quote AND o.source = k.source
+         WHERE o.ts > NOW() - INTERVAL '7 days' AND o.ts <= NOW()
+    `
+	rows, err := s.db.QueryContext(ctx, q, src, asset, quote)
+	if err != nil {
+		return nil, fmt.Errorf("timescale: OracleSeriesWindow (%d keys): %w", len(keys), err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []canonical.OracleUpdate
+	for rows.Next() {
+		var u canonical.OracleUpdate
+		var assetStr, quoteStr string
+		var decimals int16
+		if err := rows.Scan(&u.Source, &u.Timestamp, &assetStr, &quoteStr, &u.Price, &decimals); err != nil {
+			return nil, fmt.Errorf("timescale: OracleSeriesWindow scan: %w", err)
+		}
+		if u.Asset, err = canonical.ParseAsset(assetStr); err != nil {
+			return nil, fmt.Errorf("timescale: OracleSeriesWindow asset %q: %w", assetStr, err)
+		}
+		if u.Quote, err = canonical.ParseAsset(quoteStr); err != nil {
+			return nil, fmt.Errorf("timescale: OracleSeriesWindow quote %q: %w", quoteStr, err)
+		}
+		u.Decimals = uint8(decimals)
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("timescale: OracleSeriesWindow rows: %w", err)
+	}
+	return out, nil
+}
+
 // OracleDayPoint is one day bucket of one oracle's observations of one asset from `oracle_prices_1d`; Price is the bucket's CLOSING observation, and closes of two sources within a day cannot be ordered.
 type OracleDayPoint struct {
 	// Bucket is the UTC day (time_bucket('1 day', ts)).

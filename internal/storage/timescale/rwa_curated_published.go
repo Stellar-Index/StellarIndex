@@ -27,6 +27,9 @@ const (
 	CuratedRWASeriesMonthlyTotal = "rwa_mcap_monthly"
 	// CuratedRWASeriesMonthlyBySubclass is one row per (month_end, subclass), the curator's own split.
 	CuratedRWASeriesMonthlyBySubclass = "rwa_mcap_monthly_by_subclass"
+	// CuratedRWASeriesMonthlyByCompany is one row per (month_end, company), the curator's per-issuer split; the
+	// company label travels in the subclass column, the series' one label column.
+	CuratedRWASeriesMonthlyByCompany = "rwa_mcap_monthly_by_company"
 )
 
 // CuratedRWAPublishedRow is one point of a published series, as the curator's query printed it.
@@ -34,7 +37,7 @@ type CuratedRWAPublishedRow struct {
 	Series string
 	// MonthEnd is the last day of the bucketed month, midnight UTC, stored as a date.
 	MonthEnd time.Time
-	// Subclass is the curator's label on the split series; empty on the total.
+	// Subclass is the curator's label on a split series (subclass or company); empty on the total.
 	Subclass string
 	// ValueUSD is the printed figure as a DECIMAL STRING (ADR-0003).
 	ValueUSD string
@@ -50,9 +53,9 @@ type CuratedRWAPublishedPoint struct {
 	ValueUSD string
 }
 
-// CuratedRWAPublishedSplit is one (subclass, value) of the latest month's split.
+// CuratedRWAPublishedSplit is one (label, value) of the latest month's split; the label is a subclass or a company.
 type CuratedRWAPublishedSplit struct {
-	Subclass string
+	Label    string
 	ValueUSD string
 }
 
@@ -71,6 +74,10 @@ type CuratedRWAPublished struct {
 	ObservedAt time.Time
 	// BySubclass is the split for MonthEnd, largest first; empty when that month has no split rows.
 	BySubclass []CuratedRWAPublishedSplit
+	// ByCompany is the per-company split for MonthEnd with its own provenance, as BySubclass.
+	ByCompany          []CuratedRWAPublishedSplit
+	CompanySourceQuery int64
+	CompanyExecutedAt  time.Time
 	// Series is the whole total series, oldest first.
 	Series []CuratedRWAPublishedPoint
 }
@@ -191,14 +198,14 @@ const curatedRWAPublishedTotalSQL = `
 		   AND ` + curatedRWAPublishedRecognisedSQL + `
 		 ORDER BY month_end ASC`
 
-// curatedRWAPublishedSplitSQL serves one month's split, largest first. ORDER BY names the TABLE column: an unqualified value_usd
+// curatedRWAPublishedSplitSQL serves one split series' month, largest first. ORDER BY names the TABLE column: an unqualified value_usd
 // resolves to the text output name and would sort amounts as text ("904795860.00" above "3100000000.00").
 const curatedRWAPublishedSplitSQL = `
 		SELECT subclass, value_usd::text, source_query, executed_at
 		  FROM curated_rwa_published_series
 		 WHERE curator = $1
-		   AND series = '` + CuratedRWASeriesMonthlyBySubclass + `'
 		   AND month_end = $2::date
+		   AND series = $3::text
 		   AND ` + curatedRWAPublishedRecognisedSQL + `
 		 ORDER BY curated_rwa_published_series.value_usd DESC, subclass ASC`
 
@@ -235,29 +242,44 @@ func (s *Store) LatestCuratedPublished(ctx context.Context, curator string) (*Cu
 		return nil, nil
 	}
 
-	split, err := s.db.QueryContext(ctx, curatedRWAPublishedSplitSQL, curator, out.MonthEnd.Format("2006-01-02"))
-	if err != nil {
-		return nil, fmt.Errorf("curated rwa published: split: %w", err)
+	if out.BySubclass, out.SplitSourceQuery, out.SplitExecutedAt, err = s.curatedPublishedSplit(
+		ctx, curator, CuratedRWASeriesMonthlyBySubclass, out.MonthEnd); err != nil {
+		return nil, err
 	}
-	defer func() { _ = split.Close() }()
-	for split.Next() {
-		var (
-			sp         CuratedRWAPublishedSplit
-			executedAt time.Time
-		)
-		if err := split.Scan(&sp.Subclass, &sp.ValueUSD, &out.SplitSourceQuery, &executedAt); err != nil {
-			return nil, fmt.Errorf("curated rwa published: scan split: %w", err)
-		}
-		out.BySubclass = append(out.BySubclass, sp)
-		// The split is as fresh as its oldest row.
-		if out.SplitExecutedAt.IsZero() || executedAt.Before(out.SplitExecutedAt) {
-			out.SplitExecutedAt = executedAt.UTC()
-		}
-	}
-	if err := split.Err(); err != nil {
-		return nil, fmt.Errorf("curated rwa published: split rows: %w", err)
+	if out.ByCompany, out.CompanySourceQuery, out.CompanyExecutedAt, err = s.curatedPublishedSplit(
+		ctx, curator, CuratedRWASeriesMonthlyByCompany, out.MonthEnd); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// curatedPublishedSplit reads one split series for one month, largest first; executedAt is its oldest row's, zero when it has none.
+func (s *Store) curatedPublishedSplit(
+	ctx context.Context, curator, series string, month time.Time,
+) (out []CuratedRWAPublishedSplit, sourceQuery int64, executedAt time.Time, err error) {
+	rows, err := s.db.QueryContext(ctx, curatedRWAPublishedSplitSQL, curator, month.Format("2006-01-02"), series)
+	if err != nil {
+		return nil, 0, time.Time{}, fmt.Errorf("curated rwa published: %s: %w", series, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			sp CuratedRWAPublishedSplit
+			at time.Time
+		)
+		if err := rows.Scan(&sp.Label, &sp.ValueUSD, &sourceQuery, &at); err != nil {
+			return nil, 0, time.Time{}, fmt.Errorf("curated rwa published: scan %s: %w", series, err)
+		}
+		out = append(out, sp)
+		// A split is as fresh as its oldest row.
+		if executedAt.IsZero() || at.Before(executedAt) {
+			executedAt = at.UTC()
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, time.Time{}, fmt.Errorf("curated rwa published: %s rows: %w", series, err)
+	}
+	return out, sourceQuery, executedAt, nil
 }
 
 // dateUTC pins a scanned `date` to midnight UTC: pgx decodes it in the local zone, which could

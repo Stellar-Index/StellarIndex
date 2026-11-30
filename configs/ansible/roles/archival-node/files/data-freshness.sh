@@ -136,11 +136,12 @@ WITH f AS (
   -- false-firing — otherwise it reads stale ~21h of every day. Tiingo is the
   -- same shape: end-of-day fund NAV bars, and a re-poll of a stored bar hits
   -- the primary key without moving ingested_at, so the age only resets when a
-  -- NEW bar lands (none on weekends/holidays). chainlink-stellar publishes on
+  -- NEW bar lands (none on weekends/holidays). Spiko's issuer NAV rows are keyed
+  -- on the valuation day in the same way. chainlink-stellar publishes on
   -- deviation or a 24h heartbeat, so it gets 26h. 'chainlink' (the Ethereum
   -- poller) is retired; its historical rows stay and must not read stale.
   SELECT 'oracle'  AS domain, source AS src, extract(epoch FROM now()-max(ingested_at)) AS age,
-         CASE WHEN source IN ('ecb', 'tiingo') THEN 345600
+         CASE WHEN source IN ('ecb', 'tiingo', 'spiko') THEN 345600
               WHEN source = 'chainlink-stellar' THEN 93600 ELSE 10800 END AS thr
     FROM oracle_updates WHERE source <> 'chainlink' GROUP BY source
   UNION ALL

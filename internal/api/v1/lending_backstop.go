@@ -122,13 +122,17 @@ func (s *Server) handleLendingPoolBackstop(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	fillBackstopView(&view, st)
-	var priceStale, priceUnread bool
+	var flags Flags
+	var lastGood string
 	if view.Available {
-		priceStale, priceUnread = s.valueBackstopView(ctx, &view, st)
+		flags, lastGood = s.valueBackstopView(ctx, &view, st)
 	}
 	wm, stale, _ := s.lakeWatermark(ctx)
 	view.AsOfLedger = wm
-	writeEnvelope(w, Envelope{Data: view, AsOf: WireTime(time.Now().UTC()), Flags: Flags{Stale: stale || priceStale, Degraded: priceUnread}})
+	flags.Stale = flags.Stale || stale
+	noteLendingDegradedCause(ctx, flags, lastGood)
+	flags.Degraded = flags.Degraded || lastGood != ""
+	writeEnvelope(w, Envelope{Data: view, AsOf: WireTime(time.Now().UTC()), Flags: flags})
 }
 
 // backstopLineage names the pool's protocol, or the unavailable reason: V1 backstop storage keys are not verified, so never guessed.

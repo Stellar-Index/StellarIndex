@@ -134,8 +134,14 @@ const (
 // source's arm mechanics. A barred series reaches neither the reference, its valuation, nor nav_disagreement.
 var rwaIssuerNAVBarred = external.RedistributionBarred
 
-// rwaIssuerNAVMaxAge is the oldest issuer NAV served, as for a fund NAV: five days spans a weekend plus a holiday.
-const rwaIssuerNAVMaxAge = rwaFundNAVMaxAge
+// An issuer NAV's age is counted in missed business days ([rwaIssuerNAVMissedDays]) from when its figure first appeared
+// ([external.NAVAgeOrigin], the origin the alert gauge carries), so a weekend never counts and a
+// holiday closure costs only its own days. Past one missed day it is served labelled stale; past three it is refused, which
+// covers a weekend plus a two-day closure with a day to spare and caps a stopped series at seven calendar days.
+const (
+	rwaIssuerNAVStaleAfterMissed   = 1
+	rwaIssuerNAVExpiredAfterMissed = 3
+)
 
 // rwaIssuerNAVDisagreement is 0.5%: wider than the FX rate's intraday drift against an oracle's push, narrow enough to catch a
 // stale oracle or a mis-bound series.
@@ -267,6 +273,9 @@ type rwaReference struct {
 	// nav and currency are set on an issuer NAV only, whose wire and value are in that currency, not dollars.
 	nav      *big.Rat
 	currency string
+	// since, on an issuer NAV only, is when it starts ageing ([external.NAVAgeOrigin]), at or before asOf; the
+	// NAV's staleness and expiry count from it, while asOf stays the issuer's own stamp.
+	since time.Time
 }
 
 // rwaFXRate is the dollar value of one unit of a NAV currency, read once per build through the judged FX path.
@@ -330,8 +339,46 @@ func rwaAddIssuerNAV(into map[string]rwaReference, u canonical.OracleUpdate, now
 		asset:    u.Asset,
 		asOf:     u.Timestamp,
 		currency: u.Quote.Code,
+		since:    u.Timestamp,
 	}
 	return true
+}
+
+// RWAIssuerNAVSeriesReader reads the trailing window of the issuer NAV series, so a NAV is aged from when its figure first
+// appeared rather than from its newest re-stamp. It is type-asserted off [Options.OracleHistory] (*timescale.Store); a
+// reader without it ages a NAV from its newest row's own stamp.
+type RWAIssuerNAVSeriesReader interface {
+	OracleSeriesWindow(ctx context.Context, keys []timescale.OracleStreamKey) ([]canonical.OracleUpdate, error)
+}
+
+// ageIssuerNAV sets each issuer NAV's since from the series' stored rows. A since later than the snapshot row's own stamp
+// means a new figure landed between the two reads; the row's stamp is kept, as it is then the honest origin.
+func (r *rwaReferences) ageIssuerNAV(ctx context.Context, reader RWAIssuerNAVSeriesReader, now time.Time) error {
+	if reader == nil || len(r.issuerNAV) == 0 {
+		return nil
+	}
+	var keys []timescale.OracleStreamKey
+	for _, b := range rwa.AllIssuerNAVBindings() {
+		keys = append(keys, timescale.OracleStreamKey{Source: b.Source, Asset: "raw:" + b.Symbol, Quote: "fiat:" + b.Currency})
+	}
+	rows, err := reader.OracleSeriesWindow(ctx, keys)
+	if err != nil {
+		return err
+	}
+	bySource := map[string][]canonical.OracleUpdate{}
+	for _, u := range rows {
+		bySource[u.Source] = append(bySource[u.Source], u)
+	}
+	for source, rs := range bySource {
+		for symbol, since := range external.NAVAgeOrigin(source, rs, now) {
+			key := rwaIssuerNAVKey(source, symbol)
+			if ref, ok := r.issuerNAV[key]; ok && !since.After(ref.asOf) {
+				ref.since = since
+				r.issuerNAV[key] = ref
+			}
+		}
+	}
+	return nil
 }
 
 // rwaInstrumentOracleRow admits only instrument feeds (whether a Stellar asset may be answered with one is R-0's question, asked per
@@ -524,6 +571,13 @@ func (s *Server) fillRWAReferences(done chan struct{}) {
 		s.logger.Warn("rwa references: oracle stream read failed", "err", err)
 	} else {
 		built = rwaReferenceSnapshotFrom(updates)
+		// Without the series read a re-stamped frozen figure would read as fresh, so its failure fails the whole snapshot.
+		series, _ := s.OracleHistory.(RWAIssuerNAVSeriesReader)
+		if err := built.ageIssuerNAV(ctx, series, time.Now()); err != nil {
+			obs.APICacheOpsTotal.WithLabelValues("rwa_references", "issuer_nav_series", "refresh_error").Inc()
+			s.logger.Warn("rwa references: issuer NAV series read failed", "err", err)
+			built = rwaReferences{}
+		}
 	}
 
 	s.rwaRefMu.Lock()
@@ -898,7 +952,7 @@ func rwaApplyFundNAVReference(a *RWAAsset, snap rwaReferences, now time.Time) bo
 
 // rwaApplyIssuerNAVReference prices a row at its issuer's published NAV in dollars, reporting whether it decided the row. A
 // bound series decides the row whatever its state, so one threshold governs it: no row in the stream is refused
-// [RWAPremiumNoReference], one older than [rwaIssuerNAVMaxAge] [RWAPremiumReferenceExpired], one with no current FX rate
+// [RWAPremiumNoReference], one past [rwaIssuerNAVExpired] [RWAPremiumReferenceExpired], one with no current FX rate
 // [RWAPremiumReferenceNotUSD] (never converted at an old rate), one outside the served guard's band around a usable listing
 // price [RWAPremiumReferenceOutsideListingBound]. Only a withheld source, or an oracle read that did not answer, leaves the
 // row to the lower arms.
@@ -916,7 +970,7 @@ func rwaApplyIssuerNAVReference(a *RWAAsset, snap rwaReferences, listing timesca
 		rwaRefuseReference(a, RWAPremiumNoReference)
 		return true
 	}
-	if now.Sub(nav.asOf) > rwaIssuerNAVMaxAge {
+	if rwaIssuerNAVExpired(nav.since, now) {
 		rwaRefuseReference(a, RWAPremiumReferenceExpired)
 		return true
 	}
@@ -942,7 +996,7 @@ func rwaApplyIssuerNAVReference(a *RWAAsset, snap rwaReferences, listing timesca
 		Feed:       nav.feed,
 		Quote:      "fiat:USD",
 		AsOf:       WireTime(nav.asOf),
-		Stale:      rwaIssuerNAVStale(nav.asOf, now) || b.ReviewDue(now),
+		Stale:      rwaIssuerNAVStale(nav.since, now) || b.ReviewDue(now),
 		Provenance: RWAReferenceIssuerNAV,
 		IssuerNAV:  src,
 	}
@@ -968,18 +1022,28 @@ func (r rwaReferences) issuerNAVUSD(nav rwaReference, bound string, now time.Tim
 	return new(big.Rat).Mul(nav.nav, rate.rate), &rate, true
 }
 
-// rwaIssuerNAVStale reports more than one weekday between the NAV's day and today: a Friday NAV is current through Monday,
-// and one public holiday more is tolerated before the label.
-func rwaIssuerNAVStale(asOf, now time.Time) bool {
-	day := asOf.UTC().Truncate(24 * time.Hour)
+// rwaIssuerNAVMissedDays counts the weekdays strictly between since's UTC day and today's, stopping once past the expiry
+// bound: today is excluded because its NAV may not be out yet. stellarindex_issuer_nav_stale computes the same count.
+func rwaIssuerNAVMissedDays(since, now time.Time) int {
+	day := since.UTC().Truncate(24 * time.Hour)
 	today := now.UTC().Truncate(24 * time.Hour)
 	missed := 0
-	for d := day.AddDate(0, 0, 1); d.Before(today); d = d.AddDate(0, 0, 1) {
+	for d := day.AddDate(0, 0, 1); d.Before(today) && missed <= rwaIssuerNAVExpiredAfterMissed; d = d.AddDate(0, 0, 1) {
 		if wd := d.Weekday(); wd != time.Saturday && wd != time.Sunday {
 			missed++
 		}
 	}
-	return missed > 1
+	return missed
+}
+
+// rwaIssuerNAVStale reports a NAV served but labelled stale: a Friday NAV is current through Tuesday (one holiday).
+func rwaIssuerNAVStale(since, now time.Time) bool {
+	return rwaIssuerNAVMissedDays(since, now) > rwaIssuerNAVStaleAfterMissed
+}
+
+// rwaIssuerNAVExpired reports a NAV refused outright: a Friday NAV is served through the next Thursday.
+func rwaIssuerNAVExpired(since, now time.Time) bool {
+	return rwaIssuerNAVMissedDays(since, now) > rwaIssuerNAVExpiredAfterMissed
 }
 
 // rwaIssuerNAVDisagrees reports whether the bound issuer NAV, if servable, differs from the oracle value by more than
@@ -991,7 +1055,7 @@ func rwaIssuerNAVDisagrees(a *RWAAsset, snap rwaReferences, oracle *big.Rat, ora
 		return false
 	}
 	nav, ok := snap.issuerNAV[rwaIssuerNAVKey(b.Source, b.Symbol)]
-	if !ok || now.Sub(nav.asOf) > rwaIssuerNAVMaxAge {
+	if !ok || rwaIssuerNAVExpired(nav.since, now) {
 		return false
 	}
 	usd, fx, ok := snap.issuerNAVUSD(nav, b.Currency, now)

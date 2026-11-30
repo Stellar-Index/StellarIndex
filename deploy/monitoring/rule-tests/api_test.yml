@@ -1269,6 +1269,35 @@ tests:
         alertname: stellarindex_api_cache_refresh_failing
         exp_alerts: []
 
+  # The /v1/rwa/assets reference snapshot's issuer NAV series read failing on every
+  # 30 s rebuild is covered by the same rule.
+  - interval: 1m
+    name: a sustained rwa_references issuer NAV series read failure tickets
+    input_series:
+      - series: 'stellarindex_api_cache_ops_total{job="stellarindex_api",instance="r1:8080",cache="rwa_references",op="issuer_nav_series",result="refresh_error"}'
+        values: '0+2x60'
+
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: stellarindex_api_cache_refresh_failing
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: api
+              cache: rwa_references
+              op: issuer_nav_series
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api.md#stellarindex_api_cache_refresh_failing
+              summary: "API cache rwa_references/issuer_nav_series background refresh failing"
+              description: |
+                The background refresh for rwa_references/issuer_nav_series
+                has failed in every 15 min window for 30 min. Callers are being
+                served the last good value with flags.stale set, and it keeps
+                ageing. Check the API logs for the refresh error and the
+                upstream store (Postgres / ClickHouse) for that op.
+                See the cache-miss-rate-high runbook, "Refresh failures".
+
   # ── magic_link_tokens table-fill bound ─────────────────────────────
   - interval: 1m
     name: magic_link_token_rows above 10000 for 30m tickets

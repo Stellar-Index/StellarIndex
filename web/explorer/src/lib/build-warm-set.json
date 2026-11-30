@@ -1,0 +1,7 @@
+{
+  "assetListing": "/v1/assets?limit=500&include=sparkline24h,sparkline7d",
+  "assetDetail": "/v1/assets/{asset}",
+  "assetPools": "/v1/pools?asset={asset}&limit=100&order_by=volume_24h_usd_desc",
+  "marketListing": "/v1/markets?limit=500&order_by=volume_24h_usd_desc",
+  "pairPools": "/v1/pools?base={base}&quote={quote}&limit=50"
+}

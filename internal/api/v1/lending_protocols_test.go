@@ -86,7 +86,9 @@ type protocolsCase struct {
 	v1Pool            func(ratesFixture) string
 	blntListFail      bool
 	blntListsBlendOne bool
-	thinBLNT          bool // BLND 0.05 clears the substance floor, BLNT 0.01 trades below it
+	thinBLNT          bool            // BLND 0.05 clears the substance floor, BLNT 0.01 trades below it
+	unpricedOther     bool            // with clean: otherToken has no USD price, so a complete read still leaves it out
+	staleAssets       map[string]bool // asset ids the price reader marks stale
 	revenue           v1.ProtocolStatsReader
 	completeness      v1.CompletenessReader // the writers' history verdicts; nil leaves every writer unverified
 }
@@ -107,6 +109,9 @@ func newProtocolsServer(t *testing.T, c protocolsCase) protocolsFixture {
 		frozen.Reserves = append(frozen.Reserves, rateReserve(f.frozenPool, f.otherToken, 10_000_000, 0.20, 0.25, true))
 		f.explorer.pools[f.frozenPool] = frozen
 		prices[f.otherToken], prices[f.usdc], prices[blntAssetID] = "2", "1", "0.01"
+		if c.unpricedOther {
+			delete(prices, f.otherToken)
+		}
 	}
 	if c.blntListsBlendOne {
 		f.lending.blntPools = append(f.lending.blntPools, timescale.BlendPoolSummary{Pool: f.activePool})
@@ -132,7 +137,7 @@ func newProtocolsServer(t *testing.T, c protocolsCase) protocolsFixture {
 			t.Fatal(err)
 		}
 	}
-	var priceReader v1.PriceReader = &assetKeyedPriceReader{usd: prices}
+	var priceReader v1.PriceReader = &assetKeyedPriceReader{usd: prices, stale: c.staleAssets}
 	if c.thinBLNT {
 		r := newChokepointReader(nil, blntAssetID)
 		r.prices[blndAssetID+"/fiat:USD"], r.prices[blntAssetID+"/fiat:USD"] = "0.05", "0.01"

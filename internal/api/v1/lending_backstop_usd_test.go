@@ -1,10 +1,17 @@
 package v1_test
 
 import (
+	"errors"
+	"maps"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
@@ -76,6 +83,52 @@ func TestLendingPoolBackstop_BLNTUnknownAssetIsWithheld(t *testing.T) {
 	// A balance with no token read is not a missing balance.
 	if st := got.Tiers[1]; st.TokensUSD != nil || strOrNil(st.USDReason) != "token_unknown" {
 		t.Errorf("tokenless SecondLoss = %+v, want token_unknown", st)
+	}
+}
+
+// backstopReasons snapshots the backstop route's degraded-response counts by reason; the returned func is each one's growth since.
+func backstopReasons(t *testing.T) func() map[string]float64 {
+	t.Helper()
+	const route = "/v1/lending/pools/{pool}/backstop"
+	reasons := []string{obs.DegradedPartialRead, obs.DegradedRefreshFailed, obs.DegradedSourceStale, obs.DegradedOther}
+	before := map[string]float64{}
+	for _, r := range reasons {
+		before[r] = testutil.ToFloat64(obs.APIDegradedResponsesTotal.WithLabelValues(route, r))
+	}
+	return func() map[string]float64 {
+		out := map[string]float64{}
+		for _, r := range reasons {
+			if d := testutil.ToFloat64(obs.APIDegradedResponsesTotal.WithLabelValues(route, r)) - before[r]; d != 0 {
+				out[r] = d
+			}
+		}
+		return out
+	}
+}
+
+// TestLendingPoolBackstop_FailedPriceReadIsPartialRead: a tier left unvalued by a failed price read degrades the body, counted
+// as partial_read, never other.
+func TestLendingPoolBackstop_FailedPriceReadIsPartialRead(t *testing.T) {
+	unknown := blend.PoolVersionUnknown
+	ex := &stubBackstopExplorer{stubExplorerReader: &stubExplorerReader{}, state: clickhouse.LendingBackstopState{
+		Instance: &clickhouse.PoolInstance{Backstop: blnt.MainnetBackstop},
+		Tiers: []clickhouse.BackstopTierState{
+			{Tier: "FirstLoss", Asset: "Xlm", Token: nativeSAC(t), Balance: &clickhouse.BackstopBalance{Shares: big.NewInt(1e7), Tokens: big.NewInt(1e7), Q4W: big.NewInt(0)}},
+		},
+	}}
+	srv := v1.New(v1.Options{
+		Explorer: ex, Prices: &stubPriceReader{errByPair: map[string]error{"native/fiat:USD": errors.New("price store down")}},
+		Lending: &stubBLNTLendingReader{stubLendingReader: stubLendingReader{version: &unknown}, blntAssets: []string{mkCStrkey(t, 3)}},
+	})
+	grown := backstopReasons(t)
+	// Served in-process: the metrics middleware counts after the handler returns, which a client can outrun.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/lending/pools/"+blnt.MainnetFixedPool+"/backstop", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status %d cache-control %q, want a degraded 200", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if got := grown(); !maps.Equal(got, map[string]float64{obs.DegradedPartialRead: 1}) {
+		t.Errorf("degraded responses by reason = %v, want one partial_read", got)
 	}
 }
 

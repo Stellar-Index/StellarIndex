@@ -160,6 +160,31 @@ type OracleStreamKey struct {
 	Source, ContractID, Asset, Quote string
 }
 
+// ForgetOracleStreams deletes the registry rows for keys and returns how many it deleted.
+func (s *Store) ForgetOracleStreams(ctx context.Context, keys []OracleStreamKey) (int64, error) {
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	src, cid, asset, quote := make([]string, len(keys)), make([]string, len(keys)), make([]string, len(keys)), make([]string, len(keys))
+	for i, k := range keys {
+		src[i], cid[i], asset[i], quote[i] = k.Source, k.ContractID, k.Asset, k.Quote
+	}
+	const q = `
+		DELETE FROM oracle_stream_registry r
+		 USING unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS k(source, contract_id, asset, quote)
+		 WHERE r.source = k.source AND r.contract_id = k.contract_id AND r.asset = k.asset AND r.quote = k.quote
+	`
+	res, err := s.db.ExecContext(ctx, q, src, cid, asset, quote)
+	if err != nil {
+		return 0, fmt.Errorf("timescale: ForgetOracleStreams (%d keys): %w", len(keys), err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("timescale: ForgetOracleStreams: %w", err)
+	}
+	return n, nil
+}
+
 // OracleStreamFirstSeen returns first_seen_ts for every registry row. A stream with no row is absent, never defaulted.
 func (s *Store) OracleStreamFirstSeen(ctx context.Context) (map[OracleStreamKey]time.Time, error) {
 	const q = `SELECT source, contract_id, asset, quote, first_seen_ts FROM oracle_stream_registry`

@@ -1924,6 +1924,10 @@ export interface paths {
          *
          *     A failed BLNT read serves the Blend rows alone with
          *     `flags.truncated: true`: the list is then a lower bound.
+         *     `flags.stale` carries a used reserves view's `flags.stale` (a
+         *     stale lake watermark, or every valued reserve stale-priced) or
+         *     a cached copy past its bound; a stale price on some reserves
+         *     only leaves them out of `summary` instead.
          */
         get: operations["listLendingPools"];
         put?: never;
@@ -1949,7 +1953,10 @@ export interface paths {
          *     is copied from the same per-pool view
          *     `/v1/lending/pools/{pool}/reserves` serves, so the two never
          *     disagree; see that endpoint for how amounts, APRs, USD values
-         *     and `price_stale` are derived.
+         *     and `price_stale` are derived. A row's `price_stale` marks its
+         *     USD values as a display-only estimate: it ranks as unpriced
+         *     under `sort=supplied_usd`, and it raises `flags.stale` only
+         *     when every valued reserve of its pool is stale-priced.
          *
          *     Rows are INCLUDED but marked `obtainable: false` when their APR
          *     is not a yield a new position can earn or pay: the pool is not
@@ -2133,7 +2140,11 @@ export interface paths {
          *     lists counts once, as Blend), taken from the same per-pool view
          *     `/v1/lending/pools/{pool}/reserves` serves, so they cannot
          *     disagree with it. A reserve counts only when it carries both
-         *     `supplied_usd` and `borrowed_usd`; `available_usd` is supplied
+         *     `supplied_usd` and `borrowed_usd` at a fresh price; one with
+         *     `price_stale` is named in `excluded` as `price_stale` and sets
+         *     `flags.stale` only when every valued reserve of its pool is
+         *     stale-priced; the totals are then null when nothing else is
+         *     left, with `lower_bound` set. `available_usd` is supplied
          *     minus borrowed over those reserves: the liquidity the pools still
          *     hold. `backstop` sums each pool's backstop tier balances per
          *     backstop token, in that token's base units.
@@ -2143,10 +2154,15 @@ export interface paths {
          *     floors and sets `lower_bound`; a `backstop` exclusion (including
          *     every Blend V1 pool, which has no backstop read) makes the
          *     `backstop` sums floors and sets `backstop_lower_bound` only. The
-         *     response is sent `Cache-Control: no-store` when `lower_bound` is
-         *     set or a read failed (`backstop_read_failed`,
-         *     `backstop_reader_unavailable`, `token_read_failed`); a backstop
-         *     or token gap the chain itself explains leaves it cacheable.
+         *     response is sent `Cache-Control: no-store` only when a read failed
+         *     (`pool_list_read_failed`, a `pool` read failure or timeout,
+         *     `price_read_failed`, `backstop_read_failed`,
+         *     `backstop_reader_unavailable`, `token_read_failed`). A floor left
+         *     by what a complete read cannot value (`no_usd_value`, `withheld`,
+         *     `price_stale`, `not_captured`, an archived reserve, a pool of
+         *     unknown lineage) keeps `lower_bound` and its `excluded` entries
+         *     and stays cacheable, as does a backstop or token gap the chain
+         *     itself explains.
          */
         get: operations["getLendingProtocols"];
         put?: never;
@@ -2182,13 +2198,19 @@ export interface paths {
          *     the token's own declared decimals), null otherwise — the
          *     token-unit amounts + utilization + APR are always exact. A
          *     `tvl_usd` that leaves out a reserve without a USD value carries
-         *     `lower_bound: true`.
+         *     `lower_bound: true`. A reserve valued at a stale price keeps its
+         *     USD values and `price_stale: true` on its row but is left out of
+         *     `tvl_usd`, which is then a lower bound.
          *     Coverage = the live contract-storage capture window; a reserve
          *     with no captured entry is absent.
          *
          *     Freshness (ADR-0041): `as_of_ledger` is the lake watermark this
          *     current-state read is fresh to; `flags.stale` fires when the
-         *     watermark's close time trails now by more than 300s.
+         *     watermark's close time trails now by more than 300s, or the
+         *     watermark is unmeasured, or a cached copy is served past its
+         *     bound, or every valued reserve is stale-priced (the pool's
+         *     valuation as a whole is old). A stale price on some reserves
+         *     only is reported by `price_stale`, not by `flags.stale`.
          */
         get: operations["getLendingPoolReserves"];
         put?: never;
@@ -8431,10 +8453,10 @@ export interface components {
             /** @description Reserve token C-strkey for a `reserve`, `supply` or `borrow` exclusion; the backstop token for an account's `backstop` leg; the ticker for a `token` exclusion. */
             asset: string | null;
             /**
-             * @description For a `reserve` with no decoded state: `reserve_archived` when its entry or the pool instance is TTL-archived, `decode_failed` when the lake holds its entry but it did not decode, `not_captured` when the lake holds no entry for it (`no_decoded_reserve_state` is no longer emitted; kept for compatibility). For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded).
+             * @description For a `reserve` with no decoded state: `reserve_archived` when its entry or the pool instance is TTL-archived, `decode_failed` when the lake holds its entry but it did not decode, `not_captured` when the lake holds no entry for it (`no_decoded_reserve_state` is no longer emitted; kept for compatibility). For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`).
              * @enum {string}
              */
-            reason: "pool_list_read_failed" | "pool_read_failed" | "reserves_read_failed" | "reserves_read_failed_recently" | "reserves_read_timed_out" | "pool_lineage_unknown" | "no_decoded_reserve_state" | "reserve_archived" | "decode_failed" | "not_captured" | "no_usd_value" | "price_read_failed" | "backstop_reader_unavailable" | "backstop_read_failed" | "blend_v1_unsupported" | "pool_instance_unavailable" | "backstop_balance_unavailable" | "token_not_in_catalogue" | "token_read_failed" | "withheld" | "unpriced";
+            reason: "pool_list_read_failed" | "pool_read_failed" | "reserves_read_failed" | "reserves_read_failed_recently" | "reserves_read_timed_out" | "pool_lineage_unknown" | "no_decoded_reserve_state" | "reserve_archived" | "decode_failed" | "not_captured" | "no_usd_value" | "price_read_failed" | "price_stale" | "backstop_reader_unavailable" | "backstop_read_failed" | "blend_v1_unsupported" | "pool_instance_unavailable" | "backstop_balance_unavailable" | "token_not_in_catalogue" | "token_read_failed" | "withheld" | "unpriced";
         };
         /** @description A position set a pool's top-accounts ranking leaves out, and why. */
         LendingTopAccountsExclusion: {
@@ -11909,6 +11931,7 @@ export interface components {
              */
             curated_assets?: components["schemas"]["RWAAsset"][];
             curated?: components["schemas"]["RWACuratedSummary"];
+            face_value?: components["schemas"]["RWAFaceValue"];
             /**
              * @description How many candidate assets each requirement turned away, over
              *     the issuer-bound SEP-1 attestations that reached the ordered
@@ -12857,9 +12880,17 @@ export interface components {
              *     `nav_disagreement`), ahead of any fund NAV, listing price or
              *     prospectus NAV. `issuer_nav` carries the published figure,
              *     its currency, the endpoint and the FX rate used; `as_of` is
-             *     the day the NAV values. A NAV more than five days old, or in
-             *     a currency with no FX rate younger than six days, is refused,
-             *     never converted at an old rate. Carries no premium.
+             *     the issuer's own stamp on the newest figure (Spiko: the day
+             *     the NAV values; Etherfuse: the `calculatedAt` of the newest
+             *     response, which moves even when the figure does not). The
+             *     age is counted from the newest valuation day (Spiko, even
+             *     when the value repeats) or from when the current figure
+             *     first appeared in the stored series (Etherfuse), in weekdays
+             *     missed between that day and
+             *     today: past one it is served with `stale: true`; past three
+             *     it is refused (`reference_expired`). A NAV in a currency with no FX rate
+             *     younger than six days is refused, never converted at an old
+             *     rate. Carries no premium.
              *     `fund_nav` — the fund's own SEC-reported daily NAV per share,
              *     relayed by Tiingo, for a token bound on the exact
              *     `(code, issuer)` as one share of that fund. Taken only when
@@ -13284,9 +13315,39 @@ export interface components {
              *     the two can differ. Present iff `by_subclass` is non-empty.
              */
             by_subclass_executed_at?: string;
+            /** @description True when `by_subclass_executed_at` is more than 48 hours old. Absent (false) otherwise. */
+            by_subclass_stale?: boolean;
+            /**
+             * @description The latest month's total split by the curator's own company
+             *     labels, largest first, each beside this index's verified
+             *     figure for the same company where a reviewed table binds the
+             *     label to issuer accounts or contracts (never a code or a name
+             *     search). The curator's figures are never added to any verified
+             *     total, price or ordering. Empty, with `by_company_unavailable`
+             *     naming why, when no row is published for `as_of` or the query
+             *     has not run in 7 days.
+             */
+            by_company: components["schemas"]["RWACuratedPublishedCompany"][];
+            /**
+             * Format: date-time
+             * @description When the curator's per-company query last ran (RFC 3339). Present iff `by_company` is non-empty.
+             */
+            by_company_executed_at?: string;
+            /** @description True when `by_company_executed_at` is more than 48 hours old. Absent (false) otherwise. */
+            by_company_stale?: boolean;
+            /**
+             * @description Why `by_company` is empty. `duplicate_labels`: two stored
+             *     labels are equal after trimming and case-folding, so the
+             *     split is not at one row per company and neither row is
+             *     served. Absent when it is served.
+             * @enum {string}
+             */
+            by_company_unavailable?: "not_published_for_as_of" | "not_run_within_7d" | "duplicate_labels";
+            /** @description Each series' public query, with a URL to open its result. */
+            sources: components["schemas"]["RWACuratedSource"][];
             /** @description The whole monthly total series, oldest month first; its last point is `as_of` / `total_usd`. */
             series: components["schemas"]["RWACuratedPublishedPoint"][];
-            /** @description The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847`. */
+            /** @description The curator's public queries the figures were read from, e.g. `dune query 6961845 / 6961847 / 6961846`. */
             source: string;
             /**
              * @description `total_usd` minus this index's verified total on the same day
@@ -13304,6 +13365,95 @@ export interface components {
             subclass: string;
             /** @description A decimal string at 2dp. */
             value_usd: string;
+            /**
+             * @description Always `unmatched`; a subclass label has no stable identity binding it to verified assets.
+             * @enum {string}
+             */
+            match: "unmatched";
+            match_reason: string;
+        };
+        /** @description One company of the curator's split, in the curator's words, and the verified figure beside it. */
+        RWACuratedPublishedCompany: {
+            /** @description The curator's label, verbatim. */
+            company: string;
+            /** @description The curator's figure, a decimal string at 2dp. */
+            value_usd: string;
+            /**
+             * @description `matched` when a reviewed table row binds the label to issuer accounts or contracts.
+             * @enum {string}
+             */
+            match: "matched" | "unmatched";
+            /** @description The reviewed row's evidence, or why the label is unmatched. */
+            match_reason: string;
+            verified?: components["schemas"]["RWACuratedVerifiedFigure"];
+        };
+        /**
+         * @description This index's reference-basis total over the verified rows whose
+         *     issuer account or contract the reviewed binding names. Present
+         *     iff `match` is `matched`.
+         */
+        RWACuratedVerifiedFigure: {
+            assets: number;
+            assets_unvalued: number;
+            /** @description A decimal string at 2dp. Absent when no matched row carries a reference value, never "0.00". */
+            value_usd?: string;
+            /** @description True when a matched row is unvalued or valued from a floor supply, or a cap bound the verified set. */
+            lower_bound: boolean;
+        };
+        /** @description One public query a published series was read from. */
+        RWACuratedSource: {
+            /** @enum {string} */
+            series: "monthly_total" | "by_subclass" | "by_company";
+            /** Format: int64 */
+            query_id: number;
+            /** @description e.g. `dune query 6961846` */
+            label: string;
+            /** Format: uri */
+            url: string;
+        };
+        /**
+         * @description Members of the verified set valued on neither basis whose
+         *     issuer-bound SEP-1 entry declares a currency as `anchor_asset`,
+         *     totalled at one unit of that currency per token, per currency,
+         *     never converted. The unit is the issuer's declaration, unchecked
+         *     against any price, oracle or NAV: never part of `summary`,
+         *     `by_class`, `by_issuer` or any ordering. Only a plainly
+         *     unpriced member is summed: a fiat-anchored member whose market
+         *     cap a guard refused, or that lacks a supply or scale, is counted
+         *     in `excluded` under its reason instead. Absent when no member is
+         *     fiat-anchored and unvalued.
+         */
+        RWAFaceValue: {
+            /** @enum {string} */
+            label: "face value, unverified";
+            /** @enum {boolean} */
+            in_verified_total: false;
+            assets: number;
+            by_currency: {
+                /** @description ISO 4217 code. */
+                currency: string;
+                /** @description Exact decimal string in that currency's units. */
+                amount: string;
+                assets: number;
+                /** @description True when a summed supply is a provable floor, or anything is excluded. */
+                lower_bound: boolean;
+            }[];
+            /** @description True when any member may be missing from the totals (`excluded` is non-empty) or a summed supply is a floor. */
+            lower_bound: boolean;
+            /**
+             * @description What the totals leave out, per reason: a refused market-cap
+             *     reason (`decimals_mismatch`, `supply_stale`,
+             *     `ticker_collision`, `low_liquidity`, ...), a valuation status
+             *     other than `unpriced` / `price_unmeasured`,
+             *     `supply_unavailable`, `decimals_unavailable`, or
+             *     `membership_truncated` (count 1) when a cap or an unread
+             *     source bound the set.
+             */
+            excluded: {
+                reason: string;
+                assets: number;
+            }[];
+            basis: string;
         };
         /** @description One month of the curator's published total series. */
         RWACuratedPublishedPoint: {
@@ -13880,6 +14030,14 @@ export interface components {
              *     the SLA-truth endpoint without out-of-band knowledge.
              */
             status_root?: string;
+            /**
+             * @description The one-time post-start warm of the explorer build's reads:
+             *     `running`, `done`, or `off` when this deployment does not
+             *     self-warm. Informational only: it never changes `status` or
+             *     the HTTP code. Absent from a build without the warm.
+             * @enum {string}
+             */
+            warm?: "running" | "done" | "off";
         };
         ReadyEnvelope: components["schemas"]["EnvelopeMeta"] & {
             data: components["schemas"]["ReadyResponse"];
@@ -20556,11 +20714,11 @@ export interface operations {
                             summary?: {
                                 /** @description Decimal USD, the reserves view's tvl_usd; null when no reserve is priced. */
                                 tvl_usd?: string | null;
-                                /** @description tvl_usd leaves out at least one unpriced or omitted reserve. */
+                                /** @description tvl_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when tvl_usd is null. */
                                 lower_bound?: boolean;
-                                /** @description Decimal USD sum of the reserves with a borrowed USD value; null when none has one. */
+                                /** @description Decimal USD sum of the reserves with a borrowed USD value at a fresh price; null when none has one. */
                                 borrowed_usd?: string | null;
-                                /** @description borrowed_usd leaves out at least one unpriced or omitted reserve. */
+                                /** @description borrowed_usd leaves out at least one unpriced, stale-priced or omitted reserve. A stale-priced reserve sets it even when borrowed_usd is null. */
                                 borrowed_lower_bound?: boolean;
                                 /** @description Borrowed / supplied USD × 100 over the reserves priced on both sides. */
                                 utilization_pct?: number | null;
@@ -20568,7 +20726,7 @@ export interface operations {
                                 supply_apr?: number | null;
                                 /** @description Borrow APR (fraction) weighted by borrowed USD over priced reserves with a rate. */
                                 borrow_apr?: number | null;
-                                /** @description Reserves with both supplied and borrowed USD values. */
+                                /** @description Reserves with both supplied and borrowed USD values at a fresh price; utilization and APRs cover these. */
                                 priced_reserve_count?: number;
                                 /** @description The pool's reserves, including any the reserves view omits. */
                                 reserve_count?: number;
@@ -20593,7 +20751,7 @@ export interface operations {
                 /** @description Only this asset's reserves: a token contract C-strkey or a canonical asset id. Every alias matches, so `native`, `crypto:XLM` and the XLM SAC select the same rows. */
                 asset?: string;
                 protocol?: "blend" | "blnt";
-                /** @description `supply_apr` (default, highest first), `borrow_apr` (lowest first) or `supplied_usd` (largest first). Rows without the key sort last; ties by pool then asset. */
+                /** @description `supply_apr` (default, highest first), `borrow_apr` (lowest first) or `supplied_usd` (largest first). Rows without the key sort last; under `supplied_usd` a row with `price_stale: true` sorts with them, its served `supplied_usd` being a display-only estimate. Ties by pool then asset. */
                 sort?: "supply_apr" | "borrow_apr" | "supplied_usd";
                 /** @description The one window every row's realised yield is read over. */
                 window?: "24h" | "7d" | "30d";
@@ -21325,9 +21483,9 @@ export interface operations {
                     "application/json": components["schemas"]["EnvelopeMeta"] & {
                         data?: {
                             pool?: string;
-                            /** @description Σ supplied_usd across priced reserves; null when none priced. A lower bound when `lower_bound` is true. */
+                            /** @description Σ supplied_usd across reserves priced at a fresh price; null when none is. A lower bound when `lower_bound` is true. */
                             tvl_usd?: string | null;
-                            /** @description True when `tvl_usd` is rendered but leaves out at least one reserve with no USD value — the `reserves[]` entries whose `supplied_usd` is null — or a reserve named in `omitted_reserves` — so the pool holds at least `tvl_usd`. False when every reserve is priced or when `tvl_usd` is null. */
+                            /** @description True when `tvl_usd` is rendered but leaves out at least one reserve — a `reserves[]` entry whose `supplied_usd` is null or whose `price_stale` is true, or a reserve named in `omitted_reserves` — so the pool holds at least `tvl_usd`. A stale-priced reserve sets it even when `tvl_usd` is null because every valued reserve is stale-priced: the total is then unavailable, not zero. Otherwise false when every reserve is priced fresh or when `tvl_usd` is null. */
                             lower_bound?: boolean;
                             /** @description Reserve assets of the pool with no decoded state in the lake (archived or uncaptured storage). Absent when every reserve is listed in `reserves`. */
                             omitted_reserves?: string[];
@@ -21350,7 +21508,7 @@ export interface operations {
                                 supply_apr?: number | null;
                                 /** @description USD price per whole token that `supplied_usd` / `borrowed_usd` use, decimal string. Null whenever they are. */
                                 price_usd?: string | null;
-                                /** @description True when `price_usd` comes from a price the reader marked stale. False when `price_usd` is null. */
+                                /** @description True when `price_usd` comes from a price the reader marked stale: `supplied_usd` / `borrowed_usd` are then a display-only estimate that `tvl_usd`, the `/v1/lending/pools` summary and the `/v1/lending/protocols` totals leave out (reason `price_stale`). It sets `flags.stale` only when every valued reserve of the pool is stale-priced. False when `price_usd` is null. */
                                 price_stale?: boolean;
                                 /**
                                  * @description As `/v1/assets/{asset_id}` `price_basis`: present only when `price_usd` is not a direct market observation. `transitive`: derived through one intermediate hop with both legs substance-gated. Absent for a direct market price.
@@ -25463,6 +25621,21 @@ export interface operations {
                                  * @description When compute-completeness last ran for this source.
                                  */
                                 completeness_computed_at?: string;
+                                /**
+                                 * Format: int64
+                                 * @description Last ledger this source's writer committed: its projector cursor, or the ingest (ledgerstream) cursor for sources written in the ingest pass (sdex, band, soroswap-router). Absent when unmeasured.
+                                 */
+                                processed_ledger?: number;
+                                /**
+                                 * Format: int64
+                                 * @description Seconds between the response's as_of and the close time of processed_ledger (the newest landed lake ledger at or before it, so a trailing lake over-states, never under-states). Not the time since the source's last event. Absent, never 0, when unmeasured.
+                                 */
+                                live_lag_seconds?: number;
+                                /**
+                                 * @description The cursor behind processed_ledger.
+                                 * @enum {string}
+                                 */
+                                live_lag_from?: "projector" | "ingest";
                             }[];
                             /**
                              * Format: date-time

@@ -1814,10 +1814,22 @@ jobs:
     needs: deploy
     if: ${{ inputs.region == 'r1' && !contains(inputs.version, '-') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 45
     permissions:
       actions: write
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for the API's build warm
+        # The restarted API warms every read the prerender makes once (cmd/stellarindex-api/self_prewarm.go); a prerender
+        # started before that finishes fills the same caches on the latency SLO. Capped, and never fails the job.
+        env:
+          API_BASE: https://api.stellarindex.io
+        run: bash scripts/ci/wait-build-warm.sh
+
       - name: Dispatch explorer-deploy from main
         env:
           GH_TOKEN: ${{ github.token }}

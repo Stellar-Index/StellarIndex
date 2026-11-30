@@ -116,6 +116,13 @@ type ratePoolRead struct {
 	reason     string // omitted as a snake_case code
 }
 
+// Reasons a pool's reserves read is omitted.
+const (
+	poolReasonFailedRecently = "reserves_read_failed_recently"
+	poolReasonTimedOut       = "reserves_read_timed_out"
+	poolReasonReadFailed     = "reserves_read_failed"
+)
+
 // handleLendingRates serves GET /v1/lending/rates: the reserves of every listed pool from the same per-pool cache as
 // /v1/lending/pools/{pool}/reserves, so the two never disagree. A pool whose read fails is named in omitted_pools and the
 // response is degraded.
@@ -266,7 +273,7 @@ func (s *Server) lendingRatePools(ctx context.Context, protocol string, vintage 
 func (s *Server) readRatePool(ctx context.Context, p ratePool) ratePoolRead {
 	out := ratePoolRead{ratePool: p}
 	if s.lendingSummaryFailedRecently(p.pool) && !s.lendingReserves.filled(p.pool) {
-		out.omitted, out.reason = "reserves read failed recently; retried after "+lendingSummaryRetry.String(), "reserves_read_failed_recently"
+		out.omitted, out.reason = "reserves read failed recently; retried after "+lendingSummaryRetry.String(), poolReasonFailedRecently
 		return out
 	}
 	var err error
@@ -276,10 +283,10 @@ func (s *Server) readRatePool(ctx context.Context, p ratePool) ratePoolRead {
 	case errors.Is(err, errPoolLineageUnknown):
 		out.omitted, out.reason = "pool lineage unknown", backstopReasonUnknown
 	case handlerTimedOut(ctx, err):
-		out.omitted, out.reason = "reserves read timed out", "reserves_read_timed_out"
+		out.omitted, out.reason = "reserves read timed out", poolReasonTimedOut
 	default:
 		s.logger.Warn("lending: pool reserves read failed", "err", err, "pool", p.pool)
-		out.omitted, out.reason = "reserves read failed", "reserves_read_failed"
+		out.omitted, out.reason = "reserves read failed", poolReasonReadFailed
 	}
 	return out
 }
@@ -419,11 +426,19 @@ func compareRateKey(a, b LendingRate, by lendingRatesSort) int {
 	case sortBorrowAPR:
 		return nilsLast(a.BorrowAPR, b.BorrowAPR, func(x, y *float64) int { return cmp.Compare(*x, *y) })
 	case sortSuppliedUSD:
-		x, _ := parseUSD(a.SuppliedUSD) // nil when absent or unparseable
-		y, _ := parseUSD(b.SuppliedUSD)
-		return nilsLast(x, y, func(x, y *big.Rat) int { return y.Cmp(x) })
+		return nilsLast(rankedSuppliedUSD(a), rankedSuppliedUSD(b), func(x, y *big.Rat) int { return y.Cmp(x) })
 	}
 	return 0
+}
+
+// rankedSuppliedUSD is the row's supplied USD for ordering: nil when absent, unparseable or at a stale price, so a stale
+// estimate ranks with the unpriced rows.
+func rankedSuppliedUSD(r LendingRate) *big.Rat {
+	if r.PriceStale {
+		return nil
+	}
+	v, _ := parseUSD(r.SuppliedUSD)
+	return v
 }
 
 // nilsLast compares two optional values with cmpFn, ordering a missing value after any present one.

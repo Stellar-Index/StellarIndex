@@ -65,6 +65,45 @@ describe('PoolReserves', () => {
     expect(screen.getByText('≥ $1K')).toBeInTheDocument();
   });
 
+  it('labels a stale-priced reserve on its row and names it in the lower-bound TVL', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        pool: POOL,
+        tvl_usd: '1000',
+        lower_bound: true,
+        reserves: [
+          reserve('native', '1000'),
+          { ...reserve('USDX-GABC', '500'), price_usd: '1', price_stale: true },
+        ],
+      },
+    });
+    renderIt();
+    const line = await screen.findByText(/Pool TVL:/);
+    expect(line.textContent).toMatch(/excludes USDX \(stale price\)\)$/);
+    // supplied, borrowed and available USD all derive from the stale price
+    expect(screen.getAllByText('stale price')).toHaveLength(3);
+    expect(screen.getByText('≥ $1K')).toBeInTheDocument();
+  });
+
+  it('shows the TVL as unavailable, naming the reserves, when every price is stale', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        pool: POOL,
+        tvl_usd: null,
+        lower_bound: true,
+        reserves: [
+          { ...reserve('native', '1000'), price_usd: '1', price_stale: true },
+          { ...reserve('USDX-GABC', '500'), price_usd: '1', price_stale: true },
+        ],
+      },
+    });
+    renderIt();
+    const line = await screen.findByText(/Pool TVL:/);
+    expect(line.textContent).toBe(
+      'Pool TVL: unavailable (excludes XLM (stale price), USDX (stale price))',
+    );
+  });
+
   it('names a reserve the response omitted for lack of decoded state', async () => {
     vi.mocked(apiGet).mockResolvedValue({
       data: {

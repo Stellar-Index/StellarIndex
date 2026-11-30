@@ -389,7 +389,7 @@ Unix-seconds timestamp at which the poller loop for a source started in this pro
 
 Gauge, labels `source`, `symbol`.
 
-Unix seconds of the valuation date of the newest NAV an issuer NAV poller recorded per series: Spiko's NAV `day` (midnight UTC); for Etherfuse, whose `calculatedAt` stamps the whole response, the `calculatedAt` at which the bond's price last changed. Set to 0 for every bound series when the poller starts, so a series that never publishes reads as old; a matured Etherfuse bond's series is removed. A row dated after now never sets it. `time() - <gauge>` is the NAV's age; `/v1/rwa/assets` refuses a NAV past five days. Alerted by `stellarindex_issuer_nav_stale` (4 days).
+Unix seconds of when each issuer NAV series starts ageing (`external.NAVAgeOrigin`). For Spiko, whose stamp is the valuation, the newest NAV `day` (midnight UTC), even when the value repeats; for Etherfuse, declared `NAVRestamped` because its `calculatedAt` moves on every response, the `calculatedAt` at which the bond's price last changed, held in the poller's memory, so after an indexer restart it restarts from the first poll. Set to 0 for every bound series when the poller starts, so a series that never publishes reads as old; a matured Etherfuse bond's series is removed. A row dated after now never sets it. `time() - <gauge>` is the NAV's age. `/v1/rwa/assets` applies the same definition to the stored rows of the trailing 7 days, counts weekdays missed between that origin's UTC day and today, labels the NAV stale past one and refuses it past three. Alerted by `stellarindex_issuer_nav_stale` (three missed).
 
 ### `stellarindex_issuer_nav_reported_supply`
 
@@ -1481,7 +1481,13 @@ Fires once per thin-market verdict served flagged because the request opted in w
 
 Counter, label `path` (`latest` | `at`).
 
-Fires once per serving-sanity guard trailing-baseline fetch that errored. The guard fails OPEN, serving the candidate unguarded. A fetch whose context was cancelled is not counted: the guard does not fail open there, it answers unvalidated (counted on `stellarindex_pricingguard_degraded_total{reason="unvalidated"}`). A deadline (ours or a caller's) is counted. Correlate with the timescale readyz probe, as `stellarindex_ratelimit_fail_open_total` does with redis.
+Fires once per serving-sanity guard trailing-baseline fetch that errored. The guard fails OPEN, serving the candidate unguarded. A fetch whose context was cancelled is not counted: the guard does not fail open there, it answers unvalidated (counted on `stellarindex_pricingguard_degraded_total{reason="unvalidated"}`). A deadline (ours or a caller's) is counted. A read that failed on a dead pooled connection (bad connection, connection reset, broken pipe, EOF) is retried once first, within the request's deadline; only a failed retry counts here. Unreachable or overloaded Postgres (too many connections, starting up, DNS failure, i/o timeout) is not retried. Correlate with the timescale readyz probe, as `stellarindex_ratelimit_fail_open_total` does with redis.
+
+### `stellarindex_pricingguard_trailing_fetch_recovered_total`
+
+Counter, label `path` (`latest` | `at`).
+
+Fires once per trailing-baseline fetch that failed on a dead pooled connection (bad connection, connection reset, broken pipe, EOF) and succeeded on the guard's single retry, so the guard was applied. Not a fail-open and not alerted. A steady rate means the pool is handing out connections the server already closed.
 
 ### `stellarindex_pricingguard_degraded_total`
 

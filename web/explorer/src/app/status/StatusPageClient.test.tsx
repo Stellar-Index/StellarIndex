@@ -282,10 +282,10 @@ describe('StatusPageClient honest staleness', () => {
       false,
     ],
     [
-      'dates a verified row by its latest scan, not the daily verdict',
+      'marks a verified row on schedule with a tick, not a data age',
       verified(7 * HOUR, 5 * 60_000),
-      [/5m ago/],
-      [/7h ago/, /stale/],
+      [],
+      [/5m ago/, /7h ago/, /stale/, /overdue/],
       true,
     ],
     [
@@ -337,12 +337,102 @@ describe('StatusPageClient honest staleness', () => {
       screen
         .getByText(source)
         .closest('tr')!
-        .querySelector<HTMLElement>('td[title^="When the gap detector"]')!;
+        .querySelector<HTMLElement>('td[title^="Gap check"]')!;
     // 3 h into a 6 h scan cycle is healthy; 3 h on a 30 min cycle is not.
+    // Neither is verified, so neither gets a tick.
     expect(ageCell('sdex').className).not.toMatch(/text-warn-700/);
-    expect(ageCell('sdex').title).toMatch(/6h cadence/);
+    expect(ageCell('sdex').title).toMatch(/every 6h/);
+    expect(ageCell('sdex').textContent).toBe('pending');
     expect(ageCell('blend').className).toMatch(/text-warn-700/);
-    expect(ageCell('blend').title).toMatch(/30m cadence/);
+    expect(ageCell('blend').title).toMatch(/every 30m/);
+    expect(ageCell('blend').textContent).toBe('overdue · last checked 3h ago');
+    expect(screen.queryByRole('img', { name: /^Verified/ })).toBeNull();
+  });
+
+  describe('Verified and Live lag columns', () => {
+    const renderRows = async (
+      rows: Record<string, unknown>[],
+      stale = false,
+    ) => {
+      mockFeeds({
+        status: status(),
+        ingestion: ingestion({ backfill_coverage: rows }, stale),
+      });
+      renderPage();
+      await screen.findByText(rows[0].source as string);
+    };
+    const cell = (source: string, col: number) =>
+      screen.getByText(source).closest('tr')!.querySelectorAll('td')[col]!;
+    const VERIFIED = 5;
+    const LAG = 6;
+
+    it('ticks an on-schedule verified source with the check time as its accessible name', async () => {
+      await renderRows([verified(HOUR, 12 * 60_000)]);
+      const tick = screen.getByRole('img', {
+        name: 'Verified, last checked 12 mins ago',
+      });
+      expect(cell('sdex', VERIFIED)).toContainElement(tick);
+      expect(cell('sdex', VERIFIED).title).toMatch(
+        /Gap check \d{4}-\d\d-\d\d \d\d:\d\d UTC \(12m ago; every 30m\)\. Completeness verdict .* \(1h ago; daily\)/,
+      );
+    });
+
+    it('shows an overdue check as a warning with its time, never a tick', async () => {
+      await renderRows([verified(HOUR, 2 * HOUR)]);
+      expect(cell('sdex', VERIFIED).textContent).toBe(
+        'overdue · last checked 2h ago',
+      );
+      expect(cell('sdex', VERIFIED).className).toMatch(/text-warn-700/);
+      expect(screen.queryByRole('img', { name: /^Verified/ })).toBeNull();
+    });
+
+    it('gives no tick to a source whose served tier is still reconciling', async () => {
+      await renderRows([
+        verified(HOUR, 60_000, { completeness_complete: false }),
+      ]);
+      expect(cell('sdex', VERIFIED).textContent).toBe('pending');
+      expect(screen.queryByRole('img', { name: /^Verified/ })).toBeNull();
+    });
+
+    it('renders a measured lag and an unmeasured one as —, never 0s', async () => {
+      await renderRows([
+        verified(HOUR, 60_000, { live_lag_seconds: 2 }),
+        verified(HOUR, 60_000, { source: 'blend', live_lag_seconds: 3_600 }),
+        verified(HOUR, 60_000, { source: 'rozo' }),
+      ]);
+      expect(cell('sdex', LAG).textContent).toMatch(/^[2-4]s$/);
+      expect(cell('blend', LAG).textContent).toBe('1h');
+      expect(cell('blend', LAG).className).toMatch(/text-bad-700/);
+      expect(cell('rozo', LAG).textContent).toBe('—');
+    });
+
+    it('withholds the lag of a snapshot flagged stale', async () => {
+      await renderRows([verified(HOUR, 60_000, { live_lag_seconds: 2 })], true);
+      expect(cell('sdex', LAG).textContent).toBe('—');
+    });
+
+    it('explains both columns from a keyboard-reachable (i) button', async () => {
+      await renderRows([verified(HOUR, 60_000)]);
+      for (const [name, text] of [
+        ['About Verified', /A tick means/],
+        ['About Live lag', /not the time since the source's last event/],
+      ] as const) {
+        const btn = screen.getByRole('button', { name });
+        expect(screen.queryByText(text)).not.toBeVisible();
+        act(() => btn.focus());
+        expect(btn).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByText(text)).toBeVisible();
+        act(() => btn.blur());
+      }
+    });
+
+    it('headlines the table by its oldest gap check', async () => {
+      await renderRows([
+        verified(HOUR, 5 * 60_000),
+        verified(HOUR, 20 * 60_000, { source: 'blend' }),
+      ]);
+      present(/Coverage last verified 20m ago/);
+    });
   });
 
   it('states no refresh cadence it cannot back in the empty state', async () => {

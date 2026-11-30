@@ -176,6 +176,35 @@ type RWAAssetsView struct {
 	// total, the value the curator adds beyond it, and their sum. Nil on
 	// a deployment with no curator wired.
 	Curated *RWACuratedSummary `json:"curated,omitempty"`
+	// FaceValue totals members valued on neither basis at their issuer-declared currency unit, never part of a
+	// verified figure. Nil when no member qualifies.
+	FaceValue *RWAFaceValue `json:"face_value,omitempty"`
+}
+
+// RWAFaceValue is the face-value total: Label is "face value, unverified" and InVerifiedTotal is always false.
+type RWAFaceValue struct {
+	Label           string              `json:"label"`
+	InVerifiedTotal bool                `json:"in_verified_total"`
+	Assets          int                 `json:"assets"`
+	ByCurrency      []RWAFaceValueTotal `json:"by_currency"`
+	// LowerBound is true when Excluded is non-empty or a summed supply is a floor.
+	LowerBound bool                    `json:"lower_bound"`
+	Excluded   []RWAFaceValueExclusion `json:"excluded"`
+	Basis      string                  `json:"basis"`
+}
+
+// RWAFaceValueExclusion counts the fiat-anchored members one reason kept out of the face-value totals.
+type RWAFaceValueExclusion struct {
+	Reason string `json:"reason"`
+	Assets int    `json:"assets"`
+}
+
+// RWAFaceValueTotal is one currency's exact face-value sum in that currency's units.
+type RWAFaceValueTotal struct {
+	Currency   string `json:"currency"`
+	Amount     string `json:"amount"`
+	Assets     int    `json:"assets"`
+	LowerBound bool   `json:"lower_bound"`
 }
 
 // RWACurator names the third party whose word placed a curated row on the list, and whether the same token is also in the verified set.
@@ -199,8 +228,35 @@ type RWACuratedCensus struct {
 
 // RWACuratedPublishedSplit is one line of the curator's own subclass split for the published month, in the curator's vocabulary.
 type RWACuratedPublishedSplit struct {
-	Subclass string `json:"subclass"`
-	ValueUSD string `json:"value_usd"`
+	Subclass    string `json:"subclass"`
+	ValueUSD    string `json:"value_usd"`
+	Match       string `json:"match"`
+	MatchReason string `json:"match_reason"`
+}
+
+// RWACuratedPublishedCompany is one company of the curator's split; Verified is set only when Match is "matched".
+type RWACuratedPublishedCompany struct {
+	Company     string                    `json:"company"`
+	ValueUSD    string                    `json:"value_usd"`
+	Match       string                    `json:"match"`
+	MatchReason string                    `json:"match_reason"`
+	Verified    *RWACuratedVerifiedFigure `json:"verified,omitempty"`
+}
+
+// RWACuratedVerifiedFigure is the verified reference-basis total over the rows a reviewed binding names; ValueUSD is nil when none is valued.
+type RWACuratedVerifiedFigure struct {
+	Assets         int     `json:"assets"`
+	AssetsUnvalued int     `json:"assets_unvalued"`
+	ValueUSD       *string `json:"value_usd,omitempty"`
+	LowerBound     bool    `json:"lower_bound"`
+}
+
+// RWACuratedSource is one public query a published series was read from.
+type RWACuratedSource struct {
+	Series  string `json:"series"`
+	QueryID int64  `json:"query_id"`
+	Label   string `json:"label"`
+	URL     string `json:"url"`
 }
 
 // RWACuratedPublishedPoint is one month of the curator's published total series; MonthEnd is YYYY-MM-DD.
@@ -216,10 +272,17 @@ type RWACuratedPublished struct {
 	ExecutedAt           time.Time                  `json:"executed_at"`
 	BySubclass           []RWACuratedPublishedSplit `json:"by_subclass"`
 	BySubclassExecutedAt *time.Time                 `json:"by_subclass_executed_at,omitempty"`
-	Series               []RWACuratedPublishedPoint `json:"series"`
-	Stale                bool                       `json:"stale,omitempty"`
-	Source               string                     `json:"source"`
-	GapVsVerifiedUSD     *string                    `json:"gap_vs_verified_usd,omitempty"`
+	BySubclassStale      bool                       `json:"by_subclass_stale,omitempty"`
+	// ByCompanyUnavailable names why ByCompany is empty.
+	ByCompany            []RWACuratedPublishedCompany `json:"by_company"`
+	ByCompanyExecutedAt  *time.Time                   `json:"by_company_executed_at,omitempty"`
+	ByCompanyStale       bool                         `json:"by_company_stale,omitempty"`
+	ByCompanyUnavailable string                       `json:"by_company_unavailable,omitempty"`
+	Sources              []RWACuratedSource           `json:"sources"`
+	Series               []RWACuratedPublishedPoint   `json:"series"`
+	Stale                bool                         `json:"stale,omitempty"`
+	Source               string                       `json:"source"`
+	GapVsVerifiedUSD     *string                      `json:"gap_vs_verified_usd,omitempty"`
 }
 
 // RWACuratedSummary is the curated arm's headline; Status is "served", "published_totals", "unavailable" or "unwired", and AdditionalValueUSD counts only rows NOT in the verified set so CombinedValueUSD never double counts.

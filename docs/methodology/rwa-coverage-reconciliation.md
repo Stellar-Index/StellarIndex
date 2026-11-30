@@ -271,10 +271,11 @@ address-keyed cache of the curator's list and prices) cannot be filled
 by anyone, and stays empty.
 
 What the curator does let anyone read is the latest result of its
-dashboard's **public** queries — 6961845 "RWA Mcap by Month" and 6961847
-"Mcap by Month by Asset Subclass". Since 2026-09-17 this index reads
-exactly those (`stellarindex-ops curated-rwa-sync`, migration 0162) and
-serves them under a **third arm**, apart from the two verified ones:
+dashboard's **public** queries — 6961845 "RWA Mcap by Month", 6961847
+"Mcap by Month by Asset Subclass" and 6961846 "Mcap by Month by Company".
+This index reads exactly those (`stellarindex-ops curated-rwa-sync`,
+migration 0162) and serves them under a **third arm**, apart from the two
+verified ones:
 
 - `curated.published` — the curator's headline: its latest monthly RWA
   market-cap total (`total_usd`, for the month ending `as_of`, last
@@ -292,6 +293,20 @@ serves them under a **third arm**, apart from the two verified ones:
   `executed_at` is the curator's clock, not this index's sync: past 48
   hours the block carries `stale: true`, and past 7 days it is not
   served at all.
+- `curated.published.by_company` — that month's split by the curator's
+  company labels, each row beside this index's verified reference total
+  for the same company where the reviewed table in
+  `internal/rwa/curated_company.go` binds the label to issuer accounts or
+  contracts (with the reason per row). A label the table does not bind is
+  `unmatched` and has nothing beside it; a subclass is always unmatched,
+  since no stable identity binds the curator's vocabulary to assets.
+- `face_value` (top level, not in `curated`) — members of the verified set
+  valued on neither basis whose issuer-bound SEP-1 entry declares a
+  currency as `anchor_asset`, totalled per currency at one unit per token,
+  labelled "face value, unverified" and never part of a verified total.
+  Only a plainly unpriced member is summed; one whose market cap a guard
+  refused, or that lacks a supply or scale, is counted in `excluded` by
+  reason, and any exclusion or capped membership makes it a lower bound.
 - `curated.status: published_totals` says exactly that state: the
   totals answered and no per-asset row is readable.
 - `curated_assets[]` and the three-figure comparison

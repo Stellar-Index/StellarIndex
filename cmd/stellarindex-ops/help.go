@@ -85,7 +85,8 @@ Subcommands:
                           lending_state's, once -interest-init has started
                           it; until then the pass only logs. -interest-only
                           skips the state pass; with -from it re-derives.
-                          -interest-pool backfills one uncovered pool.
+                          -interest-pool backfills one uncovered pool; any
+                          other run first backfills each uncovered pool.
                           Residuals are classed by the pool's events in
                           the same transaction (explained only on an exact
                           amount); a classified residual's ledger whose

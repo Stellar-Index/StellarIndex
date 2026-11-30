@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/big"
@@ -82,7 +83,8 @@ type lpStateRead struct {
 	state    *cometlp.PoolState
 	ledger   uint32
 	reason   string
-	degraded bool
+	degraded bool   // the read failed
+	lastGood string // why the state is a last-good copy ([lastGoodCause]), "" when it is not
 }
 
 // lpQuotePrice is the quote token's market price, or why there is none.
@@ -125,8 +127,13 @@ type lpValuer struct {
 	reason string // every value's reason when the evaluation hour is unknown
 	states map[string]lpStateRead
 	quotes map[string]lpQuotePrice
-	flags  Flags
+	// flags.Degraded is a failed read; lastGood the highest cause of a state served as a last-good copy.
+	flags    Flags
+	lastGood string
 }
+
+// degraded reports whether the values read degrade the response: a failed read or a last-good state.
+func (v *lpValuer) degraded() bool { return v.flags.Degraded || v.lastGood != "" }
 
 func (s *Server) newLPValuer(ctx context.Context) *lpValuer {
 	return &lpValuer{s: s, ctx: ctx, states: map[string]lpStateRead{}, quotes: map[string]lpQuotePrice{}}
@@ -172,6 +179,7 @@ func (v *lpValuer) state(lp string) lpStateRead {
 	rd := v.s.readLPState(v.ctx, lp, v.hour)
 	v.states[lp] = rd
 	v.flags.Degraded = v.flags.Degraded || rd.degraded
+	v.lastGood = obs.HighestDegradedReason(v.lastGood, rd.lastGood)
 	return rd
 }
 
@@ -215,7 +223,9 @@ func (s *Server) readLPState(ctx context.Context, pool string, hour time.Time) l
 		return lpStateRead{hour: hour, reason: lpReasonTimedOut, degraded: true}
 	}
 	// A last-good state after a failed refresh is still the closed hour's state; the response says its refresh failed.
-	r.degraded = r.degraded || stale
+	if stale {
+		r.lastGood = cmp.Or(cache.lastGood(key, cacheFillBudget), obs.DegradedOther)
+	}
 	return r
 }
 
