@@ -125,7 +125,7 @@ const fxFixingAtOrBeforeSelect = `
 	   AND bar_end   <= $2::timestamptz + interval '1 day'
 	   AND bar_end   >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval
 	   AND source <> ALL($4::text[])
-	   AND NOT (string_to_array(source, '+') <@ $7::text[])
+	   AND NOT (source <> '' AND string_to_array(source, '+') <@ $7::text[])
 	 ORDER BY ticker, COALESCE(binds_at, bar_end) DESC, grain DESC, generation DESC, bar_start DESC
 `
 
@@ -260,7 +260,7 @@ func (s *Store) fxFixingFirstBarEnds(ctx context.Context, p FXReadPolicy, ticker
 		        SELECT COALESCE(binds_at, bar_end) AS effective FROM fx_fixings
 		         WHERE ticker = t.ticker
 		           AND source <> ALL($2::text[])
-		           AND NOT (string_to_array(source, '+') <@ $3::text[])
+		           AND NOT (source <> '' AND string_to_array(source, '+') <@ $3::text[])
 		         ORDER BY bar_start ASC, bar_end ASC
 		         LIMIT 1) f
 	`
@@ -305,7 +305,7 @@ func (s *Store) LoadFXFixingWindow(ctx context.Context, horizon time.Duration, i
 		   AND COALESCE(binds_at, bar_end) >= $1::timestamptz
 		   AND ($2::timestamptz IS NULL OR ingested_at > $2::timestamptz)
 		   AND source <> ALL($3::text[])
-		   AND NOT (string_to_array(source, '+') <@ $5::text[])
+		   AND NOT (source <> '' AND string_to_array(source, '+') <@ $5::text[])
 	`
 	var after any
 	if !ingestedAfter.IsZero() {

@@ -96,7 +96,8 @@ func (p FXReadPolicy) excluded() []string {
 // dailyPartsExcluded is the SQL array fx_fixings reads match "+"-split labels against (string_to_array(source, '+') <@ it):
 // under the hourly rule the daily primary's parts, so every [FXDailySource] row is excluded; empty under the daily rule. Rows
 // staged before forex.switch_at, or left behind by a rollback, never bind under the hourly rule; before the switch no such row
-// could bind anyway, so its answers are unchanged.
+// could bind anyway, so its answers are unchanged. The SQL skips an empty source, which splits to '{}' and would match any
+// array, so it binds under both rules as it does in [FXReadPolicy.fixingExcluded].
 func (p FXReadPolicy) dailyPartsExcluded() []string {
 	if p.Active() {
 		return []string{}

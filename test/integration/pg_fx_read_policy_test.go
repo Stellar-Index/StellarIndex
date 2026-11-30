@@ -116,6 +116,35 @@ func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
 	}
 }
 
+// TestFXReadPolicy_EmptySourceBindsInSQLAndMemory: an empty source is not a daily label, so under both rules the SQL binds and
+// loads it, as the in-memory rule does; the hourly rule binds it as it did before the daily primary existed.
+func TestFXReadPolicy_EmptySourceBindsInSQLAndMemory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, _ := openFXPolicyStore(t, ctx)
+	end := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	row := timescale.FXFixing{Ticker: "CHF", Grain: timescale.FXGrainHour, BarStart: end.Add(-time.Hour), BarEnd: end, RateUSD: "1.1", Source: ""}
+	if _, err := store.InsertFXFixingBatch(ctx, []timescale.FXFixing{row}); err != nil {
+		t.Fatalf("InsertFXFixingBatch: %v", err)
+	}
+	e := end.Add(timescale.FXFixingLag + time.Minute)
+	for _, policy := range []timescale.FXReadPolicy{{}, timescale.FXReadPolicyFor(forex.FrankfurterSource)} {
+		store.SetFXReadPolicy(policy)
+		rows, _, err := store.LoadFXFixingWindow(ctx, 30*24*time.Hour, time.Time{})
+		if err != nil {
+			t.Fatalf("LoadFXFixingWindow: %v", err)
+		}
+		_, memOK := policy.SelectFXFixing(rows, e.Add(-timescale.FXFixingLag), 76*time.Hour)
+		got, err := store.FXFixingAtOrBefore(ctx, []string{"CHF"}, e, 76*time.Hour)
+		if err != nil {
+			t.Fatalf("FXFixingAtOrBefore: %v", err)
+		}
+		if _, sqlOK := got["CHF"]; !sqlOK || !memOK || len(rows) != 1 {
+			t.Errorf("policy %+v: SQL bound=%v, memory bound=%v, window rows=%d; want the empty-source row in all three", policy, sqlOK, memOK, len(rows))
+		}
+	}
+}
+
 // legacyFXFixingSelect is the binding query as it read before binds_at existed; the massive primary must answer exactly as it.
 const legacyFXFixingSelect = `
 	SELECT DISTINCT ON (ticker)
