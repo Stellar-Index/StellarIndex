@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -81,20 +80,23 @@ func TestFrankfurterProvider_UnwitnessedPeg(t *testing.T) {
 	}
 }
 
-// TestFrankfurterProvider_ProviderSeriesStaleAfterFiveDays: a provider-policy ticker whose series' newest observation is more
-// than five days older than the value date is withheld, with the reason named.
+// TestFrankfurterProvider_ProviderSeriesStaleAfterFiveDays: a provider-policy ticker resolves up to exactly five days after its
+// series' newest observation and is withheld at six, with the reason named.
 func TestFrankfurterProvider_ProviderSeriesStaleAfterFiveDays(t *testing.T) {
 	t.Parallel()
 	p, _, _ := newTestFrankfurter(t, time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), time.Time{})
 	if err := p.refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, unresolved := p.resolvedAt("2026-11-27", true); slices.ContainsFunc(unresolved, func(s string) bool { return strings.HasPrefix(s, "LBP") }) {
-		t.Fatalf("LBP unresolved on its own observation date: %v", unresolved)
+	for _, day := range []string{"2026-11-26", "2026-12-01"} { // BDL's newest observation date, and exactly five days on
+		resolved, unresolved := p.resolvedAt(day, true)
+		if _, ok := resolved["LBP"]; !ok {
+			t.Errorf("%s: LBP unresolved %v, want it resolved", day, unresolved)
+		}
 	}
-	resolved, unresolved := p.resolvedAt("2026-12-05", true)
+	resolved, unresolved := p.resolvedAt("2026-12-02", true)
 	if _, ok := resolved["LBP"]; ok || !slices.Contains(unresolved, "LBP: "+errProviderStale.Error()) {
-		t.Errorf("eight days on: LBP resolved=%v unresolved=%v, want withheld as %q", ok, unresolved, errProviderStale)
+		t.Errorf("six days on: LBP resolved=%v unresolved=%v, want withheld as %q", ok, unresolved, errProviderStale)
 	}
 }
 
