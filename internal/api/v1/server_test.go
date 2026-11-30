@@ -160,6 +160,44 @@ func TestReadyz_AllChecksPass(t *testing.T) {
 	}
 }
 
+// TestReadyz_ReportsBuildWarmWithoutChangingStatus: readyz carries the build warm's state, absent until one is set, and a
+// running warm leaves status ok and 200, so load balancers never drain a warming backend.
+func TestReadyz_ReportsBuildWarmWithoutChangingStatus(t *testing.T) {
+	srv := v1.New(v1.Options{ReadyChecks: []v1.ReadyChecker{&stubCheck{name: "postgres", critical: true}}})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	read := func() (int, string, string) {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/v1/readyz")
+		if err != nil {
+			t.Fatalf("GET /v1/readyz: %v", err)
+		}
+		defer resp.Body.Close()
+		var env struct {
+			Data struct {
+				Status string  `json:"status"`
+				Warm   *string `json:"warm"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+			t.Fatal(err)
+		}
+		warm := "<absent>"
+		if env.Data.Warm != nil {
+			warm = *env.Data.Warm
+		}
+		return resp.StatusCode, env.Data.Status, warm
+	}
+	if code, status, warm := read(); code != http.StatusOK || status != "ok" || warm != "<absent>" {
+		t.Fatalf("unset: got %d %q warm=%q, want 200 ok and no warm field", code, status, warm)
+	}
+	srv.SetBuildWarm(v1.BuildWarmRunning)
+	time.Sleep(1100 * time.Millisecond) // past readyz's 1 s result cache
+	if code, status, warm := read(); code != http.StatusOK || status != "ok" || warm != v1.BuildWarmRunning {
+		t.Fatalf("running: got %d %q warm=%q, want 200 ok warm=running", code, status, warm)
+	}
+}
+
 // TestReadyz_CriticalFailureReturns503: a failing critical check (Postgres) returns 503 with status="unready" and
 // the stale flag. Only critical failures take a backend out of HAProxy's pool.
 func TestReadyz_CriticalFailureReturns503(t *testing.T) {
