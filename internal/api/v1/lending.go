@@ -78,7 +78,7 @@ type LendingPool struct {
 // LendingPoolSummary totals one pool's GET /v1/lending/pools/{pool}/reserves view. Utilization and APRs cover priced reserves only.
 type LendingPoolSummary struct {
 	TVLUSD     *string `json:"tvl_usd"`
-	LowerBound bool    `json:"lower_bound"` // TVLUSD leaves out an unpriced reserve
+	LowerBound bool    `json:"lower_bound"` // TVLUSD leaves out an unpriced or stale-priced reserve
 	// BorrowedUSD sums the reserves with a borrowed USD value; null when none has one.
 	BorrowedUSD        *string  `json:"borrowed_usd"`
 	BorrowedLowerBound bool     `json:"borrowed_lower_bound"`
@@ -86,7 +86,7 @@ type LendingPoolSummary struct {
 	//floatmoney:ok supplied-weighted yield rate, not an amount
 	SupplyAPR          *float64 `json:"supply_apr"`
 	BorrowAPR          *float64 `json:"borrow_apr"`
-	PricedReserveCount int      `json:"priced_reserve_count"` // reserves with both supplied and borrowed USD values
+	PricedReserveCount int      `json:"priced_reserve_count"` // reserves with both USD values at a fresh price
 	ReserveCount       int      `json:"reserve_count"`
 }
 
@@ -273,8 +273,8 @@ func (s *Server) noteLendingSummaryFailure(pool string) {
 	s.lendingSummaryFailed[pool] = time.Now()
 }
 
-// summarizeReserves totals a reserves view with exact decimal sums; a reserve without a USD value is left out of every figure, and a
-// total that leaves one out is flagged a lower bound (AGENTS.md money invariant).
+// summarizeReserves totals a reserves view with exact decimal sums; a reserve without a current USD value (none, or one at a stale
+// price) is left out of every figure, and a total that leaves one out is flagged a lower bound (AGENTS.md money invariant).
 func summarizeReserves(v LendingPoolReservesView) *LendingPoolSummary {
 	reserves := len(v.Reserves) + len(v.OmittedReserves)
 	out := &LendingPoolSummary{TVLUSD: v.TVLUSD, LowerBound: v.LowerBound, ReserveCount: reserves}
@@ -282,6 +282,9 @@ func summarizeReserves(v LendingPoolReservesView) *LendingPoolSummary {
 	var supplyAPR, borrowAPR weightedRate
 	nBorrowed := 0
 	for _, r := range v.Reserves {
+		if r.PriceStale {
+			continue
+		}
 		sup, supOK := parseUSD(r.SuppliedUSD)
 		bor, borOK := parseUSD(r.BorrowedUSD)
 		if borOK {
@@ -345,8 +348,8 @@ type LendingPoolReservesView struct {
 	Pool   string  `json:"pool"`
 	TVLUSD *string `json:"tvl_usd"` // sum of priced reserves; null when none priced
 	// LowerBound is true when TVLUSD is rendered but leaves out at least
-	// one reserve with no USD value — the reserves[] entries whose
-	// supplied_usd is null — so the pool holds at least TVLUSD.
+	// one reserve — a reserves[] entry whose supplied_usd is null or
+	// price_stale — so the pool holds at least TVLUSD.
 	LowerBound bool          `json:"lower_bound"`
 	Reserves   []ReserveView `json:"reserves"`
 	// OmittedReserves are the pool's reserve assets with no decoded state in the lake; TVLUSD leaves them out.
@@ -457,11 +460,13 @@ const lendingReservesMaxEntries = 256
 
 // poolReserves is one built GET /v1/lending/pools/{pool}/reserves body and its flags, cached per pool.
 type poolReserves struct {
-	view     LendingPoolReservesView
-	flags    Flags
-	states   []clickhouse.BlendReserveState // the raw reserve state behind view, for account earnings
-	version  blend.PoolVersion              // PoolVersionUnknown for a BLNT pool
-	instance *clickhouse.PoolInstance       // nil when the instance is unread
+	view  LendingPoolReservesView
+	flags Flags // Stale is the lake's freshness only; a stale reserve price is pricesStale
+	// pricesStale: a row's USD values rest on a stale price; every total leaves that row out.
+	pricesStale bool
+	states      []clickhouse.BlendReserveState // the raw reserve state behind view, for account earnings
+	version     blend.PoolVersion              // PoolVersionUnknown for a BLNT pool
+	instance    *clickhouse.PoolInstance       // nil when the instance is unread
 }
 
 // lendingStageErr names the read that failed, so the handler maps it as it did before the cache.
@@ -477,7 +482,8 @@ func (e *lendingStageErr) Unwrap() error { return e.err }
 // success per junk key would evict the listed pools.
 var errPoolLineageUnknown = errors.New("lending pool lineage unknown")
 
-// buildPoolReserves reads and prices one pool's reserves; as_of_ledger and flags.stale are the lake watermark at build time.
+// buildPoolReserves reads and prices one pool's reserves; as_of_ledger and flags.stale are the lake watermark at build time. A
+// stale reserve price is disclosed on its row and leaves that row out of tvl_usd, not in flags.stale.
 func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserves, error) {
 	version, err := s.Lending.BlendPoolVersion(ctx, pool)
 	if err != nil {
@@ -518,6 +524,12 @@ func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserv
 		}
 		out.omittedWhy[a] = why
 	}
+	for i, stale := range stalePrice {
+		if stale {
+			// The row keeps its price_stale estimate; the total leaves it out and becomes a lower bound.
+			suppliedUSD[i] = nil
+		}
+	}
 	out.TVLUSD, out.LowerBound = reservesTVLUSD(suppliedUSD)
 	out.LowerBound = out.LowerBound || (out.TVLUSD != nil && len(out.OmittedReserves) > 0)
 	// ADR-0041 Decision 4: stamp the lake watermark this current-state
@@ -526,14 +538,16 @@ func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserv
 	// reads carry.
 	wmLedger, stale, _ := s.lakeWatermark(ctx)
 	out.AsOfLedger = wmLedger
-	// A USD figure valued at a stale price is stale whatever the lake's own freshness.
-	stale = stale || slices.Contains(stalePrice, true)
 	// A reserve left unvalued by a failed price read is a degraded answer, not a complete one.
 	priceUnread := slices.ContainsFunc(views, func(v ReserveView) bool { return v.usdExclusion == exclusionPriceReadFailed })
 	return poolReserves{
-		view: out, flags: Flags{Stale: stale, Degraded: pr.configsFailed || priceUnread}, states: states, version: version, instance: pr.state.Instance,
+		view: out, flags: Flags{Stale: stale, Degraded: pr.configsFailed || priceUnread}, pricesStale: slices.Contains(stalePrice, true),
+		states: states, version: version, instance: pr.state.Instance,
 	}, nil
 }
+
+// valuesStale reports whether a USD value read from a reserve row rests on old data or on a stale price.
+func (r poolReserves) valuesStale() bool { return r.flags.Stale || r.pricesStale }
 
 // poolRead is one pool's reserve assets and lake state; configsFailed means APRs are withheld.
 type poolRead struct {
