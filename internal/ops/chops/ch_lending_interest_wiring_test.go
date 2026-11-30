@@ -72,14 +72,15 @@ func TestInterestPass_TimerSkipsABackfill(t *testing.T) {
 	}
 }
 
-// A refusal while planning (here an uncovered pool) is a failed run on the interest heartbeat, cursor at the watermark.
+// A refusal while planning (here an uncovered pool its backfill cannot find) is a failed run on the interest
+// heartbeat, cursor at the watermark, with nothing marked.
 func TestInterestPass_RefusalBeforeTheFirstWindowFailsTheHeartbeat(t *testing.T) {
 	f := newFakeInterestLake()
-	f.gaps = []clickhouse.LendingInterestPoolGap{{Pool: liPool, Deployed: 1}}
+	f.gaps = []clickhouse.LendingInterestPoolGap{{Pool: "CNEW", Deployed: 1}}
 	f.install(t)
 	hb, read := liHeartbeat(t)
-	if _, err := runInterest(t, lendingRun{heartbeat: hb}); err == nil || !strings.Contains(err.Error(), "-interest-pool") {
-		t.Fatalf("err = %v, want the uncovered-pool refusal", err)
+	if _, err := runInterest(t, lendingRun{heartbeat: hb}); err == nil || !strings.Contains(err.Error(), "bring pool CNEW up to the watermark 199989") || len(f.marks) != 0 {
+		t.Fatalf("err = %v marks %v, want the uncovered-pool refusal and nothing marked", err, f.marks)
 	}
 	if text := read(); metric(text, "stellarindex_ops_job_last_exit_ok") != "0" || metric(text, "stellarindex_ops_job_progress_cursor") != "199989" {
 		t.Fatalf("heartbeat:\n%s\nwant a failed run at cursor 199989", text)
@@ -256,6 +257,69 @@ func TestInterestPass_PoolBackfill(t *testing.T) {
 	f.gaps = nil
 	if out, err := runInterest(t, lendingRun{interest: interestFlags{only: true, pool: liPool}}); err != nil || !strings.Contains(out, "nothing to derive") {
 		t.Fatalf("covered pool: %v %q", err, out)
+	}
+}
+
+// A pool below the watermark is brought up to it by the timer's pass and by a re-derive, as -interest-pool does,
+// before the shared watermark advances.
+func TestInterestPass_BringsAnUncoveredPoolUpFirst(t *testing.T) {
+	for _, r := range []lendingRun{{}, {interest: interestFlags{only: true}, from: 199_997}} {
+		f := newFakeInterestLake()
+		f.wm, f.floor = 199_996, 199_990
+		f.gaps = []clickhouse.LendingInterestPoolGap{{Pool: liPool, Deployed: 1}}
+		f.install(t)
+		out, err := runInterest(t, r)
+		if err != nil {
+			t.Fatalf("%+v: %v", r.interest, err)
+		}
+		if want := [][2]uint32{{199_990, 199_996}, {199_997, 200_017}}; !slices.Equal(f.marks, want) {
+			t.Fatalf("%+v: marks %v, want %v", r.interest, f.marks, want)
+		}
+		if i := slices.Index(f.calls, "pool-mark"); i < 0 || i > slices.Index(f.calls, "mark") || len(f.gaps) != 0 {
+			t.Fatalf("%+v: calls %v gaps %v, want the pool brought up before the shared mark", r.interest, f.calls, f.gaps)
+		}
+		if !strings.Contains(out, "pool CPOOL is below the watermark 199996") {
+			t.Fatalf("%+v: log %q, want the bring-up line", r.interest, out)
+		}
+	}
+}
+
+// The timer's pass brings an uncovered pool up at most one window's ledgers a run, never advancing the shared
+// watermark while it is short; a re-derive by hand brings it up whole.
+func TestInterestPass_TimerBringsAPoolUpInBoundedRuns(t *testing.T) {
+	f := newFakeInterestLake()
+	f.wm, f.floor = 199_996, 7
+	f.gaps = []clickhouse.LendingInterestPoolGap{{Pool: liPool, Deployed: 1}}
+	f.install(t)
+	out, err := runInterest(t, lendingRun{})
+	if err != nil || slices.Contains(f.calls, "mark") || len(f.gaps) != 1 || !strings.Contains(out, "the next run continues") {
+		t.Fatalf("first run: %v calls %v gaps %v %q, want a bounded pool backfill and no shared mark", err, f.calls, f.gaps, out)
+	}
+	if last := f.marks[len(f.marks)-1][1]; last >= 7+lendingInterestTimerBacklog {
+		t.Fatalf("first run marked the pool through %d, past the bound %d", last, 7+lendingInterestTimerBacklog)
+	}
+	if _, err := runInterest(t, lendingRun{}); err != nil || len(f.gaps) != 0 || f.marks[len(f.marks)-1] != [2]uint32{199_997, 200_017} {
+		t.Fatalf("second run: %v gaps %v marks %v, want the pool covered then the shared mark", err, f.gaps, f.marks)
+	}
+	g := newFakeInterestLake()
+	g.wm, g.floor = 199_996, 7
+	g.gaps = []clickhouse.LendingInterestPoolGap{{Pool: liPool, Deployed: 1}}
+	g.install(t)
+	if _, err := runInterest(t, lendingRun{interest: interestFlags{only: true}, from: 199_997}); err != nil || len(g.gaps) != 0 || !slices.Contains(g.calls, "mark") {
+		t.Fatalf("re-derive: %v gaps %v calls %v, want the pool brought up whole", err, g.gaps, g.calls)
+	}
+}
+
+// A pool whose backfill fails stops the run: the shared watermark never passes it.
+func TestInterestPass_FailedPoolBackfillStopsTheRun(t *testing.T) {
+	f := newFakeInterestLake()
+	f.wm, f.floor = 199_996, 199_990
+	f.gaps = []clickhouse.LendingInterestPoolGap{{Pool: liPool, Deployed: 1}}
+	f.refuse = clickhouse.ErrLendingInterestNotHourEnd
+	f.install(t)
+	_, err := runInterest(t, lendingRun{})
+	if !errors.Is(err, clickhouse.ErrLendingInterestNotHourEnd) || !strings.Contains(err.Error(), "bring pool CPOOL up") || len(f.marks) != 0 {
+		t.Fatalf("err = %v marks %v, want the pool's refusal and nothing marked", err, f.marks)
 	}
 }
 

@@ -247,8 +247,18 @@ func (f *fakeInterestLake) install(t *testing.T) {
 		}
 		return f.mark("mark", from, thru)
 	}
-	setLendingInterestPoolWM = func(_ context.Context, _ string, _ clickhouse.LendingContract, from, thru uint32) error {
-		return f.mark("pool-mark", from, thru)
+	setLendingInterestPoolWM = func(_ context.Context, _ string, c clickhouse.LendingContract, from, thru uint32) error {
+		if err := f.mark("pool-mark", from, thru); err != nil {
+			return err
+		}
+		// As storage records the pool's row: covered once it reaches the watermark.
+		for i := range f.gaps {
+			if f.gaps[i].Pool == c.ID {
+				f.gaps[i].Thru = thru
+			}
+		}
+		f.gaps = slices.DeleteFunc(f.gaps, func(g clickhouse.LendingInterestPoolGap) bool { return g.Thru >= f.wm })
+		return nil
 	}
 	lendingInterestServerNow = func(context.Context, string) (time.Time, error) {
 		f.calls = append(f.calls, "now")
