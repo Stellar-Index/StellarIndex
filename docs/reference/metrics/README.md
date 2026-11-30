@@ -389,7 +389,7 @@ Unix-seconds timestamp at which the poller loop for a source started in this pro
 
 Gauge, labels `source`, `symbol`.
 
-Unix seconds of the valuation date of the newest NAV an issuer NAV poller recorded per series: Spiko's NAV `day` (midnight UTC); for Etherfuse, whose `calculatedAt` stamps the whole response, the `calculatedAt` at which the bond's price last changed. Set to 0 for every bound series when the poller starts, so a series that never publishes reads as old; a matured Etherfuse bond's series is removed. A row dated after now never sets it. `time() - <gauge>` is the NAV's age; `/v1/rwa/assets` refuses a NAV past five days. Alerted by `stellarindex_issuer_nav_stale` (4 days).
+Unix seconds of the valuation date of the newest NAV an issuer NAV poller recorded per series: Spiko's NAV `day` (midnight UTC); for Etherfuse, whose `calculatedAt` stamps the whole response, the `calculatedAt` at which the bond's price last changed. Set to 0 for every bound series when the poller starts, so a series that never publishes reads as old; a matured Etherfuse bond's series is removed. A row dated after now never sets it. `time() - <gauge>` is the NAV's age; `/v1/rwa/assets` counts it in weekdays missed between the NAV's UTC day and today, labels it stale past one and refuses it past three. Alerted by `stellarindex_issuer_nav_stale` (three missed).
 
 ### `stellarindex_issuer_nav_reported_supply`
 

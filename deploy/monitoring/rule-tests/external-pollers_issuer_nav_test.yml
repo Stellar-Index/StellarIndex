@@ -45,7 +45,8 @@ tests:
               description: |
                 The etherfuse NAV API has failed every poll for a
                 whole cycle. /v1/rwa/assets keeps serving the last NAV read,
-                labelled with its age, and refuses it after five days.
+                labelled with its age, and refuses it past three missed
+                business days.
 
   # An hourly issuer poller two failed polls in is inside its 2 h never-succeeded budget.
   - interval: 1m
@@ -83,20 +84,32 @@ tests:
               description: |
                 The spiko poller refused an issuer NAV in two or
                 more polls in 3 h with reason `nav_step`. The series
-                keeps its last accepted NAV, which ages toward the five-day
-                refusal on /v1/rwa/assets.
+                keeps its last accepted NAV, which ages toward its refusal on
+                /v1/rwa/assets.
 
-  # A Friday NAV (as_of 0) read through Monday (3 days 23 h): not fired.
+  # Unix day 0 is a Thursday. A Wednesday NAV (day 6, as_of 518400) read on
+  # the Monday after a Thursday+Friday closure (day 11, 05:00, 5.2 days):
+  # two missed weekdays, not fired; a Friday NAV (day 1) read through the
+  # following Tuesday (day 5, 23:00, 4.96 days): one missed, not fired.
   - interval: 1m
     input_series:
       - series: 'stellarindex_issuer_nav_as_of_unix{source="spiko",symbol="eurSAFO"}'
-        values: '0+0x6000'
+        values: '86400+0x9000'
     alert_rule_test:
-      - eval_time: 95h
+      - eval_time: 143h
         alertname: stellarindex_issuer_nav_stale
         exp_alerts: []
-      # 4 days plus the 1 h hold: the series stopped publishing.
-      - eval_time: 98h
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_issuer_nav_as_of_unix{source="spiko",symbol="USTBL"}'
+        values: '518400+0x18000'
+    alert_rule_test:
+      - eval_time: 269h
+        alertname: stellarindex_issuer_nav_stale
+        exp_alerts: []
+      # Tuesday day 12 plus the 1 h hold: Thursday, Friday and Monday missed,
+      # the last day the API serves the Wednesday NAV.
+      - eval_time: 290h
         alertname: stellarindex_issuer_nav_stale
         exp_alerts:
           - exp_labels:
@@ -104,12 +117,40 @@ tests:
               team: stellarindex
               component: external-poller
               source: spiko
-              symbol: eurSAFO
+              symbol: USTBL
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_stale
-              summary: "issuer NAV spiko/eurSAFO is 4+ days old"
+              summary: "issuer NAV spiko/USTBL has missed 3+ business days"
               description: |
                 The newest NAV spiko publishes for
-                eurSAFO values a day more than four days ago.
+                USTBL is three or more weekdays behind today.
                 /v1/rwa/assets serves it labelled stale and withholds it at
-                five days. Check the issuer's API for the series.
+                four missed. Check the issuer's API for the series.
+
+  # A mid-week stop: a Monday NAV (day 4) fires on Friday (day 8), four
+  # calendar days on, and not on Thursday (two missed).
+  - interval: 1m
+    input_series:
+      - series: 'stellarindex_issuer_nav_as_of_unix{source="etherfuse",symbol="CETES"}'
+        values: '345600+0x12000'
+    alert_rule_test:
+      - eval_time: 191h
+        alertname: stellarindex_issuer_nav_stale
+        exp_alerts: []
+      - eval_time: 194h
+        alertname: stellarindex_issuer_nav_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              source: etherfuse
+              symbol: CETES
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_stale
+              summary: "issuer NAV etherfuse/CETES has missed 3+ business days"
+              description: |
+                The newest NAV etherfuse publishes for
+                CETES is three or more weekdays behind today.
+                /v1/rwa/assets serves it labelled stale and withholds it at
+                four missed. Check the issuer's API for the series.

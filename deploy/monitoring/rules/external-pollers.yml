@@ -117,14 +117,28 @@ groups:
           description: |
             The {{ $labels.source }} NAV API has failed every poll for a
             whole cycle. /v1/rwa/assets keeps serving the last NAV read,
-            labelled with its age, and refuses it after five days.
+            labelled with its age, and refuses it past three missed
+            business days.
 
-      # A series still reachable but no longer publishing: the newest NAV
-      # is 4 days old, a day before /v1/rwa/assets refuses it (5 days).
-      # A Friday NAV is 3 days old on Monday, so a weekend does not fire.
+      # A series still reachable but no longer publishing. Counts the
+      # weekdays strictly between the NAV's UTC day and today, as
+      # /v1/rwa/assets does (rwaIssuerNAVMissedDays): W(d) is the weekdays
+      # before unix day d counted from Monday 1969-12-29, so missed =
+      # W(today) - W(nav day + 1). Fires at three missed, the last day
+      # the API serves the NAV (stale) before refusing it at four; a
+      # weekend plus a two-day closure (two missed) does not fire.
       - alert: stellarindex_issuer_nav_stale
         expr: |
-          (time() - stellarindex_issuer_nav_as_of_unix) > 345600
+          (
+            5 * floor((floor((stellarindex_issuer_nav_as_of_unix * 0 + time()) / 86400) + 3) / 7)
+            + clamp_max((floor((stellarindex_issuer_nav_as_of_unix * 0 + time()) / 86400) + 3) % 7, 5)
+          )
+          -
+          (
+            5 * floor((floor(stellarindex_issuer_nav_as_of_unix / 86400) + 4) / 7)
+            + clamp_max((floor(stellarindex_issuer_nav_as_of_unix / 86400) + 4) % 7, 5)
+          )
+          > 2
         for: 1h
         labels:
           severity: ticket
@@ -132,12 +146,12 @@ groups:
           component: external-poller
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_issuer_nav_stale
-          summary: "issuer NAV {{ $labels.source }}/{{ $labels.symbol }} is 4+ days old"
+          summary: "issuer NAV {{ $labels.source }}/{{ $labels.symbol }} has missed 3+ business days"
           description: |
             The newest NAV {{ $labels.source }} publishes for
-            {{ $labels.symbol }} values a day more than four days ago.
+            {{ $labels.symbol }} is three or more weekdays behind today.
             /v1/rwa/assets serves it labelled stale and withholds it at
-            five days. Check the issuer's API for the series.
+            four missed. Check the issuer's API for the series.
 
       # An issuer NAV refused at the poller: more than 20% from the series'
       # previous NAV (nav_step) or unusable (nav_malformed). Each hourly poll
@@ -156,8 +170,8 @@ groups:
           description: |
             The {{ $labels.source }} poller refused an issuer NAV in two or
             more polls in 3 h with reason `{{ $labels.reason }}`. The series
-            keeps its last accepted NAV, which ages toward the five-day
-            refusal on /v1/rwa/assets.
+            keeps its last accepted NAV, which ages toward its refusal on
+            /v1/rwa/assets.
 
       # The staleness rules above subtract from last_success_unix, which
       # has no series until the first success: a poller that has answered

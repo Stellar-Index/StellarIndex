@@ -180,7 +180,7 @@ func TestRWAIssuerNAV_ListingBound(t *testing.T) {
 }
 
 // TestRWAIssuerNAV_StalenessAndExpiry: a Friday NAV is current through Monday and one holiday more, labelled stale after,
-// refused past five days; a binding past its review date is labelled.
+// refused past three missed business days; a binding past its review date is labelled.
 func TestRWAIssuerNAV_StalenessAndExpiry(t *testing.T) {
 	for _, tc := range []struct {
 		now   time.Time
@@ -196,17 +196,34 @@ func TestRWAIssuerNAV_StalenessAndExpiry(t *testing.T) {
 		}
 	}
 
-	// One threshold: past five days the NAV is refused, and it stays refused at eight days, with a listing price on offer.
-	snap := issuerNAVSnap(issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 101843200, issuerNAVFriday))
-	listed := map[string]timescale.ListingEntry{issuerNAVEurSAFO: {PriceUSD: "1.11", Source: "coingecko", ListingID: "spiko-eursafo"}}
-	for _, age := range []time.Duration{rwaIssuerNAVMaxAge + time.Hour, 8 * 24 * time.Hour} {
-		at := issuerNAVFriday.Add(age)
-		e := listed[issuerNAVEurSAFO]
-		e.PricedAt = at.Add(-time.Hour)
-		expired := contractMember(issuerNAVEurSAFO, "eurSAFO")
-		rwaApplyReference(expired, snap, map[string]timescale.ListingEntry{issuerNAVEurSAFO: e}, listingAnswered(nil), at)
-		if expired.Reference != nil || expired.ReferenceValuation.Status != RWAPremiumReferenceExpired {
-			t.Errorf("a NAV %v old = %+v / %q, want %s", age, expired.Reference, expired.ReferenceValuation.Status, RWAPremiumReferenceExpired)
+	// Expiry counts missed business days too: served, labelled stale, through three missed; refused past them, with a listing
+	// price on offer. The served reference keeps the NAV's own as_of.
+	wednesday := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		nav, at time.Time
+		expired bool
+	}{
+		{"Wednesday NAV, Monday after a Thursday+Friday closure (5.2 days)", wednesday, time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC), false},
+		{"Wednesday NAV, Tuesday: three missed", wednesday, time.Date(2026, 12, 1, 23, 0, 0, 0, time.UTC), false},
+		{"Wednesday NAV, Wednesday: four missed", wednesday, time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC), true},
+		{"Friday NAV, next Thursday (6.9 days)", issuerNAVFriday, time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC), false},
+		{"Friday NAV, next Friday (7 days)", issuerNAVFriday, time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), true},
+		{"Friday NAV, eight days", issuerNAVFriday, issuerNAVFriday.Add(8 * 24 * time.Hour), true},
+	} {
+		snap := rwaReferenceSnapshotFrom([]canonical.OracleUpdate{issuerNAVRow(t, "spiko", "eurSAFO", "EUR", 101843200, tc.nav)})
+		snap.fxUSD = map[string]rwaFXRate{"EUR": {rate: big.NewRat(11, 10), wire: "1.10", asOf: tc.at.Add(-time.Hour)}}
+		listed := timescale.ListingEntry{PriceUSD: "1.11", Source: "coingecko", ListingID: "spiko-eursafo", PricedAt: tc.at.Add(-time.Hour)}
+		a := contractMember(issuerNAVEurSAFO, "eurSAFO")
+		rwaApplyReference(a, snap, map[string]timescale.ListingEntry{issuerNAVEurSAFO: listed}, listingAnswered(nil), tc.at)
+		if tc.expired {
+			if a.Reference != nil || a.ReferenceValuation.Status != RWAPremiumReferenceExpired {
+				t.Errorf("%s: %+v / %q, want %s", tc.name, a.Reference, a.ReferenceValuation.Status, RWAPremiumReferenceExpired)
+			}
+			continue
+		}
+		if a.Reference == nil || a.Reference.Provenance != RWAReferenceIssuerNAV || !a.Reference.Stale || a.Reference.AsOf != WireTime(tc.nav) {
+			t.Errorf("%s: %+v / %q, want served labelled stale at the NAV's own as_of", tc.name, a.Reference, a.ReferenceValuation.Status)
 		}
 	}
 
