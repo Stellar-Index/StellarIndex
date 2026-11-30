@@ -26,6 +26,7 @@ import {
   tierLabel,
 } from '../lendingInsights';
 import { HistoryChart } from './HistoryChart';
+import { ArchivedMark } from './PoolReserves';
 
 type Resp =
   paths['/lending/pools/{pool}/backstop']['get']['responses'][200]['content']['application/json'];
@@ -210,6 +211,11 @@ function TierFacts({ tier, many }: { tier: TierUsd; many: boolean }) {
       <div className="text-ink-muted text-xs">
         {usd && tokens ? `${tokens} ` : ''}
         <AssetName tier={tier} />
+        <ArchivedMark
+          archived={tier.archived}
+          ledger={tier.last_write_ledger}
+          countedIn="the backstop totals"
+        />
       </div>
       {lpFloor && (
         <div className="text-ink-muted text-xs">

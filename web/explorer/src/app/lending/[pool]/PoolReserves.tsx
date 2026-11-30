@@ -84,19 +84,21 @@ function StalePriceMark({ stale }: { stale: boolean | undefined }) {
   );
 }
 
-/** Marks a reserve served from archived contract storage: its last write, counted in the pool TVL. */
+/** Marks a figure served from archived contract storage: its last write, still counted in `countedIn`. */
 export function ArchivedMark({
   archived,
   ledger,
+  countedIn = 'the pool TVL',
 }: {
   archived: boolean | undefined;
   ledger: number | undefined;
+  countedIn?: string;
 }) {
   if (!archived) return null;
   return (
     <span
       className="text-ink-muted ml-1 text-xs"
-      title={`Storage archived on-chain: its last write${ledger ? ` (ledger ${ledger})` : ''}, which cannot change until restored. Counted in the pool TVL.`}
+      title={`Storage archived on-chain: its last write${ledger ? ` (ledger ${ledger})` : ''}, which cannot change until restored. Counted in ${countedIn}.`}
     >
       archived
     </span>
