@@ -147,9 +147,9 @@ export function rankSwapTokens(tokens: SwapToken[], q: string): SwapToken[] {
 // batch rejects the ENTIRE request with 400 on the first unrecognised code, so
 // an off-list ticker here would blank out every fiat, not just itself (the
 // useFiatTokens allSettled guard limits that blast radius to one chunk). It
-// leaves out USD, legacy pre-euro/redenominated codes (CYP/EEK/LTL/…) and the
-// currencies the FX source policy withholds (JMD, CUP); currencies without a
-// fresh rate are filtered out client-side.
+// leaves out USD and legacy pre-euro/redenominated codes (CYP/EEK/LTL/…);
+// a currency the API withholds (no price) is dropped client-side, so the
+// picker follows the deployment's FX source rather than this list.
 const FIAT_TICKERS = [
   'AED',
   'ALL',
@@ -176,6 +176,7 @@ const FIAT_TICKERS = [
   'CNY',
   'COP',
   'CRC',
+  'CUP',
   'CVE',
   'CZK',
   'DJF',
@@ -202,6 +203,7 @@ const FIAT_TICKERS = [
   'INR',
   'IQD',
   'ISK',
+  'JMD',
   'JPY',
   'KES',
   'KHR',
