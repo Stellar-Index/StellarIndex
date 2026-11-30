@@ -361,17 +361,9 @@ const fxRederivePlanQuery = fxRederiveCand + `
 	       count(*) FILTER (WHERE fresh)
 	  FROM cur GROUP BY ticker`
 
-// fxRederiveApplyQuery archives then upserts. Every CTE reads the statement's one snapshot, so the archive copies the values
-// from before the upsert; the upsert skips a row already equal, so a resumed run rewrites nothing it finished.
+// fxRederiveApplyQuery archives and upserts in one statement. Every CTE reads the statement's one snapshot whatever its
+// position, so the archive copies the values from before the upsert; the upsert skips a row already equal, so a resumed run rewrites nothing it finished.
 const fxRederiveApplyQuery = fxRederiveCand + `,
-	arch AS (
-		INSERT INTO fx_quotes_archive (bucket, ticker, rate_usd, inverse_usd, source, observed_at, derive_generation, archive_run)
-		SELECT q.bucket, q.ticker, q.rate_usd, q.inverse_usd, q.source, q.observed_at, q.derive_generation, $5
-		  FROM fx_quotes q JOIN cur c ON q.ticker = c.ticker AND q.bucket = c.bucket
-		 WHERE c.stale
-		ON CONFLICT (ticker, bucket, archive_run) DO NOTHING
-		RETURNING ticker
-	),
 	up AS (
 		INSERT INTO fx_quotes (bucket, ticker, rate_usd, inverse_usd, source, derive_generation)
 		SELECT c.bucket, c.ticker, c.rate, 1::numeric / c.rate, c.source, $6 FROM cand c
@@ -380,6 +372,14 @@ const fxRederiveApplyQuery = fxRederiveCand + `,
 		       source = EXCLUDED.source, derive_generation = EXCLUDED.derive_generation
 		 WHERE fx_quotes.derive_generation <= EXCLUDED.derive_generation
 		   AND (fx_quotes.rate_usd <> EXCLUDED.rate_usd OR fx_quotes.source IS DISTINCT FROM EXCLUDED.source)
+		RETURNING ticker
+	),
+	arch AS (
+		INSERT INTO fx_quotes_archive (bucket, ticker, rate_usd, inverse_usd, source, observed_at, derive_generation, archive_run)
+		SELECT q.bucket, q.ticker, q.rate_usd, q.inverse_usd, q.source, q.observed_at, q.derive_generation, $5
+		  FROM fx_quotes q JOIN cur c ON q.ticker = c.ticker AND q.bucket = c.bucket
+		 WHERE c.stale
+		ON CONFLICT (ticker, bucket, archive_run) DO NOTHING
 		RETURNING ticker
 	),
 	n AS (
