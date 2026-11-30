@@ -23,7 +23,7 @@ import { scaledUnits } from '../../explorer-shared';
 import { fixedPct, isUnlimitedCap, supplyCapText } from '../poolConfig';
 import { ReserveDetail } from './ReserveDetail';
 import { usePoolReserves } from './usePoolReserves';
-import { useAssetText } from '../lendingUsd';
+import { StalePriceMark, useAssetText } from '../lendingUsd';
 
 const usdFmt = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -69,19 +69,6 @@ export function reserveAvailable(rv: {
 
 function pct(f: number | null): string {
   return f == null ? '—' : `${(f * 100).toFixed(2)}%`;
-}
-
-/** Marks a USD figure derived from a stale price: shown on the row, left out of the pool TVL. */
-function StalePriceMark({ stale }: { stale: boolean | undefined }) {
-  if (!stale) return null;
-  return (
-    <span
-      className="text-warn-500 ml-1 text-xs"
-      title="Valued at a stale price; left out of the pool TVL"
-    >
-      stale price
-    </span>
-  );
 }
 
 /** Marks a figure served from archived contract storage: its last write, still counted in `countedIn`. */
