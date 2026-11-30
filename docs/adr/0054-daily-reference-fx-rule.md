@@ -38,7 +38,7 @@ The three-surface contract is unchanged; only how a fiat leg is chosen, labelled
 
 ## Consequences
 
-- Closed fiat crosses carry up to a day of FX lag plus the 3 h fixing lag; intraday local-currency moves are not reflected. Accepted for display pricing; `/v1/price/tip` converts at the newest daily row in force, without the 3 h lag, as of the API's last fixings load (reloaded once it is 30 s old while the tip is read, and read from the store when it is 5 min old).
+- Closed fiat crosses carry up to a day of FX lag plus the 3 h fixing lag; intraday local-currency moves are not reflected. Accepted for display pricing; `/v1/price/tip` converts at the newest daily row in force, without the 3 h lag, answered from the API's last fixings load L only while L is at most 20 s (the fixing ingest slack) old and from the store after that, so a row committed at C is served by every tip read from C + 20 s.
 - Currencies no daily source publishes, or whose official rate is in dispute without a usable reference, are withheld rather than served.
 - Until the history re-derivation completes, fiat history older than the live window is withheld, not wrong.
 - A row inserted after it could already bind makes regions disagree about the buckets in between; `stellarindex_fx_fixings_late_insert` reports it.
