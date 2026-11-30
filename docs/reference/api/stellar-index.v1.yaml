@@ -8820,6 +8820,9 @@ paths:
                                 completeness_complete:   { type: boolean, description: "SERVED/combined axis of the ADR-0033/ADR-0034 two-axis verdict: substrate ∧ recognition ∧ the retention-scoped projection reconcile." }
                                 completeness_lake_complete: { type: boolean, description: "LAKE (archive) axis: substrate ∧ recognition only, genesis-to-tip. A source is routinely lake_complete=true with complete=false — the archive is proven genesis-complete while the served tier is still reconciling." }
                                 completeness_computed_at: { type: string, format: date-time, description: "When compute-completeness last ran for this source." }
+                                processed_ledger: { type: integer, format: int64, description: "Last ledger this source's writer committed: its projector cursor, or the ingest (ledgerstream) cursor for sources written in the ingest pass (sdex, band, soroswap-router). Absent when unmeasured." }
+                                live_lag_seconds: { type: integer, format: int64, description: "Seconds between the response's as_of and the close time of processed_ledger (the newest landed lake ledger at or before it, so a trailing lake over-states, never under-states). Not the time since the source's last event. Absent, never 0, when unmeasured." }
+                                live_lag_from: { type: string, enum: [projector, ingest], description: "The cursor behind processed_ledger." }
                           backfill_coverage_as_of:
                             type: string
                             format: date-time
