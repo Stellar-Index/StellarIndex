@@ -3829,7 +3829,10 @@ paths:
         and `price_stale` are derived. A row's `price_stale` marks its
         USD values as a display-only estimate: it ranks as unpriced
         under `sort=supplied_usd`, and it raises `flags.stale` only
-        when every valued row in the response is stale-priced.
+        when every valued row in the response is stale-priced. A stale
+        emission-token price behind a served `emissions_apr` or net
+        yield also sets `flags.stale`: those figures carry no per-row
+        marker.
 
         Rows are INCLUDED but marked `obtainable: false` when their APR
         is not a yield a new position can earn or pay: the pool is not
