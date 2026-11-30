@@ -621,10 +621,13 @@ backfill_batch_size = 0
 [aggregate]
 vwap_window_seconds = 0
 twap_window_seconds = 0
+
+[external.dune]
+api_key = "retired"
 `
 	_, err := config.LoadReader(strings.NewReader(body), "test.toml")
 	if err != nil {
-		t.Fatalf("config carrying only retired GH-1129 keys should boot with a warning, not fail: %v", err)
+		t.Fatalf("config carrying only retired keys should boot with a warning, not fail: %v", err)
 	}
 }
 
