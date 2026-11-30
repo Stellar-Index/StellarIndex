@@ -44,8 +44,11 @@ type Store struct {
 	// POSITIVE value so a later live gen-0 replay can never revert it.
 	deriveGeneration int64
 
-	// fxRead is how the fiat read paths treat FX rows ([Store.SetFXReadPolicy]); the zero value is the hourly-vendor rule.
-	fxRead FXReadPolicy
+	// fxRead is how the fiat read paths treat FX rows from fxSwitchAt on ([Store.FXReadPolicy]); the zero value is the
+	// hourly-vendor rule. fxClock pins the clock in tests; nil is time.Now.
+	fxRead     FXReadPolicy
+	fxSwitchAt time.Time
+	fxClock    func() time.Time
 
 	// usdVolumeResolutionInstalled records that InstallUSDVolumeResolution was CALLED, even with
 	// no resolvers wired. [Store.reDeriveNullVolumeGuard] uses it to fail re-derive writes closed.

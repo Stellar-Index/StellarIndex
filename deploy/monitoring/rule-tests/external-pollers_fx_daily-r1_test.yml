@@ -63,3 +63,162 @@ tests:
                 Tickers with a serving fx_source_policy row got no rate at the
                 newest value date. Grep the API logs for "fx policy
                 unresolved".
+
+  - interval: 1m
+    name: r1 standby, staleness, deviation and late-insert alerts
+    input_series:
+      - series: 'stellarindex_external_fx_standby_active{job="stellarindex_api"}'
+        values: '1x2000'
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",source="frankfurter"}'
+        values: '0x2000'
+      - series: 'stellarindex_fx_fixings_newest_binds_at_unix{job="stellarindex_api"}'
+        values: '0x2000'
+      - series: 'stellarindex_external_fx_daily_primary{job="stellarindex_api"}'
+        values: '1x2000'
+      - series: 'stellarindex_fx_peg_witness_departed{job="stellarindex_api",ticker="QAR"}'
+        values: '0.5x2000'
+      - series: 'stellarindex_fx_fixings_late_inserts_total{job="stellarindex_api"}'
+        values: '0x1800 1x200'
+    alert_rule_test:
+      - eval_time: 1860m
+        alertname: stellarindex_external_fx_primary_down
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_primary_down
+              summary: "(P3) fiat-FX is served from a standby; the primary feed has failed for 2+ h"
+              description: |
+                Every forex refresh for 2 h served rates from a standby
+                because the primary failed or answered with a stale
+                publication. Currencies the standby publishes stay fresh.
+                Currencies only the primary publishes are served as held
+                rates and age out of the closed surfaces (124 h for a daily
+                reference rate), when their fiat-quoted prices are withheld.
+                Grep the API logs for "primary failed — serving from fallback".
+      - eval_time: 1860m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: |
+                The freshest stellarindex_external_fx_last_quote_unix across
+                all FX sources is stale for > 15 min: > 6 h under the hourly
+                vendor, > 30 h while the daily primary is in force. The active feed
+                (the forex.primary worker in the API binary, or its standby)
+                has stopped committing fresh upstream rates, or keeps
+                answering with a publication a session old. The gauge ignores
+                the synthetic USD=1.0 anchor row and carried-forward history
+                bars, which are rewritten every refresh even when the
+                upstream gave nothing usable (all rates unnamed, non-finite or
+                band-refused). Fiat-quoted pairs (XLM/EUR, XLM/GBP, …) are
+                still priced off the last-good rows until their lookback
+                expires (124 h for a daily reference rate), so there is no
+                customer impact yet. See the runbook for the upstream checks.
+      - eval_time: 1860m
+        alertname: stellarindex_fx_fixings_series_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale
+              summary: "fx_fixings series has stopped advancing"
+              description: |
+                The appender runs but its newest row is too old: a daily
+                reference row binding 30+ h ago, or an hourly bar 4+ h old on
+                a trading day; or it has completed a cycle without ever
+                committing a row (hourly vendor: on a trading day). Closed
+                fiat-cross buckets are being withheld or reported fx_stale.
+      - eval_time: 1860m
+        alertname: stellarindex_fx_peg_witness_deviation
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+              ticker: QAR
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_peg_witness_deviation
+              summary: "a witness for QAR sits more than 0.5% off its peg"
+              description: |
+                A witness observation for QAR has been more
+                than 0.5% from its fx_source_policy peg for 6 h. The peg is
+                still served; check the witnesses for a devaluation.
+      - eval_time: 1860m
+        alertname: stellarindex_fx_fixings_late_insert
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_fixings_late_insert
+              summary: "fx_fixings rows committed after their binds_at plus the fixing lag"
+              description: |
+                Daily reference rows were inserted more than 3 h after their
+                binds_at, so buckets read before the insert and after it bind
+                different rates. Grep the API logs for fetch failures around
+                the row's publication.
+
+  # Under the hourly vendor the feed bound is 6 h, and an appender that
+  # completes cycles on a trading day without committing tickets.
+  # t=0 is Thursday 00:00 UTC.
+  - interval: 1m
+    name: r1 hourly feed bound and a never-committing appender
+    input_series:
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",source="massive"}'
+        values: '0x600'
+      - series: 'stellarindex_external_fx_daily_primary{job="stellarindex_api"}'
+        values: '0x600'
+      - series: 'stellarindex_fx_fixings_last_refresh_unix{job="stellarindex_api"}'
+        values: '0+60x600'
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: |
+                The freshest stellarindex_external_fx_last_quote_unix across
+                all FX sources is stale for > 15 min: > 6 h under the hourly
+                vendor, > 30 h while the daily primary is in force. The active feed
+                (the forex.primary worker in the API binary, or its standby)
+                has stopped committing fresh upstream rates, or keeps
+                answering with a publication a session old. The gauge ignores
+                the synthetic USD=1.0 anchor row and carried-forward history
+                bars, which are rewritten every refresh even when the
+                upstream gave nothing usable (all rates unnamed, non-finite or
+                band-refused). Fiat-quoted pairs (XLM/EUR, XLM/GBP, …) are
+                still priced off the last-good rows until their lookback
+                expires (124 h for a daily reference rate), so there is no
+                customer impact yet. See the runbook for the upstream checks.
+      - eval_time: 30m
+        alertname: stellarindex_fx_fixings_series_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_fx_fixings_series_stale
+              summary: "fx_fixings series has stopped advancing"
+              description: |
+                The appender runs but its newest row is too old: a daily
+                reference row binding 30+ h ago, or an hourly bar 4+ h old on
+                a trading day; or it has completed a cycle without ever
+                committing a row (hourly vendor: on a trading day). Closed
+                fiat-cross buckets are being withheld or reported fx_stale.

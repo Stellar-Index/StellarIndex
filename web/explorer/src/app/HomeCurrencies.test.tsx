@@ -114,6 +114,28 @@ describe('HomeCurrencies price envelope', () => {
     expect(screen.getAllByText('reference rate')).toHaveLength(1);
   });
 
+  it('names the day a daily reference rate is for', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: [
+        {
+          asset_id: 'fiat:EUR',
+          quote: 'fiat:USD',
+          price: '1.0542',
+          price_type: 'reference_rate',
+          observed_at: new Date(Date.now() - 20 * 3_600_000).toISOString(),
+          fx_value_date: '2026-11-27',
+          fx_rate_kind: 'reference',
+          fx_confidence: 'normal',
+        },
+      ],
+      as_of: new Date().toISOString(),
+      sources: ['frankfurter'],
+      flags: {},
+    });
+    renderStrip();
+    expect(await screen.findByText('· 2026-11-27')).toBeInTheDocument();
+  });
+
   it('renders the 24h chip from the row change_24h_pct', async () => {
     stubEnvelope();
     renderStrip();

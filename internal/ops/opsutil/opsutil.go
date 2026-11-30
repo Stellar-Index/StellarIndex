@@ -139,11 +139,15 @@ func RequireExplicitRange(fs *flag.FlagSet, full bool, jobName, rowEstimate stri
 // OpenFXStore opens the Postgres store with cfg's forex.primary read policy installed, so an ops command that prices fiat
 // reads FX rows as the served binaries do.
 func OpenFXStore(ctx context.Context, cfg config.Config) (*timescale.Store, error) {
+	switchAt, err := cfg.Forex.SwitchTime()
+	if err != nil {
+		return nil, err
+	}
 	store, err := timescale.Open(ctx, cfg.Storage.PostgresDSN)
 	if err != nil {
 		return nil, err
 	}
-	store.UseForexPrimary(cfg.Forex.Primary)
+	store.UseForexPrimary(cfg.Forex.Primary, switchAt)
 	return store, nil
 }
 

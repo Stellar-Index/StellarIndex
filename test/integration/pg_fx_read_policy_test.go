@@ -40,7 +40,7 @@ func openFXPolicyStore(t *testing.T, ctx context.Context) (*timescale.Store, *sq
 // bind before it, and re-derived generations.
 func randomFixings(r *rand.Rand, base time.Time, n int) []timescale.FXFixing {
 	tickers := []string{"EUR", "GBP", "AED"}
-	sources := []string{"massive", forex.FrankfurterSource, forex.PegSource}
+	sources := []string{"massive", forex.FrankfurterSource, forex.PegSource, forex.PegSource + "+" + forex.PegSource}
 	out := make([]timescale.FXFixing, 0, n)
 	seen := map[[3]string]bool{}
 	for len(out) < n {
@@ -93,7 +93,7 @@ func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
 		}
 		byTicker := map[string][]timescale.FXFixing{}
 		for _, f := range rows {
-			if policy.IsExcluded(f.Source) {
+			if policy.IsExcluded(f.Source) || (!policy.Active() && timescale.FXDailySource(f.Source)) {
 				t.Fatalf("policy %+v: window served excluded row %+v", policy, f)
 			}
 			byTicker[f.Ticker] = append(byTicker[f.Ticker], f)
@@ -112,6 +112,35 @@ func TestFXReadPolicy_SQLAndMemorySelectAgree(t *testing.T) {
 					t.Fatalf("case %d policy %+v %s at %s: SQL %+v (ok=%v), memory %+v (ok=%v)", i, policy, tk, e, b.FXFixing, ok, want, wantOK)
 				}
 			}
+		}
+	}
+}
+
+// TestFXReadPolicy_EmptySourceBindsInSQLAndMemory: an empty source is not a daily label, so under both rules the SQL binds and
+// loads it, as the in-memory rule does; the hourly rule binds it as it did before the daily primary existed.
+func TestFXReadPolicy_EmptySourceBindsInSQLAndMemory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, _ := openFXPolicyStore(t, ctx)
+	end := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	row := timescale.FXFixing{Ticker: "CHF", Grain: timescale.FXGrainHour, BarStart: end.Add(-time.Hour), BarEnd: end, RateUSD: "1.1", Source: ""}
+	if _, err := store.InsertFXFixingBatch(ctx, []timescale.FXFixing{row}); err != nil {
+		t.Fatalf("InsertFXFixingBatch: %v", err)
+	}
+	e := end.Add(timescale.FXFixingLag + time.Minute)
+	for _, policy := range []timescale.FXReadPolicy{{}, timescale.FXReadPolicyFor(forex.FrankfurterSource)} {
+		store.SetFXReadPolicy(policy)
+		rows, _, err := store.LoadFXFixingWindow(ctx, 30*24*time.Hour, time.Time{})
+		if err != nil {
+			t.Fatalf("LoadFXFixingWindow: %v", err)
+		}
+		_, memOK := policy.SelectFXFixing(rows, e.Add(-timescale.FXFixingLag), 76*time.Hour)
+		got, err := store.FXFixingAtOrBefore(ctx, []string{"CHF"}, e, 76*time.Hour)
+		if err != nil {
+			t.Fatalf("FXFixingAtOrBefore: %v", err)
+		}
+		if _, sqlOK := got["CHF"]; !sqlOK || !memOK || len(rows) != 1 {
+			t.Errorf("policy %+v: SQL bound=%v, memory bound=%v, window rows=%d; want the empty-source row in all three", policy, sqlOK, memOK, len(rows))
 		}
 	}
 }
@@ -366,6 +395,47 @@ func TestRederiveFXQuotes_ArchivesBeforeOverwriting(t *testing.T) {
 	}
 	if again, err := store.RederiveFXQuotes(ctx, run, rows); err != nil || len(again) != 0 {
 		t.Errorf("second apply = %+v err=%v, want no change", again, err)
+	}
+}
+
+// TestRederiveFXQuotes_RollbackServesTheRederivedHistory pins the rollback boundary: after a re-derive is applied, setting
+// forex.primary back to massive serves the re-derived rows for the buckets it overwrote (the hourly values exist only in
+// fx_quotes_archive), and the hourly values for buckets it left alone.
+func TestRederiveFXQuotes_RollbackServesTheRederivedHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	store, db := openFXPolicyStore(t, ctx)
+
+	d1, d2 := time.Date(2020, 4, 1, 0, 0, 0, 0, time.UTC), time.Date(2020, 4, 2, 0, 0, 0, 0, time.UTC)
+	if err := store.InsertFXQuoteBatch(ctx, []timescale.FXQuote{
+		{Bucket: d1, Ticker: "EUR", RateUSD: 0.9, Source: "massive"},
+		{Bucket: d2, Ticker: "EUR", RateUSD: 0.8, Source: "massive"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.SetDeriveGeneration(1_700_000_000)
+	run := timescale.FXRederiveOptions{Run: "sha256:rollback", DecompressChunks: true}
+	if _, err := store.RederiveFXQuotes(ctx, run, []timescale.FXQuoteText{
+		{Bucket: d1, Ticker: "EUR", RateUSD: "0.91", Source: forex.HistoricalSource},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.UseForexPrimary(config.ForexPrimaryMassive, time.Time{})
+	got, err := store.ListFXHistory(ctx, "EUR", d1, d2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := map[time.Time]string{}
+	for _, q := range got {
+		served[q.Bucket.UTC()] = q.RateUSDText + "/" + q.Source
+	}
+	if served[d1] != "0.91/"+forex.HistoricalSource || served[d2] != "0.8/massive" {
+		t.Errorf("after rollback served %v; want d1 re-derived, d2 the hourly value", served)
+	}
+	var archived string
+	if err := db.QueryRowContext(ctx, `SELECT rate_usd::text FROM fx_quotes_archive WHERE ticker = 'EUR' AND bucket = $1 AND archive_run = $2`,
+		d1, run.Run).Scan(&archived); err != nil || archived != "0.9" {
+		t.Errorf("archive holds %q (err %v), want the hourly 0.9", archived, err)
 	}
 }
 

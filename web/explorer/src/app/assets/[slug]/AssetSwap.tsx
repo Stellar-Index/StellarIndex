@@ -146,11 +146,10 @@ export function rankSwapTokens(tokens: SwapToken[], q: string): SwapToken[] {
 // (internal/canonical/asset_fiat.go, knownFiatCodes — ADR-0010): the price
 // batch rejects the ENTIRE request with 400 on the first unrecognised code, so
 // an off-list ticker here would blank out every fiat, not just itself (the
-// useFiatTokens allSettled guard limits that blast radius to one chunk). This
-// is the massive.com feed's universe minus USD and the handful of legacy
-// pre-euro/redenominated codes (CYP/EEK/LTL/…) that never carry a live rate;
-// currencies without a fresh rate are filtered out client-side, so the picker
-// shows the ~108 the feed actively prices.
+// useFiatTokens allSettled guard limits that blast radius to one chunk). It
+// leaves out USD and legacy pre-euro/redenominated codes (CYP/EEK/LTL/…);
+// a currency the API withholds (no price) is dropped client-side, so the
+// picker follows the deployment's FX source rather than this list.
 const FIAT_TICKERS = [
   'AED',
   'ALL',

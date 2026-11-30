@@ -1265,10 +1265,12 @@ var (
 		Name: "stellarindex_fx_fixings_last_refresh_unix",
 		Help: "UNIX seconds of the forex worker's last completed fx_fixings append cycle, whether or not it wrote rows.",
 	})
-	FXFixingsNewestBarEndUnix = prometheus.NewGauge(prometheus.GaugeOpts{
+	// A series per primary, created on its first write and deleted when the primary is switched away, so an idle or retired
+	// feed exports nothing rather than a 0 or a frozen time the staleness alert would read as a stalled series.
+	FXFixingsNewestBarEndUnix = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "stellarindex_fx_fixings_newest_bar_end_unix",
-		Help: "UNIX seconds of the newest bar_end this process has committed to fx_fixings.",
-	})
+		Help: "UNIX seconds of the newest hourly bar_end this process has committed to fx_fixings, per forex primary.",
+	}, []string{"source"})
 	FXFixingsQuoteDisagrees = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "stellarindex_fx_fixings_quote_disagrees",
 		Help: "1 when an accepted fx_fixings bar sits outside the sanity band of the worker's guarded daily rate for the same ticker and day, else 0.",

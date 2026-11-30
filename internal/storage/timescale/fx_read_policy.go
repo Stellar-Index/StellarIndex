@@ -1,6 +1,8 @@
 package timescale
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,14 +34,40 @@ func FXReadPolicyFor(primary string) FXReadPolicy {
 	return FXReadPolicy{Excluded: []string{fxQuotesSourceLabel}, DailyMaxAge: FXDailyMaxAge}
 }
 
-// UseForexPrimary installs the FX read policy of the configured forex.primary; every process that prices fiat calls it at startup.
-func (s *Store) UseForexPrimary(primary string) { s.SetFXReadPolicy(FXReadPolicyFor(primary)) }
+// UseForexPrimary installs the FX read policy of the configured forex.primary from switchAt on (at once when zero); before it
+// every fiat read keeps the hourly-vendor rule, so every host flips at the same instant whenever it restarted. Every process
+// that prices fiat calls it at startup.
+func (s *Store) UseForexPrimary(primary string, switchAt time.Time) {
+	s.fxRead, s.fxSwitchAt = FXReadPolicyFor(primary), switchAt.UTC()
+}
 
-// SetFXReadPolicy installs p for every fiat read; call once at startup.
-func (s *Store) SetFXReadPolicy(p FXReadPolicy) { s.fxRead = p }
+// SetFXReadPolicy installs p for every fiat read from now on; call once at startup.
+func (s *Store) SetFXReadPolicy(p FXReadPolicy) { s.fxRead, s.fxSwitchAt = p, time.Time{} }
 
-// FXReadPolicy returns the installed policy.
-func (s *Store) FXReadPolicy() FXReadPolicy { return s.fxRead }
+// SetFXClock pins the clock [Store.FXReadPolicy] compares with the switch instant; nil is time.Now.
+func (s *Store) SetFXClock(now func() time.Time) { s.fxClock = now }
+
+// FXReadPolicy returns the policy in force now.
+func (s *Store) FXReadPolicy() FXReadPolicy {
+	now := time.Now()
+	if s.fxClock != nil {
+		now = s.fxClock()
+	}
+	return fxReadPolicyAt(s.fxRead, s.fxSwitchAt, now)
+}
+
+// fxReadPolicyAt is p from switchAt on and the hourly-vendor rule before it.
+func fxReadPolicyAt(p FXReadPolicy, switchAt, now time.Time) FXReadPolicy {
+	if now.Before(switchAt) {
+		return FXReadPolicy{}
+	}
+	return p
+}
+
+// Equal reports whether p and q read every FX row alike.
+func (p FXReadPolicy) Equal(q FXReadPolicy) bool {
+	return p.DailyMaxAge == q.DailyMaxAge && slices.Equal(p.Excluded, q.Excluded)
+}
 
 // Active reports whether p departs from the hourly-vendor rule at all.
 func (p FXReadPolicy) Active() bool { return len(p.Excluded) > 0 || p.DailyMaxAge > 0 }
@@ -63,6 +91,23 @@ func (p FXReadPolicy) excluded() []string {
 		return []string{}
 	}
 	return p.Excluded
+}
+
+// dailyPartsExcluded is the SQL array fx_fixings reads match "+"-split labels against (string_to_array(source, '+') <@ it):
+// under the hourly rule the daily primary's parts, so every [FXDailySource] row is excluded; empty under the daily rule. Rows
+// staged before forex.switch_at, or left behind by a rollback, never bind under the hourly rule; before the switch no such row
+// could bind anyway, so its answers are unchanged. The SQL skips an empty source, which splits to '{}' and would match any
+// array, so it binds under both rules as it does in [FXReadPolicy.fixingExcluded].
+func (p FXReadPolicy) dailyPartsExcluded() []string {
+	if p.Active() {
+		return []string{}
+	}
+	return slices.Sorted(maps.Keys(fxDailySources))
+}
+
+// fixingExcluded reports whether an fx_fixings row from source never binds under p.
+func (p FXReadPolicy) fixingExcluded(source string) bool {
+	return slices.Contains(p.excluded(), source) || (!p.Active() && FXDailySource(source))
 }
 
 // quotesExcluded is [FXReadPolicy.excluded] for fx_quotes, matched against the source with NULL read as the empty string: an
@@ -121,7 +166,7 @@ func (p FXReadPolicy) SelectFXFixing(rows []FXFixing, cutoff time.Time, maxAge t
 	found := false
 	for _, r := range rows {
 		eff := r.Effective()
-		if eff.After(cutoff) || !eff.After(cutoff.Add(-p.MaxAgeFor(r.Grain, maxAge))) || p.IsExcluded(r.Source) {
+		if eff.After(cutoff) || !eff.After(cutoff.Add(-p.MaxAgeFor(r.Grain, maxAge))) || p.fixingExcluded(r.Source) {
 			continue
 		}
 		if !found || fixingOutranks(r, best) {

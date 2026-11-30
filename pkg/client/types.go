@@ -125,8 +125,8 @@ type PriceSnapshot struct {
 	Truncated   *bool      `json:"truncated,omitempty"`
 	CoveredFrom *time.Time `json:"covered_from,omitempty"`
 
-	// FXRate, FXAsOf, FXSource and FXResolution describe the vendor FX fixing a closed-surface fiat cross
-	// converted at; FXRate is quote units per 1 USD. All omitted on a price that needed no conversion.
+	// The FX fields and PriceFXBasis describe the fixing a closed-surface fiat cross converted at (FXRate: quote per 1 USD).
+	PriceFXBasis
 	FXRate       string     `json:"fx_rate,omitempty"`
 	FXAsOf       *time.Time `json:"fx_as_of,omitempty"`
 	FXSource     string     `json:"fx_source,omitempty"`

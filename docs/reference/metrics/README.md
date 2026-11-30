@@ -401,9 +401,21 @@ Whole tokens the issuer reports outstanding on Stellar for a series (Etherfuse `
 
 Gauge, label `source`.
 
-UNIX-seconds time of the last successful `fx_quotes` write from the fiat-FX feed (`massive`). It advances only when a batch carries a fresh upstream rate; a failed write or an anchor-only batch leaves it unchanged.
+UNIX-seconds time of the last successful `fx_quotes` write from the fiat-FX feed (`forex.primary` or its standby). It advances only when a batch carries a fresh upstream rate; a failed write or an anchor-only batch leaves it unchanged.
 
-Separate from `stellarindex_external_poller_last_success_unix`: `massive` writes outside the poller framework. The forex snap looks back 7 days, so a dead feed hides for a week. Healthy age is under 1 h. `stellarindex_external_fx_feed_stale` fires at 6 h and `stellarindex_external_fx_feed_absent` when the series is missing.
+Separate from `stellarindex_external_poller_last_success_unix`: the forex worker writes outside the poller framework. Healthy age is under 1 h on the hourly series and under 25 h on the daily reference rates. `stellarindex_external_fx_feed_stale` fires at 30 h while the daily primary is in force, at 6 h otherwise, and `stellarindex_external_fx_feed_absent` when the series is missing.
+
+### `stellarindex_external_fx_daily_primary`
+
+Gauge, no labels.
+
+1 while the forex worker's primary in force is the daily reference-rate feed (from `forex.switch_at`), 0 under the hourly vendor. `stellarindex_external_fx_feed_stale` keys its bound on it.
+
+### `stellarindex_external_fx_standby_active`
+
+Gauge, no labels.
+
+1 when the forex worker's last refresh served rates from a standby because the primary failed or answered a session stale; 0 when the primary served. `stellarindex_external_fx_primary_down` fires after 2 h at 1.
 
 ### `stellarindex_external_fx_rate_rejected_total`
 
@@ -429,9 +441,21 @@ UNIX seconds of the last completed `fx_fixings` append cycle, stamped even when 
 
 ### `stellarindex_fx_fixings_newest_bar_end_unix`
 
-Gauge, no labels.
+Gauge, label `source` (the forex primary).
 
-UNIX seconds of the newest `bar_end` committed to `fx_fixings`. A gap while the market trades becomes `fx_leg_unavailable` withholds; `stellarindex_fx_fixings_series_stale` fires at 4 h outside the weekend close.
+UNIX seconds of the newest `bar_end` committed to `fx_fixings` among rows without `binds_at` (the hourly series). The series appears on the primary's first write and is deleted when the primary is switched away. A gap while the market trades becomes `fx_leg_unavailable` withholds; `stellarindex_fx_fixings_series_stale` fires at 4 h outside the weekend close.
+
+### `stellarindex_fx_fixings_newest_binds_at_unix`
+
+Gauge, label `source` (the forex primary).
+
+UNIX seconds of the newest `binds_at` committed to `fx_fixings` by the daily primary, USD peg rows excluded (they are written a day ahead). Absent on the hourly series; deleted when the primary is switched away. `stellarindex_fx_fixings_series_stale` fires at 30 h on any day.
+
+### `stellarindex_fx_fixings_late_inserts_total`
+
+Counter, no labels.
+
+`fx_fixings` rows inserted with a `binds_at` more than the 3 h fixing lag before the commit: buckets served before the insert bound something else. `stellarindex_fx_fixings_late_insert` fires on any increase in 6 h.
 
 ### `stellarindex_fx_fixings_quote_disagrees`
 
@@ -455,7 +479,7 @@ Counter, no labels.
 
 Gauge, label `ticker`.
 
-1 when a pegged currency's witnesses refuted its `fx_source_policy` peg and no peg row was written; 0.5 when a witness is past 0.5%; -1 when too few witnesses reported to refute the peg (fewer than two home observations and three others); else 0. `stellarindex_fx_peg_witness_departed` fires after 1 h at 1.
+1 when a pegged currency's witnesses refuted its `fx_source_policy` peg and no peg row was written; 0.5 when a witness is past 0.5%; -1 when too few witnesses reported to refute the peg (fewer than two home observations and three others); else 0. `stellarindex_fx_peg_witness_departed` fires after 1 h at 1, `stellarindex_fx_peg_witness_deviation` after 6 h at 0.5.
 
 ### `stellarindex_fx_policy_unresolved`
 

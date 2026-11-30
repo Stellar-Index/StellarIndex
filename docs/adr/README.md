@@ -70,7 +70,7 @@ Accepted ADR records its hash with `scripts/ci/lint-adr-refs.sh --record`.
 | [0015](0015-last-closed-bucket-rate-serving.md) | Accepted | API rates served from last-closed bucket, never in-progress | 2026-04-27 |
 | [0016](0016-per-region-storage-strategy.md) | Superseded (0050) | Per-region storage strategies (Hetzner full / AWS hybrid / Vultr hybrid) | 2026-04-27 |
 | [0017](0017-archive-completeness-invariants.md) | Accepted | Archive completeness invariants — dual-archive integrity model with 4 hard contracts | 2026-04-27 |
-| [0018](0018-api-consistency-surfaces.md) | Accepted | API consistency surfaces — closed-bucket / tip / observations, three URLs three contracts | 2026-04-28 |
+| [0018](0018-api-consistency-surfaces.md) | Superseded by [0054](0054-daily-reference-fx-rule.md) | API consistency surfaces — closed-bucket / tip / observations, three URLs three contracts | 2026-04-28 |
 | [0019](0019-anomaly-response-and-confidence-scoring.md) | Accepted | Anomaly response policy and confidence scoring — per-asset statistical baselines | 2026-04-28 |
 | [0020](0020-chart-api-contract.md) | Accepted | Chart API contract — timeframe + granularity + price_type | 2026-04-30 |
 | [0021](0021-account-entry-observer.md) | Accepted | AccountEntry observer — live home-domain + reserve-balance tracking | 2026-04-30 |
@@ -106,6 +106,7 @@ Accepted ADR records its hash with `scripts/ci/lint-adr-refs.sh --record`.
 | [0051](0051-usd-anchored-fiat-derivation.md) | Superseded by [0053](0053-fiat-price-basis-rule.md) | USD-anchored derivation of local-currency prices | 2026-08-31 |
 | [0052](0052-contract-call-tree-routing.md) | Accepted | ContractCallDecoder routing walks the whole auth call tree | 2026-09-29 |
 | [0053](0053-fiat-price-basis-rule.md) | Accepted | Fiat price basis rule — a single-venue fiat book yields to the USD-anchored derivation (supersedes 0051) | 2026-10-03 |
+| [0054](0054-daily-reference-fx-rule.md) | Accepted | Daily reference FX rule — closed surfaces bind settled daily central-bank reference rates under a source policy (supersedes 0018) | 2026-11-30 |
 
 ## Related
 

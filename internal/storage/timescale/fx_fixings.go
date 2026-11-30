@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // FXFixing is one fx_fixings row (migration 0193): a vendor-time FX bar, units of Ticker per 1 USD. RateUSD is exact NUMERIC text on write and read.
@@ -20,7 +21,7 @@ type FXFixing struct {
 	Source     string
 	Generation int64
 	BindsAt    time.Time // zero = NULL: binds from BarEnd ([FXFixing.Effective])
-	Provider   string    // the contributor of a provider-series row; "" = NULL
+	Provider   string    // the provider-series row's contributor, or a cross peg's anchor's; "" = NULL
 }
 
 // fx_fixings grains.
@@ -70,13 +71,19 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 			providers[i] = &rows[i].Provider
 		}
 	}
+	// late counts new rows with a binds_at already more than the fixing lag behind the commit clock: a bucket end some region
+	// may have served before the row existed now binds it, so regions can disagree about that bucket.
 	const stmt = `
-		INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, generation, binds_at, provider)
-		SELECT u.ticker, u.grain, u.bar_start, u.bar_end, u.rate::numeric, u.source, $7::bigint, u.binds_at, u.provider
-		  FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[],
-		              $8::timestamptz[], $9::text[])
-		       AS u(ticker, grain, bar_start, bar_end, rate, source, binds_at, provider)
-		ON CONFLICT (ticker, grain, bar_start, generation) DO NOTHING
+		WITH ins AS (
+			INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, generation, binds_at, provider)
+			SELECT u.ticker, u.grain, u.bar_start, u.bar_end, u.rate::numeric, u.source, $7::bigint, u.binds_at, u.provider
+			  FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[],
+			              $8::timestamptz[], $9::text[])
+			       AS u(ticker, grain, bar_start, bar_end, rate, source, binds_at, provider)
+			ON CONFLICT (ticker, grain, bar_start, generation) DO NOTHING
+			RETURNING binds_at
+		)
+		SELECT count(*), count(*) FILTER (WHERE binds_at < now() - $10::interval) FROM ins
 	`
 	ctx, cancel := context.WithTimeout(ctx, fxFixingWriteTimeout)
 	defer cancel()
@@ -88,22 +95,21 @@ func (s *Store) InsertFXFixingBatch(ctx context.Context, rows []FXFixing) (int64
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL statement_timeout = '%d'", fxFixingWriteTimeout.Milliseconds())); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch statement_timeout: %w", err)
 	}
-	res, err := tx.ExecContext(ctx, stmt, tickers, grains, starts, ends, rates, sources, s.deriveGeneration, binds, providers)
-	if err != nil {
+	var inserted, late int64
+	if err := tx.QueryRowContext(ctx, stmt, tickers, grains, starts, ends, rates, sources, s.deriveGeneration, binds, providers,
+		pgInterval(FXFixingLag)).Scan(&inserted, &late); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch: %w", err)
-	}
-	inserted, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("timescale: InsertFXFixingBatch rows affected: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("timescale: InsertFXFixingBatch commit: %w", err)
 	}
+	obs.FXFixingsLateInsertsTotal.Add(float64(late))
 	return inserted, nil
 }
 
 // fxFixingAtOrBeforeSelect: per ticker, greatest effective time (binds_at, else bar_end) <= cutoff within its grain's max age
-// ($3 hourly, $5 daily); ties go hourly over daily, then highest generation, then latest bar; excluded sources ($4) never bind. Parameters are cast
+// ($3 hourly, $5 daily); ties go hourly over daily, then highest generation, then latest bar; excluded sources ($4) and labels
+// made only of excluded parts ($7) never bind. Parameters are cast
 // (untyped beside an interval fails operator resolution). The bar_start bounds let the planner exclude chunks and the bar_end
 // bounds range-scan (ticker, bar_end DESC); both are redundant because binds_at lies in [bar_start, bar_end + settle ($6)].
 const fxFixingAtOrBeforeSelect = `
@@ -119,17 +125,24 @@ const fxFixingAtOrBeforeSelect = `
 	   AND bar_end   <= $2::timestamptz + interval '1 day'
 	   AND bar_end   >  $2::timestamptz - GREATEST($3::interval, $5::interval) - $6::interval
 	   AND source <> ALL($4::text[])
+	   AND NOT (source <> '' AND string_to_array(source, '+') <@ $7::text[])
 	 ORDER BY ticker, COALESCE(binds_at, bar_end) DESC, grain DESC, generation DESC, bar_start DESC
 `
 
 // FXFixingAtOrBefore binds each ticker's FX leg for a closed bucket ending at e: the fixing with the greatest bar_end <= e - [FXFixingLag] within maxAge, else the fx_quotes day one day earlier.
 func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time.Time, maxAge time.Duration) (map[string]FXFixingBinding, error) {
+	return s.FXFixingAtOrBeforeUnder(ctx, s.FXReadPolicy(), tickers, e, maxAge)
+}
+
+// FXFixingAtOrBeforeUnder is [Store.FXFixingAtOrBefore] under policy p, read once by the caller, so a request that straddles
+// forex.switch_at binds and labels its legs under one policy.
+func (s *Store) FXFixingAtOrBeforeUnder(ctx context.Context, p FXReadPolicy, tickers []string, e time.Time, maxAge time.Duration) (map[string]FXFixingBinding, error) {
 	out := make(map[string]FXFixingBinding, len(tickers))
 	if len(tickers) == 0 {
 		return out, nil
 	}
 	cutoff := e.UTC().Add(-FXFixingLag)
-	fixings, err := s.fxFixingRowsAtOrBefore(ctx, tickers, cutoff, maxAge)
+	fixings, err := s.fxFixingRowsAtOrBefore(ctx, p, tickers, cutoff, maxAge)
 	if err != nil {
 		return nil, err
 	}
@@ -145,12 +158,12 @@ func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time
 	if len(missing) == 0 {
 		return out, nil
 	}
-	if err := s.fxFixingDailyArm(ctx, missing, cutoff, out); err != nil {
+	if err := s.fxFixingDailyArm(ctx, p, missing, cutoff, out); err != nil {
 		return nil, err
 	}
 	// One bound for every arm: a leg that took effect its grain's max age or more before cutoff is withheld, not served.
 	for t, b := range out {
-		if !b.Effective().After(cutoff.Add(-s.fxRead.MaxAgeFor(b.Grain, maxAge))) {
+		if !b.Effective().After(cutoff.Add(-p.MaxAgeFor(b.Grain, maxAge))) {
 			delete(out, t)
 		}
 	}
@@ -159,10 +172,9 @@ func (s *Store) FXFixingAtOrBefore(ctx context.Context, tickers []string, e time
 
 // fxFixingRowsAtOrBefore runs [fxFixingAtOrBeforeSelect] for tickers at
 // cutoff; a ticker with no row in (cutoff − maxAge, cutoff] is absent.
-func (s *Store) fxFixingRowsAtOrBefore(ctx context.Context, tickers []string, cutoff time.Time, maxAge time.Duration) (map[string]FXFixing, error) {
-	p := s.fxRead
+func (s *Store) fxFixingRowsAtOrBefore(ctx context.Context, p FXReadPolicy, tickers []string, cutoff time.Time, maxAge time.Duration) (map[string]FXFixing, error) {
 	rows, err := s.db.QueryContext(ctx, fxFixingAtOrBeforeSelect, tickers, cutoff.UTC(), pgInterval(maxAge), p.excluded(),
-		pgInterval(p.dailyAge(maxAge)), pgInterval(FXMaxSettle))
+		pgInterval(p.dailyAge(maxAge)), pgInterval(FXMaxSettle), p.dailyPartsExcluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings at or before: %w", err)
 	}
@@ -190,7 +202,7 @@ func (s *Store) fxFixingSnapAtOrBefore(ctx context.Context, pair canonical.Pair,
 	if len(tickers) == 0 {
 		return nil, time.Time{}, "", ErrNoFXQuote
 	}
-	fixings, err := s.fxFixingRowsAtOrBefore(ctx, tickers, cutoff.Add(-FXFixingLag), fxFixingStoreMaxAge)
+	fixings, err := s.fxFixingRowsAtOrBefore(ctx, s.FXReadPolicy(), tickers, cutoff.Add(-FXFixingLag), fxFixingStoreMaxAge)
 	if err != nil {
 		return nil, time.Time{}, "", err
 	}
@@ -202,8 +214,8 @@ func (s *Store) fxFixingSnapAtOrBefore(ctx context.Context, pair canonical.Pair,
 }
 
 // fxFixingDailyArm binds the era before fixings: a ticker takes it iff cutoff precedes its first fixing's bar_end or it has none.
-func (s *Store) fxFixingDailyArm(ctx context.Context, tickers []string, cutoff time.Time, out map[string]FXFixingBinding) error {
-	firsts, err := s.fxFixingFirstBarEnds(ctx, tickers)
+func (s *Store) fxFixingDailyArm(ctx context.Context, p FXReadPolicy, tickers []string, cutoff time.Time, out map[string]FXFixingBinding) error {
+	firsts, err := s.fxFixingFirstBarEnds(ctx, p, tickers)
 	if err != nil {
 		return err
 	}
@@ -218,7 +230,7 @@ func (s *Store) fxFixingDailyArm(ctx context.Context, tickers []string, cutoff t
 	}
 	// A grouped-daily row closes at bucket + 24h, so the day that closed by
 	// cutoff is the one bucketed at cutoff − 24h or earlier.
-	quotes, err := s.fxQuotesRowsAtOrBefore(ctx, daily, cutoff.Add(-24*time.Hour))
+	quotes, err := s.fxQuotesRowsAtOrBefore(ctx, p, daily, cutoff.Add(-24*time.Hour))
 	if err != nil {
 		return err
 	}
@@ -240,7 +252,7 @@ func (s *Store) fxFixingDailyArm(ctx context.Context, tickers []string, cutoff t
 
 // fxFixingFirstBarEnds returns each fixed ticker's earliest bar_end; ordering on the partition column lets the scan stop at the first
 // chunk.
-func (s *Store) fxFixingFirstBarEnds(ctx context.Context, tickers []string) (map[string]time.Time, error) {
+func (s *Store) fxFixingFirstBarEnds(ctx context.Context, p FXReadPolicy, tickers []string) (map[string]time.Time, error) {
 	const q = `
 		SELECT t.ticker, f.effective
 		  FROM unnest($1::text[]) AS t(ticker)
@@ -248,10 +260,11 @@ func (s *Store) fxFixingFirstBarEnds(ctx context.Context, tickers []string) (map
 		        SELECT COALESCE(binds_at, bar_end) AS effective FROM fx_fixings
 		         WHERE ticker = t.ticker
 		           AND source <> ALL($2::text[])
+		           AND NOT (source <> '' AND string_to_array(source, '+') <@ $3::text[])
 		         ORDER BY bar_start ASC, bar_end ASC
 		         LIMIT 1) f
 	`
-	rows, err := s.db.QueryContext(ctx, q, tickers, s.fxRead.excluded())
+	rows, err := s.db.QueryContext(ctx, q, tickers, p.excluded(), p.dailyPartsExcluded())
 	if err != nil {
 		return nil, fmt.Errorf("timescale: fx_fixings first bar_end: %w", err)
 	}
@@ -292,12 +305,14 @@ func (s *Store) LoadFXFixingWindow(ctx context.Context, horizon time.Duration, i
 		   AND COALESCE(binds_at, bar_end) >= $1::timestamptz
 		   AND ($2::timestamptz IS NULL OR ingested_at > $2::timestamptz)
 		   AND source <> ALL($3::text[])
+		   AND NOT (source <> '' AND string_to_array(source, '+') <@ $5::text[])
 	`
 	var after any
 	if !ingestedAfter.IsZero() {
 		after = ingestedAfter.UTC()
 	}
-	rows, err := tx.QueryContext(ctx, q, floor, after, s.fxRead.excluded(), pgInterval(FXMaxSettle))
+	p := s.FXReadPolicy()
+	rows, err := tx.QueryContext(ctx, q, floor, after, p.excluded(), pgInterval(FXMaxSettle), p.dailyPartsExcluded())
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("timescale: LoadFXFixingWindow: %w", err)
 	}

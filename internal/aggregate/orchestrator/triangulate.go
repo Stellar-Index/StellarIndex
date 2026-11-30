@@ -571,7 +571,7 @@ func (o *Orchestrator) legPrice(
 			// enforces: a dead FX feed must not keep pricing the chain off
 			// its last rate as a fresh composite.
 			reason := fxSnapRejection(o.tickClock(), observedAt, source,
-				o.cfg.CompositeReference.withDefaults().FXMaxAge)
+				o.cfg.CompositeReference.withDefaults().FXMaxAge, o.fxDailyAdmitted())
 			if reason == "" {
 				return price, fxLegProvenance(leg), &cachekeys.WindowCoverage{}, ""
 			}

@@ -1,10 +1,10 @@
 ---
 adr: 0018
 title: API consistency surfaces — closed-bucket, tip, and observations
-status: Accepted
+status: Superseded
 date: 2026-04-28
 supersedes: []
-superseded_by: null
+superseded_by: 0054
 ---
 
 # ADR-0018: API consistency surfaces — closed-bucket, tip, and observations

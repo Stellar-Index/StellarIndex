@@ -27,6 +27,12 @@ const (
 	// fixing only once it ended at least this long ago.
 	FixingSettle = 5 * time.Minute
 
+	// FixingBindLag is timescale.FXFixingLag: a bucket ending at E binds the row effective at or before E − lag.
+	FixingBindLag = 3 * time.Hour
+
+	// fixingMaxSettle is timescale.FXMaxSettle: the latest binds_at fx_fixings accepts is bar_end plus this.
+	fixingMaxSettle = 72 * time.Hour
+
 	// fixingLiveWindow is how far back each live cycle re-offers bars, so
 	// a missed tick or a vendor late-fill still lands.
 	fixingLiveWindow = 48 * time.Hour
@@ -235,9 +241,35 @@ func (w *Worker) writeFixings(ctx context.Context, ticker string, accepted, refu
 		}
 		return
 	}
-	newest := accepted[len(accepted)-1].BarEnd
-	w.fixingNewest = laterOf(w.fixingNewest, newest)
-	obs.FXFixingsNewestBarEndUnix.Set(float64(w.fixingNewest.Unix()))
+	w.stampNewestFixing(accepted)
+}
+
+// stampNewestFixing advances the series-freshness gauges: the hourly vendor's newest bar_end, and the daily primary's newest
+// binds_at less USD pegs, which are written a day ahead and would mask a stalled series. Each stays unset under the other primary.
+func (w *Worker) stampNewestFixing(committed []FXBar) {
+	hourly, daily := w.fixingNewest, w.dailyNewest
+	for _, b := range committed {
+		switch {
+		case b.BindsAt.IsZero():
+			w.fixingNewest = laterOf(w.fixingNewest, b.BarEnd)
+		case b.Source != PegSource:
+			w.dailyNewest = laterOf(w.dailyNewest, b.BindsAt)
+		}
+	}
+	if !w.fixingNewest.Equal(hourly) {
+		obs.FXFixingsNewestBarEndUnix.WithLabelValues(w.primaryName()).Set(float64(w.fixingNewest.Unix()))
+	}
+	if !w.dailyNewest.Equal(daily) {
+		obs.FXFixingsNewestBindsAtUnix.WithLabelValues(w.primaryName()).Set(float64(w.dailyNewest.Unix()))
+	}
+}
+
+// retireFixingSeries forgets the newest-row times of primary, which has been switched away, and deletes its gauges, so its
+// frozen times stop reading as a stalled series and the new primary's first rows start its own.
+func (w *Worker) retireFixingSeries(primary string) {
+	w.fixingNewest, w.dailyNewest = time.Time{}, time.Time{}
+	obs.FXFixingsNewestBarEndUnix.DeleteLabelValues(primary)
+	obs.FXFixingsNewestBindsAtUnix.DeleteLabelValues(primary)
 }
 
 func laterOf(a, b time.Time) time.Time {

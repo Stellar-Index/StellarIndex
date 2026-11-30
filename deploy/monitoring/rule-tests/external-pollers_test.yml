@@ -85,64 +85,21 @@ tests:
 
   # ── Primary down behind a healthy standby ────────────────────────
   # The standby stamps the shared liveness gauge, so feed_stale stays
-  # quiet. The gauge holds a unix time: the standby's advances with the
-  # clock, the primary's froze at t=0. The gap passes 6h at 360m and has
-  # held for 2h by 481m.
+  # quiet; the worker reports the standby itself, whichever primary is
+  # configured. Standby from t=0: held 2h at 120m.
   - interval: 1m
-    name: a primary that stopped committing tickets while the standby serves
+    name: a primary that stopped serving tickets while the standby serves
     input_series:
       - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="ecb"}'
         values: '0+60x600'
-      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="massive"}'
-        values: '0+0x600'
+      - series: 'stellarindex_external_fx_standby_active{job="stellarindex_api",instance="r1:3000"}'
+        values: '1x600'
     alert_rule_test:
-      - eval_time: 470m
+      - eval_time: 110m
         alertname: stellarindex_external_fx_primary_down
         exp_alerts: []
       - eval_time: 490m
         alertname: stellarindex_external_fx_feed_stale
-        exp_alerts: []
-      - eval_time: 490m
-        alertname: stellarindex_external_fx_primary_down
-        exp_alerts:
-          - exp_labels:
-              severity: ticket
-              team: stellarindex
-              component: external-poller
-            exp_annotations:
-              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_primary_down
-              summary: "(P3) fiat-FX is served from a standby; the primary feed has committed nothing for 6+ h"
-              description: |
-                A standby FX source has committed rates more than 6 h newer
-                than the primary (`massive`), for 2 h. Currencies the standby
-                publishes stay fresh. Currencies only the primary publishes
-                are served as held rates and leave the cache and the fx_quotes
-                snap after 7 days, when their fiat-quoted prices go dark.
-                Likely cause: a lapsed subscription or a bad MASSIVE_API_KEY
-                (401/403 on every refresh).
-
-  - interval: 1m
-    name: a primary committing alongside the standby is silent
-    input_series:
-      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="ecb"}'
-        values: '0+60x600'
-      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="massive"}'
-        values: '0+60x600'
-    alert_rule_test:
-      - eval_time: 590m
-        alertname: stellarindex_external_fx_primary_down
-        exp_alerts: []
-
-  # A primary that has not committed since the API started has no series
-  # at all; the standby's stamp is then compared with zero.
-  - interval: 1m
-    name: a primary that never committed since boot tickets after two hours
-    input_series:
-      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="ecb"}'
-        values: '1000000+60x300'
-    alert_rule_test:
-      - eval_time: 110m
-        alertname: stellarindex_external_fx_primary_down
         exp_alerts: []
       - eval_time: 130m
         alertname: stellarindex_external_fx_primary_down
@@ -153,12 +110,115 @@ tests:
               component: external-poller
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_primary_down
-              summary: "(P3) fiat-FX is served from a standby; the primary feed has committed nothing for 6+ h"
+              summary: "(P3) fiat-FX is served from a standby; the primary feed has failed for 2+ h"
               description: |
-                A standby FX source has committed rates more than 6 h newer
-                than the primary (`massive`), for 2 h. Currencies the standby
-                publishes stay fresh. Currencies only the primary publishes
-                are served as held rates and leave the cache and the fx_quotes
-                snap after 7 days, when their fiat-quoted prices go dark.
-                Likely cause: a lapsed subscription or a bad MASSIVE_API_KEY
-                (401/403 on every refresh).
+                Every forex refresh for 2 h served rates from a standby
+                because the primary failed or answered with a stale
+                publication. Currencies the standby publishes stay fresh.
+                Currencies only the primary publishes are served as held
+                rates and age out of the closed surfaces (124 h for a daily
+                reference rate), when their fiat-quoted prices are withheld.
+                Grep the API logs for "primary failed — serving from fallback".
+
+  - interval: 1m
+    name: a primary serving every refresh is silent
+    input_series:
+      - series: 'stellarindex_external_fx_standby_active{job="stellarindex_api",instance="r1:3000"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 590m
+        alertname: stellarindex_external_fx_primary_down
+        exp_alerts: []
+
+  # One refresh on the standby (a single failed fetch) clears on the next
+  # hourly refresh and never holds for 2h.
+  - interval: 1m
+    name: one standby refresh does not ticket
+    input_series:
+      - series: 'stellarindex_external_fx_standby_active{job="stellarindex_api",instance="r1:3000"}'
+        values: '0x59 1x59 0x300'
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: stellarindex_external_fx_primary_down
+        exp_alerts: []
+
+  # The daily feed publishes once a day: while it is in force a quote 25h
+  # old is normal, 31h is not.
+  - interval: 1m
+    name: the feed stale threshold spans one missed daily publication under the daily primary
+    input_series:
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="frankfurter"}'
+        values: '0x2000'
+      - series: 'stellarindex_external_fx_daily_primary{job="stellarindex_api",instance="r1:3000"}'
+        values: '1x2000'
+    alert_rule_test:
+      - eval_time: 1500m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts: []
+      - eval_time: 1860m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: &feed_stale_description |
+                The freshest stellarindex_external_fx_last_quote_unix across
+                all FX sources is stale for > 15 min: > 6 h under the hourly
+                vendor, > 30 h while the daily primary is in force. The active feed
+                (the forex.primary worker in the API binary, or its standby)
+                has stopped committing fresh upstream rates, or keeps
+                answering with a publication a session old. The gauge ignores
+                the synthetic USD=1.0 anchor row and carried-forward history
+                bars, which are rewritten every refresh even when the
+                upstream gave nothing usable (all rates unnamed, non-finite or
+                band-refused). Fiat-quoted pairs (XLM/EUR, XLM/GBP, …) are
+                still priced off the last-good rows until their lookback
+                expires (124 h for a daily reference rate), so there is no
+                customer impact yet. See the runbook for the upstream checks.
+
+  # Under the hourly vendor (before the switch, after a rollback, and on a
+  # binary that exports no daily-primary gauge) the bound is 6 h.
+  - interval: 1m
+    name: the hourly vendor keeps the 6 h bound
+    input_series:
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="massive"}'
+        values: '0x600'
+      - series: 'stellarindex_external_fx_daily_primary{job="stellarindex_api",instance="r1:3000"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 360m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts: []
+      - eval_time: 380m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: *feed_stale_description
+
+  - interval: 1m
+    name: without the daily-primary gauge the bound is 6 h
+    input_series:
+      - series: 'stellarindex_external_fx_last_quote_unix{job="stellarindex_api",instance="r1:3000",source="massive"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: stellarindex_external_fx_feed_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: external-poller
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/external-pollers.md#stellarindex_external_fx_feed_stale
+              summary: "active fiat-FX feed has committed no fresh upstream rate within its cadence bound"
+              description: *feed_stale_description

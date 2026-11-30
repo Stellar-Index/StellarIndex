@@ -3,6 +3,8 @@ package forex
 import (
 	"context"
 	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // PrimaryProvider is the worker's primary FX feed: the tip snapshot, its trailing history, the display names and the fixings it
@@ -72,6 +74,70 @@ func (w *Worker) WithPrimary(p PrimaryProvider) *Worker {
 	w.primary = p
 	w.activeSource = p.Name()
 	return w
+}
+
+// SwitchPrimaryAt makes p the primary from at on: at once when at has passed, else from the first refresh at or after at, which
+// [Worker.Run] starts at at itself. Until then the current primary serves unchanged.
+func (w *Worker) SwitchPrimaryAt(p PrimaryProvider, at time.Time) *Worker {
+	if !w.clock().Before(at) {
+		return w.WithPrimary(p)
+	}
+	w.pending, w.pendingAt = p, at
+	return w
+}
+
+// adoptPending installs the pending primary once its instant has come, and leaves the worker as a restart after the switch would:
+// band state and raw history are dropped, and the served snapshot is re-seeded from fx_quotes under the read policy now in force,
+// so no rate the old feed alone published (a currency the new policy withholds) is carried forward as held.
+func (w *Worker) adoptPending(ctx context.Context) {
+	if w.pending == nil || w.clock().Before(w.pendingAt) {
+		return
+	}
+	old := w.primaryName()
+	obs.SourceEnabled.WithLabelValues(old).Set(0)
+	w.WithPrimary(w.pending)
+	w.pending = nil
+	obs.SourceEnabled.WithLabelValues(w.primaryName()).Set(1)
+	w.guards = map[string]*rateGuard{}
+	w.rawHistory, w.rawHistoryFetchedAt = nil, time.Time{}
+	w.retireFixingSeries(old)
+	if w.cache != nil {
+		w.cache.Set(w.reseed(ctx))
+	}
+	w.logger.Info("forex: primary switched", "primary", w.primaryName(), "switch_at", w.pendingAt)
+}
+
+// reseed is the snapshot a process starting now would hold before its first refresh: the held rates [Worker.seedSnapshot] reads,
+// with the previous snapshot's names and circulation, or an empty snapshot when nothing can be read (fail closed).
+func (w *Worker) reseed(ctx context.Context) *Snapshot {
+	now := w.clock().UTC()
+	prev := w.cache.Latest()
+	var names map[string]string
+	if prev != nil {
+		names = make(map[string]string, len(prev.Currencies))
+		for _, c := range prev.Currencies {
+			names[c.Ticker] = c.Name
+		}
+	}
+	seed := w.seedSnapshot(ctx, names, now)
+	if seed == nil {
+		seed = &Snapshot{}
+	}
+	seed.FetchedAt = now
+	if prev != nil {
+		seed.Circulation = prev.Circulation
+	}
+	return seed
+}
+
+// switchTimer fires at the pending switch instant; it never fires when no switch is pending.
+func (w *Worker) switchTimer() *time.Timer {
+	if w.pending == nil {
+		t := time.NewTimer(time.Hour)
+		t.Stop()
+		return t
+	}
+	return time.NewTimer(max(w.pendingAt.Sub(w.clock()), 0))
 }
 
 // primaryName is the primary's label; a zero-value Worker (tests) reads as the hourly vendor, as before the seam.
