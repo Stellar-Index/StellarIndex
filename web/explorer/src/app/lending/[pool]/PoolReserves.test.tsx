@@ -119,6 +119,33 @@ describe('PoolReserves', () => {
     expect(line.textContent).toMatch(/excludes USDX \(no decoded state\)\)$/);
   });
 
+  it('labels an archived reserve on its row and counts it in a complete TVL', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        pool: POOL,
+        tvl_usd: '1500',
+        lower_bound: false,
+        reserves: [
+          reserve('native', '1000'),
+          {
+            ...reserve('USDX-GABC', '500'),
+            archived: true,
+            last_write_ledger: 51000000,
+          },
+        ],
+      },
+    });
+    renderIt();
+    const mark = await screen.findByText('archived');
+    expect(mark.getAttribute('title')).toMatch(
+      /last write \(ledger 51000000\).*Counted in the pool TVL/,
+    );
+    expect(screen.getAllByText('archived')).toHaveLength(1);
+    expect((await screen.findByText(/Pool TVL:/)).textContent).toMatch(
+      /^Pool TVL: \$1,500 \(Σ supplied across priced reserves\)$/,
+    );
+  });
+
   it('shows the envelope stale flag', async () => {
     vi.mocked(apiGet).mockResolvedValue({
       data: {

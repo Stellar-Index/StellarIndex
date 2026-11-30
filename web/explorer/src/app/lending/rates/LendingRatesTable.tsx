@@ -46,6 +46,7 @@ const EXCLUSION_TEXT: Record<string, string> = {
   reserve_disabled: 'reserve disabled',
   reserve_config_unknown: 'reserve config unknown',
   rate_unavailable: 'rate unavailable',
+  reserve_archived: 'reserve archived (last stored rate)',
 };
 
 const poolLabel = (pool: string, protocol?: string) =>
