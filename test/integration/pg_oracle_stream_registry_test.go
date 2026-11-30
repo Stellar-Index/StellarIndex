@@ -183,6 +183,18 @@ func TestOracleStreamRegistry_FirstSeenRead(t *testing.T) {
 	if _, ok := got[timescale.OracleStreamKey{Source: regSource, ContractID: regC1, Asset: "crypto:ETH", Quote: "fiat:USD"}]; ok {
 		t.Error("a stream the registry never held was returned")
 	}
+
+	// Forget deletes exactly the named rows, matching the empty contract of an off-chain row, and skips a key not held.
+	n, err := store.ForgetOracleStreams(ctx, []timescale.OracleStreamKey{
+		{Source: regOffchain, Asset: "raw:NOTACOIN", Quote: "fiat:USD"},
+		{Source: regOffchain, Asset: "raw:NEVERHELD", Quote: "fiat:USD"},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("ForgetOracleStreams = %d, %v; want 1 row", n, err)
+	}
+	if got, err = store.OracleStreamFirstSeen(ctx); err != nil || len(got) != 1 {
+		t.Fatalf("after forget: %d rows, %v; want only the on-chain row", len(got), err)
+	}
 }
 
 // RETURNING yields only rows the call inserted, the read honours its bounds, and the CHECK refuses a raw row marked mapped.

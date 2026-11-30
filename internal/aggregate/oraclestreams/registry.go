@@ -1,6 +1,7 @@
 // Package oraclestreams keeps oracle_stream_registry: one row per oracle price stream (source, contract, asset, quote), and
 // reports each stream the first time any oracle source publishes it. An unmapped stream (asset or quote a `raw:` id) holds a
-// ticket open until an operator acknowledges it; a mapped one is informational.
+// ticket open until an operator acknowledges it; a mapped one is informational. A bound issuer NAV series ([IsIssuerNAV])
+// shares oracle_updates but is not an oracle stream, so the registry never holds one.
 //
 // It is the registry's only writer. Each run reads a bounded window of oracle_updates on `ts` and inserts what is new; the
 // insert's RETURNING is the set of first sightings. The first run on an empty registry seeds it from SeedLookback and
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/rwa"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
@@ -37,6 +39,8 @@ type Store interface {
 	OracleStreamsObserved(ctx context.Context, from, to time.Time) ([]timescale.OracleStream, error)
 	RegisterOracleStreams(ctx context.Context, streams []timescale.OracleStream, acknowledgedAt *time.Time) ([]timescale.OracleStream, error)
 	OracleStreamRegistryState(ctx context.Context) (timescale.OracleStreamRegistryState, error)
+	OracleStreamFirstSeen(ctx context.Context) (map[timescale.OracleStreamKey]time.Time, error)
+	ForgetOracleStreams(ctx context.Context, keys []timescale.OracleStreamKey) (int64, error)
 }
 
 // Worker runs the registry job.
@@ -107,6 +111,7 @@ func (w *Worker) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	observed = oracleStreamsOnly(observed)
 	for i := range observed {
 		observed[i].Mapped = Mapped(observed[i].Asset, observed[i].Quote)
 	}
@@ -124,6 +129,9 @@ func (w *Worker) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := w.forgetIssuerNAV(ctx); err != nil {
+		return err
+	}
 	after, err := w.store.OracleStreamRegistryState(ctx)
 	if err != nil {
 		return err
@@ -134,6 +142,46 @@ func (w *Worker) runOnce(ctx context.Context) error {
 	}
 	w.report(before, after, added)
 	w.readTo = now
+	return nil
+}
+
+// IsIssuerNAV reports a bound issuer NAV series: the issuer's own NAV per share, kept `raw:` so no price path reads it and
+// tied to its Stellar identity by the curated binding in internal/rwa. It is not an oracle stream awaiting a mapping.
+func IsIssuerNAV(st timescale.OracleStream) bool {
+	return st.ContractID == "" && rwa.IsIssuerNAVStream(st.Source, st.Asset, st.Quote)
+}
+
+// oracleStreamsOnly drops the issuer NAV series from observed, in place.
+func oracleStreamsOnly(observed []timescale.OracleStream) []timescale.OracleStream {
+	out := observed[:0]
+	for _, st := range observed {
+		if !IsIssuerNAV(st) {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// forgetIssuerNAV deletes any issuer NAV series the registry holds, so a row registered before they were told apart stops
+// counting as an unmapped stream.
+func (w *Worker) forgetIssuerNAV(ctx context.Context) error {
+	held, err := w.store.OracleStreamFirstSeen(ctx)
+	if err != nil {
+		return err
+	}
+	var keys []timescale.OracleStreamKey
+	for k := range held {
+		if IsIssuerNAV(timescale.OracleStream{Source: k.Source, ContractID: k.ContractID, Asset: k.Asset, Quote: k.Quote}) {
+			keys = append(keys, k)
+		}
+	}
+	n, err := w.store.ForgetOracleStreams(ctx, keys)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		w.logger.Info("oracle stream registry: removed issuer NAV series; they are not oracle streams", "removed", n)
+	}
 	return nil
 }
 
@@ -168,6 +216,12 @@ func (w *Worker) report(before, after timescale.OracleStreamRegistryState, added
 			w.logger.Info("oracle stream first seen", attrs...)
 		} else {
 			w.logger.Warn("oracle stream first seen", attrs...)
+		}
+	}
+	// A source whose last row was removed this run is absent from after; its gauge must not keep the old count.
+	for source := range before.UnackedUnmapped {
+		if _, held := after.UnackedUnmapped[source]; !held {
+			obs.OracleUnmappedStreams.WithLabelValues(source).Set(0)
 		}
 	}
 	for source, n := range after.UnackedUnmapped {
