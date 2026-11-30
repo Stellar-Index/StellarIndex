@@ -354,7 +354,7 @@ type LendingPoolReservesView struct {
 	// price_stale — so the pool holds at least TVLUSD.
 	LowerBound bool          `json:"lower_bound"`
 	Reserves   []ReserveView `json:"reserves"`
-	// OmittedReserves are the pool's reserve assets with no decoded state in the lake; TVLUSD leaves them out.
+	// OmittedReserves are the pool's reserve assets with no servable state in the lake; TVLUSD leaves them out.
 	OmittedReserves []string `json:"omitted_reserves,omitempty"`
 	// omittedWhy maps each omitted reserve to its exclusion reason.
 	omittedWhy map[string]string
@@ -395,6 +395,10 @@ type ReserveView struct {
 	IRModDecimals  int       `json:"ir_mod_decimals"`
 	BackstopCredit *string   `json:"backstop_credit"` // underlying base units owed to the backstop
 	LastUpdate     *WireTime `json:"last_update"`
+	// Archived marks state read from a TTL-archived entry (the reserve's or the pool instance's): the last write, at
+	// LastWriteLedger (the ResData entry's), which no call can change until a restore. Both are omitted for a live reserve.
+	Archived        bool   `json:"archived,omitempty"`
+	LastWriteLedger uint32 `json:"last_write_ledger,omitempty"`
 	// usdExclusion names why the USD values are null when a reason finer than no_usd_value is known.
 	usdExclusion string
 }
@@ -772,6 +776,9 @@ func reserveStateView(st clickhouse.BlendReserveState) ReserveView {
 		sup := round4(st.Metrics.SupplyAPR)
 		rv.BorrowAPR = &b
 		rv.SupplyAPR = &sup
+	}
+	if st.Archived {
+		rv.Archived, rv.LastWriteLedger = true, st.Ledger
 	}
 	return rv
 }

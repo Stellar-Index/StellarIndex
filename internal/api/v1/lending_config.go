@@ -56,6 +56,9 @@ type LendingPoolConfigView struct {
 	MinCollateral    *string `json:"min_collateral,omitempty"`
 	Status           *uint32 `json:"status,omitempty"`
 	StatusLabel      *string `json:"status_label,omitempty"`
+	// Archived marks a config read from a TTL-archived instance entry, last written at LastWriteLedger; both omitted otherwise.
+	Archived        bool   `json:"archived,omitempty"`
+	LastWriteLedger uint32 `json:"last_write_ledger,omitempty"`
 }
 
 func u32String(n uint32) string { return strconv.FormatUint(uint64(n), 10) }
@@ -145,11 +148,15 @@ func poolConfigView(inst *clickhouse.PoolInstance, version blend.PoolVersion) *L
 	}
 	c := inst.Config
 	rate, maxPos, status := u32String(c.BstopRate), c.MaxPositions, c.Status
-	return &LendingPoolConfigView{
+	v := &LendingPoolConfigView{
 		Name:   nonEmptyPtr(poolName(inst)),
 		Oracle: nonEmptyPtr(c.Oracle), Admin: nonEmptyPtr(inst.Admin), BackstopTakeRate: &rate, MaxPositions: &maxPos,
 		MinCollateral: bigString(c.MinCollateral), Status: &status, StatusLabel: poolStatusLabel(status, version),
 	}
+	if inst.Archived {
+		v.Archived, v.LastWriteLedger = true, inst.Ledger
+	}
+	return v
 }
 
 // irModDecimals is ReserveData.ir_mod's scale: 9 on a V1 pool, 7 on V2 and BLNT.
