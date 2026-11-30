@@ -28,6 +28,9 @@ type assetDetailEntry struct {
 	reason string
 }
 
+// AssetDetailCacheTTL is the life of a /v1/assets/{id} response entry; the self-prewarm re-asks it on a shorter period.
+const AssetDetailCacheTTL = 120 * time.Second
+
 // assetDetailDegradedTTL is the life of a degraded entry or one over a stale catalogue value: it absorbs a burst, while the
 // answer its read's detached refresh lands within seconds replaces it instead of waiting out the full TTL.
 const assetDetailDegradedTTL = 3 * time.Second

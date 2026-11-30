@@ -969,7 +969,7 @@ func New(opts Options) *Server {
 		globalPriceOpts:       globalPriceOptsWithDefaults(opts.GlobalPriceOpts),
 		// 120s TTL on /v1/assets/{id}: MUST exceed the selfPrewarmAssetEndpoints cadence (60s) with margin, or probes pay
 		// the full cold rebuild between passes. Data moves per-minute at fastest, so 120s fits the closed-bucket contract.
-		assetDetailCache: newAssetDetailResponseCache(120 * time.Second),
+		assetDetailCache: newAssetDetailResponseCache(AssetDetailCacheTTL),
 		assetListCache:   newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge),
 		mux:              http.NewServeMux(),
 		publicRoutes:     middleware.NewPublicRoutes(),

@@ -142,6 +142,15 @@ func (f *fakeAPI) asked(path string) int {
 // runWarm runs a buildWarmer against f on a fake clock that advances by each sleep, returning the verdict, the log and the sleeps.
 func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
 	t.Helper()
+	w, logs, sleeps := fakeClockWarmer(t, f)
+	state := w.run(context.Background())
+	return state, logs.String(), *sleeps
+}
+
+// fakeClockWarmer is a buildWarmer against f on a fake clock that advances by each sleep, logging at debug to the returned
+// buffer and recording each sleep.
+func fakeClockWarmer(t *testing.T, f *fakeAPI) (*buildWarmer, *bytes.Buffer, *[]time.Duration) {
+	t.Helper()
 	var (
 		logs   bytes.Buffer
 		mu     sync.Mutex
@@ -151,8 +160,9 @@ func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
 	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
 	f.asks, f.now, f.fillEnd, f.filled = map[string]int{}, now, map[string]time.Time{}, map[string]bool{}
 	srv := httptest.NewServer(f)
-	defer srv.Close()
-	w := newBuildWarmer(slog.New(slog.NewTextHandler(&syncWriter{w: &logs}, nil)), func(path string) *http.Response {
+	t.Cleanup(srv.Close)
+	logger := slog.New(slog.NewTextHandler(&syncWriter{w: &logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	w := newBuildWarmer(logger, func(path string) *http.Response {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Errorf("GET %s: %v", path, err)
@@ -168,8 +178,7 @@ func runWarm(t *testing.T, f *fakeAPI) (string, string, []time.Duration) {
 		sleeps = append(sleeps, d)
 		return true
 	}
-	state := w.run(context.Background())
-	return state, logs.String(), sleeps
+	return w, &logs, &sleeps
 }
 
 type syncWriter struct {
