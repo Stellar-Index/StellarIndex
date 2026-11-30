@@ -74,6 +74,9 @@ type RWAAssetsView struct {
 	CuratedAssets []RWAAsset `json:"curated_assets,omitempty"`
 	// Curated is the curated arm's own total and status.
 	Curated *RWACuratedSummary `json:"curated,omitempty"`
+	// FaceValue totals members valued on neither basis at their issuer-declared currency unit, apart from every
+	// verified figure. Absent when no member qualifies.
+	FaceValue *RWAFaceValue `json:"face_value,omitempty"`
 	// ByIssuer totals the set per issuer G-address. Contract-issued rows have no issuer account
 	// and are absent here; ByClass and Summary still count them.
 	ByIssuer []RWAIssuerTotal `json:"by_issuer"`
@@ -1244,6 +1247,7 @@ func (s *Server) buildRWAAssetsView(ctx context.Context) (rwaAssetsBuild, error)
 	view.Summary = rwaSummarise(view.Assets, trunc)
 	view.ByClass = rwaByClass(view.Assets, trunc)
 	view.ByIssuer = rwaByIssuer(view.Assets, trunc)
+	view.FaceValue = rwaFaceValueOf(view.Assets, trunc)
 	view.Funnel = rwaFunnelOf(m, join, len(classicAssets), dirCounts.served, listingCounts.served, view.Assets)
 	// The curated arm runs LAST, over the finished verified view, so it can say which of its rows
 	// the verified set carries and never feeds a figure back into the totals above.

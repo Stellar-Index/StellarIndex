@@ -38,7 +38,7 @@ Thresholds (from `data-freshness.sh`):
 
 | `domain` | measured from | threshold | note |
 | --- | --- | --- | --- |
-| `oracle` (`ecb`, `tiingo`) | `oracle_updates.ingested_at` | **96 h** | daily feeds (ECB ~16:00 CET TARGET days); tolerates a weekend plus a holiday |
+| `oracle` (`ecb`, `tiingo`, `spiko`) | `oracle_updates.ingested_at` | **96 h** | daily feeds (ECB ~16:00 CET TARGET days); tolerates a weekend plus a holiday |
 | `oracle` (`chainlink-stellar`) | `oracle_updates.ingested_at` | **26 h** | deviation or 24 h heartbeat |
 | `oracle` (others) | `oracle_updates.ingested_at` | 3 h | reflector / redstone / band / coingecko; the retired `chainlink` is excluded |
 | `fx` | `fx_quotes.bucket` | **76 h** | daily grain; mirrors `aggregate.composite_reference.fx_max_age_hours` (`scripts/ci/data-freshness-test.sh` pins the two together, change both) |
@@ -589,7 +589,7 @@ The absent arm waits for 30 h of scrapes so a rule load or Prometheus restart do
 1. Timer not listed or `NEXT` `n/a`: `systemctl enable --now curated-rwa-sync.timer`; the ansible role is the source of record.
 2. Journal `GET /api/v1/query/…/results: HTTP 4xx`: `401`/`403` key rotated or revoked (see `_refused`); `402`/`429` credit allowance exhausted, almost always another consumer of the key (reads are metered by datapoint; wait for the monthly reset or lower the cadence in `curated-rwa-sync.timer.j2`); `404` the curator deleted or privatised the query, find its successor at dune.com/stellar/rwas (ids are constants in `internal/ops/ingest/curated_rwa_sync.go`).
 3. `latest execution is QUERY_STATE_…, not completed`: the curator's run failed; the previous rows stay served until 48 h. Persisting past a day: say so on the page's issue, not in code.
-4. `printed no usable row` / `printed N of the M rows it declared`: the curator changed a column or paging. Rows decode STRICTLY (`duneMonthlyTotalRow`, `duneMonthlyBySubclassRow`); a layout change is a code change with a test.
+4. `printed no usable row` / `printed N of the M rows it declared`: the curator changed a column or paging. Rows decode STRICTLY (`duneMonthlyTotalRow`, `duneMonthlyBySubclassRow`, `duneMonthlyByCompanyRow`); a layout change is a code change with a test. `printed "X" for <month> more than once`: the per-company result is at a finer grain than one row per company and month (or repeats a label in another case); the series is refused, never summed. When only query 6961846 (per company) fails, the run still writes the total and subclass series and exits failed; `curated.published.by_company` keeps its last rows until they age out, then reports `by_company_unavailable`.
 5. `Read N rows; kept …` then a Postgres error: DSN, pool, constraint, or `-timeout` mid-commit; a failed write stamps nothing. Fix the database, re-run the unit.
 6. Textfile written but `last_run_unix` frozen: node_exporter not scraping the directory (permission, or missing `--collector.textfile.directory`).
 7. All healthy and still firing: the r1 node_exporter scrape target is down.
