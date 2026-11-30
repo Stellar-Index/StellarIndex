@@ -173,6 +173,7 @@ func (s *Server) buildLendingRates(ctx context.Context, q lendingRatesQuery, vie
 		reads[i] = s.readRatePool(ctx, pools[i]) // distinct indices — no mutex needed
 	})
 	rows := make([][]LendingRate, len(reads))
+	var prices priceTally
 	for i, pr := range reads {
 		if pr.omitted != "" {
 			view.OmittedPools = append(view.OmittedPools, LendingOmittedPool{Protocol: pr.protocol, Pool: pr.pool, Reason: pr.omitted})
@@ -180,10 +181,16 @@ func (s *Server) buildLendingRates(ctx context.Context, q lendingRatesQuery, vie
 			continue
 		}
 		vintage.note(pr.at)
-		flags.Stale = flags.Stale || pr.res.flags.Stale || pr.cacheStale
+		flags.Stale = flags.Stale || pr.res.lakeStale || pr.cacheStale
 		flags.Degraded = flags.Degraded || pr.res.flags.Degraded
 		rows[i] = s.lendingRateRows(pr, q)
+		for _, r := range rows[i] {
+			if r.PriceUSD != nil {
+				prices.add(r.PriceStale)
+			}
+		}
 	}
+	flags.Stale = flags.Stale || prices.allStale()
 	ins, req, yflags := s.readRateYields(ctx, reads, rows, q, time.Now().UTC())
 	view.YieldHistoryThrough = req.through
 	flags.Stale, flags.Degraded = flags.Stale || yflags.Stale, flags.Degraded || yflags.Degraded

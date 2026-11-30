@@ -64,11 +64,13 @@ type LendingProtocolStats struct {
 
 // LendingProtocolToken is the protocol token's price, supply and market cap as /v1/assets/{id} serves them.
 type LendingProtocolToken struct {
-	AssetID           string  `json:"asset_id"`
-	Code              string  `json:"code"`
-	Issuer            string  `json:"issuer"`
-	Decimals          int     `json:"decimals"`
-	PriceUSD          *string `json:"price_usd"`
+	AssetID  string  `json:"asset_id"`
+	Code     string  `json:"code"`
+	Issuer   string  `json:"issuer"`
+	Decimals int     `json:"decimals"`
+	PriceUSD *string `json:"price_usd"`
+	// PriceStale marks a price_usd the price reader holds as stale, and market_cap_usd with it; it never raises flags.stale.
+	PriceStale        bool    `json:"price_stale,omitempty"`
 	PriceBasis        string  `json:"price_basis,omitempty"`
 	CirculatingSupply *string `json:"circulating_supply"`
 	TotalSupply       *string `json:"total_supply"`
@@ -195,30 +197,33 @@ func (s *Server) buildLendingProtocols(ctx context.Context) (lendingProtocolsBui
 	})
 	out := make([]LendingProtocolStats, 0, len(lendingProtocols))
 	revenue, emissions := s.readProtocolRevenue(ctx, reads, blntListFailed), s.readProtocolEmissions(ctx, reads, blntListFailed)
+	var prices priceTally
 	for _, pt := range lendingProtocols {
 		st := LendingProtocolStats{
 			Protocol: pt.protocol, Backstop: []LendingProtocolBackstop{}, Excluded: []LendingStatsExclusion{},
 			Revenue: revenue[pt.protocol], Emissions: emissions[pt.protocol],
 		}
 		var reason string
-		st.Token, reason = s.readProtocolToken(ctx, pt.ticker, &flags)
+		st.Token, reason = s.readProtocolToken(ctx, pt.ticker)
 		if reason != "" {
 			st.Excluded = append(st.Excluded, LendingStatsExclusion{Kind: "token", Asset: strRef(pt.ticker), Reason: reason})
+		}
+		if st.Token != nil && st.Token.PriceUSD != nil {
+			prices.add(st.Token.PriceStale)
 		}
 		if pt.protocol == blnt.SourceName && blntListFailed {
 			st.Excluded = append(st.Excluded, LendingStatsExclusion{Kind: "pool_list", Reason: exclusionPoolListFailed})
 		}
-		sumProtocolPools(&st, reads, &vintage, &flags)
+		sumProtocolPools(&st, reads, &vintage, &flags, &prices)
 		for _, e := range st.Excluded {
 			st.LowerBound = st.LowerBound || e.Kind == "pool_list" || e.Kind == "pool" || e.Kind == "reserve"
 			st.BackstopLowerBound = st.BackstopLowerBound || e.Kind == "backstop"
 		}
 		flags.Degraded = flags.Degraded || anyReadFailed(st.Excluded)
-		backstopStale, backstopUnread := s.valueProtocolBackstop(ctx, &st)
-		flags.Stale = backstopStale || flags.Stale
-		flags.Degraded = backstopUnread || flags.Degraded
+		flags.Degraded = s.valueProtocolBackstop(ctx, &st, &prices) || flags.Degraded
 		out = append(out, st)
 	}
+	flags.Stale = flags.Stale || prices.allStale()
 	// A lower bound alone is a complete read of what cannot be valued: flagged on the wire, not degraded.
 	flags.Degraded = flags.Degraded || protocolBlocksDegraded(revenue, emissions)
 	b := lendingProtocolsBuild{stats: out, flags: flags, asOf: vintage.asOf()}
@@ -265,7 +270,7 @@ func (s *Server) readProtocolPool(ctx context.Context, p ratePool) protocolPoolR
 
 // sumProtocolPools totals st.Protocol's pools in exact decimals. A reserve counts only with both USD values, so available stays
 // supplied minus borrowed over the same reserves.
-func sumProtocolPools(st *LendingProtocolStats, reads []protocolPoolRead, vintage *dataVintage, flags *Flags) {
+func sumProtocolPools(st *LendingProtocolStats, reads []protocolPoolRead, vintage *dataVintage, flags *Flags, prices *priceTally) {
 	supplied, borrowed := new(big.Rat), new(big.Rat)
 	priced := 0
 	backstop, assets := map[string]*big.Int{}, map[string]string{}
@@ -282,9 +287,10 @@ func sumProtocolPools(st *LendingProtocolStats, reads []protocolPoolRead, vintag
 			continue
 		}
 		vintage.note(pr.at)
-		flags.Stale = flags.Stale || pr.res.flags.Stale || pr.cacheStale
+		flags.Stale = flags.Stale || pr.res.lakeStale || pr.cacheStale
 		flags.Degraded = flags.Degraded || pr.res.flags.Degraded
 		v := pr.res.view
+		prices.addReserves(v.Reserves)
 		st.ReserveCount += len(v.Reserves) + len(v.OmittedReserves)
 		priced += addProtocolReserves(st, &pool, &v, supplied, borrowed)
 		tokens = addProtocolBackstop(st, pr, backstop, assets, tokens)
@@ -381,7 +387,7 @@ func (s *Server) verifiedProtocolAsset(ticker string) (canonical.Asset, bool) {
 
 // readProtocolToken resolves ticker through the verified catalogue and reads it through the /v1/assets/{id} handler and its
 // response cache, so the figures are that route's by construction. A non-empty reason means the block is absent or incomplete.
-func (s *Server) readProtocolToken(ctx context.Context, ticker string, flags *Flags) (*LendingProtocolToken, string) {
+func (s *Server) readProtocolToken(ctx context.Context, ticker string) (*LendingProtocolToken, string) {
 	a, found := s.verifiedProtocolAsset(ticker)
 	if !found {
 		return nil, exclusionTokenNotVerified
@@ -419,7 +425,9 @@ func (s *Server) readProtocolToken(ctx context.Context, ticker string, flags *Fl
 		tok.MarketCapUSD = nil // the asset route derives none from a thin price; held here too so no later change can
 		tok.MarketCapWithheldReason = MarketCapWithheldThinMarket
 	}
-	flags.Stale = flags.Stale || body.Flags.Stale
+	if tok.PriceUSD != nil {
+		tok.PriceStale = s.kpiPriceStale(ctx, tok, body.Flags.Stale)
+	}
 	// The asset body is degraded by reads this route does not serve too; only a missing served figure counts as a failure.
 	if degraded && (d.PriceUSD == nil || d.CirculatingSupply == nil) {
 		return tok, exclusionTokenReadFailed
