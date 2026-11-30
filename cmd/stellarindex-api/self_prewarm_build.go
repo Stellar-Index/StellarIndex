@@ -33,17 +33,21 @@ var explorerBuildWarmSet = map[string]string{
 }
 
 const (
-	// explorerBuildWarmConcurrency bounds the warm below the markets cache's six shared fill slots, so a cold /v1/pools read from a
-	// real client still finds one free.
-	explorerBuildWarmConcurrency = 4
+	// buildWarmLanes caps the warm's reads in flight.
+	buildWarmLanes = 4
+	// buildWarmFillLanes caps its /v1/pools and /v1/markets reads in flight. Each can start a markets-cache fill that keeps one of the
+	// six shared fill slots for up to 30 s after its request answers 503 at 8 s. A lane refused 503 re-asks the SAME path, joining
+	// that fill, before it takes another, so the warm never holds more than this many slots and leaves four to real clients.
+	buildWarmFillLanes = 2
 	// buildWarmBudget bounds the whole warm, retries included; past it the verdict is incomplete and the deploy proceeds.
 	buildWarmBudget = 15 * time.Minute
-	// buildWarmBackoffMin/Max space the retry passes. A /v1/pools fill outlives its request by up to 30 s, so a retry soon after a
-	// 503 mostly finds it filled.
+	// buildWarmBackoffMin/Max space the retry passes and listing re-asks.
 	buildWarmBackoffMin = 5 * time.Second
 	buildWarmBackoffMax = 60 * time.Second
 	// buildWarmRetryAfterCap bounds a server-sent Retry-After.
 	buildWarmRetryAfterCap = 60 * time.Second
+	// buildWarmEmptyListingTries is how many 200s with no rows make a listing legitimately empty (a network with no markets).
+	buildWarmEmptyListingTries = 3
 	// buildWarmDonePercent is the share of reads that must answer 200 for the verdict to be done.
 	buildWarmDonePercent = 98
 )
@@ -56,7 +60,7 @@ type buildWarmListing []struct {
 }
 
 // buildWarmer warms every [explorerBuildWarmSet] read for every row of the listings the build enumerates, retrying a listing
-// until it has rows and a read until it answers 200, within [buildWarmBudget].
+// until it answers and a read until it answers 200, within [buildWarmBudget].
 type buildWarmer struct {
 	logger *slog.Logger
 	get    func(string) *http.Response
@@ -64,10 +68,15 @@ type buildWarmer struct {
 	now    func() time.Time
 	// sleep waits d, reporting false when ctx ended first.
 	sleep func(ctx context.Context, d time.Duration) bool
+	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by both listings' reads.
+	lanes, fillLanes chan struct{}
 }
 
 func newBuildWarmer(logger *slog.Logger, get func(string) *http.Response) *buildWarmer {
-	return &buildWarmer{logger: logger, get: get, budget: buildWarmBudget, now: time.Now, sleep: sleepCtx}
+	return &buildWarmer{
+		logger: logger, get: get, budget: buildWarmBudget, now: time.Now, sleep: sleepCtx,
+		lanes: make(chan struct{}, buildWarmLanes), fillLanes: make(chan struct{}, buildWarmFillLanes),
+	}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -81,85 +90,158 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// run warms the set and returns [v1.BuildWarmDone] when both listings returned rows and at least [buildWarmDonePercent] of the
-// reads answered 200, else [v1.BuildWarmIncomplete]. It logs each pass's and the final per-status counts.
+// fillBacked reports a read served from the markets cache, whose cold fill holds a shared fill slot.
+func fillBacked(path string) bool {
+	return strings.HasPrefix(path, "/v1/pools") || strings.HasPrefix(path, "/v1/markets")
+}
+
+// buildWarmPhase is one listing's outcome: whether the listing answered, and its reads' final statuses.
+type buildWarmPhase struct {
+	listingOK   bool
+	total, ok   int
+	passes      int
+	finalCounts map[int]int
+}
+
+// run warms both listings' reads at once and returns [v1.BuildWarmDone] when both listings answered (rows, or legitimately empty)
+// and at least [buildWarmDonePercent] of the reads answered 200, else [v1.BuildWarmIncomplete]. It logs each pass's and the final
+// per-status counts.
 func (w *buildWarmer) run(ctx context.Context) string {
 	start := w.now()
 	deadline := start.Add(w.budget)
-	assets, assetsOK := w.listing(ctx, explorerBuildWarmSet["assetListing"], deadline)
-	markets, marketsOK := w.listing(ctx, explorerBuildWarmSet["marketListing"], deadline)
-	pending := buildWarmPaths(explorerBuildWarmSet, assets, markets)
-	total := len(pending)
+	var assets, markets buildWarmPhase
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer recoverBackgroundWorker(w.logger, "self-prewarm-build-assets")
+		assets = w.phase(ctx, "assetListing", deadline)
+	}()
+	go func() {
+		defer wg.Done()
+		defer recoverBackgroundWorker(w.logger, "self-prewarm-build-markets")
+		markets = w.phase(ctx, "marketListing", deadline)
+	}()
+	wg.Wait()
+	total, ok := assets.total+markets.total, assets.ok+markets.ok
 	final := map[int]int{}
+	for _, p := range []buildWarmPhase{assets, markets} {
+		for code, n := range p.finalCounts {
+			final[code] += n
+		}
+	}
+	state := v1.BuildWarmIncomplete
+	if ctx.Err() == nil && assets.listingOK && markets.listingOK && ok*100 >= buildWarmDonePercent*total {
+		state = v1.BuildWarmDone
+	}
+	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", ok,
+		"asset_listing_ok", assets.listingOK, "market_listing_ok", markets.listingOK,
+		"passes", max(assets.passes, markets.passes), "status", statusBreakdown(final),
+		"duration", w.now().Sub(start).Round(time.Second).String())
+	return state
+}
+
+// phase reads one listing, then asks the reads its rows fill in passes until every one answered 200 or the deadline passes.
+func (w *buildWarmer) phase(ctx context.Context, listingKey string, deadline time.Time) buildWarmPhase {
+	rows, listingOK := w.listing(ctx, explorerBuildWarmSet[listingKey], deadline)
+	var pending []string
+	if listingKey == "assetListing" {
+		pending = buildWarmPaths(explorerBuildWarmSet, rows, nil)
+	} else {
+		pending = buildWarmPaths(explorerBuildWarmSet, nil, rows)
+	}
+	res := buildWarmPhase{listingOK: listingOK, total: len(pending), finalCounts: map[int]int{}}
 	backoff := buildWarmBackoffMin
-	pass := 0
 	for len(pending) > 0 && ctx.Err() == nil && w.now().Before(deadline) {
-		pass++
+		res.passes++
 		codes := w.pass(ctx, pending, deadline)
 		passCounts, retry := map[int]int{}, pending[:0:0]
 		for i, code := range codes {
 			passCounts[code]++
 			if code == http.StatusOK {
-				final[code]++
+				res.ok++
 			} else {
 				retry = append(retry, pending[i])
 			}
 		}
-		w.logger.Info("explorer build warm pass", "pass", pass, "paths", len(pending), "status", statusBreakdown(passCounts))
+		w.logger.Info("explorer build warm pass", "listing", listingKey, "pass", res.passes, "paths", len(pending),
+			"status", statusBreakdown(passCounts))
 		pending = retry
 		if len(pending) == 0 || !w.sleepUntil(ctx, backoff, deadline) {
 			break
 		}
 		backoff = min(2*backoff, buildWarmBackoffMax)
 	}
-	if len(pending) > 0 {
-		final[-1] = len(pending) // never answered 200 within the budget
-	}
-	state := v1.BuildWarmIncomplete
-	if assetsOK && marketsOK && total > 0 && final[http.StatusOK]*100 >= buildWarmDonePercent*total {
-		state = v1.BuildWarmDone
-	}
-	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", final[http.StatusOK],
-		"asset_listing_ok", assetsOK, "market_listing_ok", marketsOK, "passes", pass,
-		"status", statusBreakdown(final), "duration", w.now().Sub(start).Round(time.Second).String())
-	return state
+	res.finalCounts[http.StatusOK] = res.ok
+	res.finalCounts[-1] = len(pending) // never answered 200 within the budget
+	return res
 }
 
-// pass asks each path once over [explorerBuildWarmConcurrency] lanes and returns each path's status (0: no response, or not sent
-// before the deadline). A lane refused with 429 or 503 waits the server's Retry-After before its next ask, so the warm backs off
-// to the capacity the API reports instead of turning every following ask into a refusal.
+// pass asks each path once, within the shared lane caps, and returns each path's status (0: no response, or not sent before the
+// deadline or cancellation).
 func (w *buildWarmer) pass(ctx context.Context, paths []string, deadline time.Time) []int {
 	codes := make([]int, len(paths))
-	var (
-		mu   sync.Mutex
-		next int
-		wg   sync.WaitGroup
-	)
-	take := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		if next >= len(paths) || ctx.Err() != nil || !w.now().Before(deadline) {
-			return -1
+	var wg sync.WaitGroup
+	for i, path := range paths {
+		fill := fillBacked(path)
+		if !w.acquire(ctx, fill) {
+			break
 		}
-		next++
-		return next - 1
-	}
-	for range min(explorerBuildWarmConcurrency, len(paths)) {
+		if !w.now().Before(deadline) {
+			w.release(fill)
+			break
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer w.release(fill)
 			defer recoverBackgroundWorker(w.logger, "self-prewarm-build-lane")
-			for i := take(); i >= 0; i = take() {
-				code, wait := w.ask(paths[i])
-				codes[i] = code
-				if wait > 0 && !w.sleep(ctx, wait) {
-					return
-				}
-			}
+			codes[i] = w.askUntilAnswered(ctx, path, fill, deadline)
 		}()
 	}
 	wg.Wait()
 	return codes
+}
+
+// acquire takes a lane (and a fill lane for a fill-backed read), false when ctx ended first.
+func (w *buildWarmer) acquire(ctx context.Context, fill bool) bool {
+	select {
+	case w.lanes <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if !fill {
+		return true
+	}
+	select {
+	case w.fillLanes <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		<-w.lanes
+		return false
+	}
+}
+
+func (w *buildWarmer) release(fill bool) {
+	if fill {
+		<-w.fillLanes
+	}
+	<-w.lanes
+}
+
+// askUntilAnswered asks path and, while it is refused (429, 503, no response), holds off for Retry-After while keeping its lane.
+// A fill-backed read then asks the SAME path again, joining the fill its refused ask started, instead of starting another; any
+// other read returns its refusal for a later pass.
+func (w *buildWarmer) askUntilAnswered(ctx context.Context, path string, fill bool, deadline time.Time) int {
+	for {
+		code, wait := w.ask(path)
+		if wait == 0 {
+			return code
+		}
+		if !w.sleepUntil(ctx, wait, deadline) || !fill {
+			return code
+		}
+	}
 }
 
 // ask GETs path and returns its status (0 with no response) and how long to hold off before the next ask.
@@ -172,15 +254,22 @@ func (w *buildWarmer) ask(path string) (int, time.Duration) {
 	return resp.StatusCode, refusalWait(resp)
 }
 
-// listing reads one listing until it answers 200 with rows or the deadline passes; ok reports rows were read.
+// listing reads one listing until it answers 200 with rows, or with no rows [buildWarmEmptyListingTries] times (legitimately
+// empty), or the deadline passes; ok reports it answered.
 func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Time) (buildWarmListing, bool) {
-	backoff := buildWarmBackoffMin
+	backoff, empty := buildWarmBackoffMin, 0
 	for attempt := 1; ; attempt++ {
-		rows, code, wait := w.readListing(path)
+		rows, code, answered, wait := w.readListing(path)
 		if len(rows) > 0 {
 			return rows, true
 		}
-		w.logger.Info("explorer build warm listing not ready", "path", path, "attempt", attempt, "status", code, "rows", len(rows))
+		if answered {
+			if empty++; empty >= buildWarmEmptyListingTries {
+				w.logger.Info("explorer build warm listing empty", "path", path, "attempts", attempt)
+				return nil, true
+			}
+		}
+		w.logger.Info("explorer build warm listing not ready", "path", path, "attempt", attempt, "status", code)
 		if !w.sleepUntil(ctx, max(wait, backoff), deadline) {
 			return nil, false
 		}
@@ -188,27 +277,28 @@ func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Ti
 	}
 }
 
-func (w *buildWarmer) readListing(path string) (buildWarmListing, int, time.Duration) {
+// readListing GETs a listing; answered is a 200 whose body decoded.
+func (w *buildWarmer) readListing(path string) (rows buildWarmListing, code int, answered bool, wait time.Duration) {
 	resp := w.get(path)
 	if resp == nil {
-		return nil, 0, 0
+		return nil, 0, false, 0
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, refusalWait(resp)
+		return nil, resp.StatusCode, false, refusalWait(resp)
 	}
 	var body struct {
 		Data buildWarmListing `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, resp.StatusCode, 0
+		return nil, resp.StatusCode, false, 0
 	}
-	return body.Data, resp.StatusCode, 0
+	return body.Data, resp.StatusCode, true, 0
 }
 
 // sleepUntil waits d unless that would pass deadline; false when it did not wait the full d.
 func (w *buildWarmer) sleepUntil(ctx context.Context, d time.Duration, deadline time.Time) bool {
-	if !w.now().Add(d).Before(deadline) {
+	if ctx.Err() != nil || !w.now().Add(d).Before(deadline) {
 		return false
 	}
 	return w.sleep(ctx, d)
