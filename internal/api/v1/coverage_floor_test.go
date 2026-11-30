@@ -730,7 +730,8 @@ func TestCoverageFloor_UnfinishedProbeIsNotMemoised(t *testing.T) {
 			assertCoverage(t, first.coverageMeta, nil, false)
 
 			probe.heal(xlmCoverageFloor)
-			second := ohlcCoverageGetPair(t, ts, pairQS, "2016-01-01T00:00:00Z", "2016-03-01T00:00:00Z")
+			// A distinct query: the server replays an identical read from its response cache for a few seconds.
+			second := ohlcCoverageGetPair(t, ts, pairQS+"&fixture=2", "2016-01-01T00:00:00Z", "2016-03-01T00:00:00Z")
 			if calls, _, _, _ := probe.snapshot(); calls != tc.wantCalls {
 				t.Errorf("probe calls = %d across two requests, want %d", calls, tc.wantCalls)
 			}

@@ -345,6 +345,8 @@ type Server struct {
 	// chain, including the uncached DB calls in applyF2Fields, and cannot drift because the entry
 	// is what the handler produced. Nil or ttl=0 always misses.
 	assetDetailCache *assetDetailResponseCache
+	// readResponses caches /v1/chart, /v1/ohlc and /v1/history answers; see [readResponseCache].
+	readResponses *readResponseCache
 	// assetListCache is the response-level cache for the default
 	// /v1/assets listing; see [assetListResponseCache].
 	assetListCache *assetListResponseCache
@@ -970,6 +972,7 @@ func New(opts Options) *Server {
 		// 120s TTL on /v1/assets/{id}: MUST exceed the selfPrewarmAssetEndpoints cadence (60s) with margin, or probes pay
 		// the full cold rebuild between passes. Data moves per-minute at fastest, so 120s fits the closed-bucket contract.
 		assetDetailCache: newAssetDetailResponseCache(AssetDetailCacheTTL),
+		readResponses:    newReadResponseCache(readResponseCacheTTL),
 		assetListCache:   newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge),
 		mux:              http.NewServeMux(),
 		publicRoutes:     middleware.NewPublicRoutes(),
@@ -1438,7 +1441,7 @@ func (s *Server) mountRoutes() { //nolint:funlen // route registration is intent
 	s.mux.HandleFunc("POST /v1/price/batch", s.handlePriceBatchPost)
 
 	// Trade history within a time window.
-	s.mux.HandleFunc("GET /v1/history", s.handleHistory)
+	s.mux.HandleFunc("GET /v1/history", s.cachedRead(s.readResponses, "history", s.handleHistory))
 
 	// Aggregated history over the asset's full indexed range, served from prices_<granularity>
 	// CAGGs; only closed buckets are returned (ADR-0015).
@@ -1446,10 +1449,10 @@ func (s *Server) mountRoutes() { //nolint:funlen // route registration is intent
 
 	// Rolling-window chart series matching the V1 chart contract
 	// (timeframe, granularity, price_type). Per ADR-0020.
-	s.mux.HandleFunc("GET /v1/chart", s.handleChart)
+	s.mux.HandleFunc("GET /v1/chart", s.cachedRead(s.readResponses, "chart", s.handleChart))
 
 	// Single-bar OHLC over a time window.
-	s.mux.HandleFunc("GET /v1/ohlc", s.handleOHLC)
+	s.mux.HandleFunc("GET /v1/ohlc", s.cachedRead(s.readResponses, "ohlc", s.handleOHLC))
 
 	// Volume-weighted average price over a time window.
 	s.mux.HandleFunc("GET /v1/vwap", s.handleVWAP)

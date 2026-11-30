@@ -290,6 +290,17 @@ func (c *rateLimitCharge) setHeaders(w http.ResponseWriter, res ratelimit.Result
 	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(nextWindowResetUnix(c.bucket.Window()), 10))
 }
 
+// ChargedCost is the tokens r has been priced at so far (see [ChargeRateLimit]); 0 outside the rate limiter.
+func ChargedCost(r *http.Request) int {
+	c, ok := r.Context().Value(rateLimitChargeKey{}).(*rateLimitCharge)
+	if !ok || c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.paid
+}
+
 // ChargeRateLimit re-prices the in-flight request at cost tokens IN TOTAL (capped at the subject's ceiling, no refund); false means it
 // already wrote the 429/503 and the handler must return without writing.
 func ChargeRateLimit(w http.ResponseWriter, r *http.Request, cost int) bool {

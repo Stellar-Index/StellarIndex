@@ -1242,7 +1242,8 @@ func TestHistory_TieGroupSweepServesEachRowOnce(t *testing.T) {
 				rows = append(rows, storedTrade(t, src, sec, tx, aqua, usdc, 1, 100))
 			}
 			store.reset(rows, nil)
-			served, sizes := drainHistory(t, ts, orientationQuery(aqua, usdc, limit))
+			// A query per fixture: the server replays an identical read from its response cache for a few seconds.
+			served, sizes := drainHistory(t, ts, orientationQuery(aqua, usdc, limit)+fmt.Sprintf("&fixture=%d", mask))
 
 			if !assertServedExactlyOnce(t, served, rows, sizes) {
 				t.Errorf("mask=%d limit=%d", mask, limit)
@@ -1462,7 +1463,8 @@ func TestHistory_ExactlyOnceUnderEitherSourceCollation(t *testing.T) {
 			}
 			for limit := 1; limit <= 5; limit++ {
 				store.reset(rows, coll.less)
-				served, sizes := drainHistory(t, ts, orientationQuery(aqua, usdc, limit))
+				// A query per fixture: the server replays an identical read from its response cache for a few seconds.
+				served, sizes := drainHistory(t, ts, orientationQuery(aqua, usdc, limit)+fmt.Sprintf("&fixture=%d", iter))
 				drains++
 
 				if !assertServedExactlyOnce(t, served, rows, sizes) {

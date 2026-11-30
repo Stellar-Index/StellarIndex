@@ -2222,7 +2222,8 @@ func TestChart_Fiat_CreditNamesTheOneFeed(t *testing.T) {
 	}
 
 	fx.points[1].Source = "sdex"
-	resp = mustGet(t, ts.URL+"/v1/chart?asset=fiat:EUR&quote=fiat:USD&timeframe=24h")
+	// A distinct query: the server replays an identical read from its response cache for a few seconds.
+	resp = mustGet(t, ts.URL+"/v1/chart?asset=fiat:EUR&quote=fiat:USD&timeframe=24h&fixture=2")
 	var mixed struct {
 		Data v1.ChartSeries `json:"data"`
 	}
