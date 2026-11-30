@@ -20,6 +20,20 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.150.0] - 2026-11-30
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Changed
+
+- **api:** `GET /v1/lending/protocols` is rebuilt by the self-prewarm on every pass, so a reader on this little-read route gets a value inside its fresh window instead of the previous reader's snapshot. Degraded responses from it and from the pool backstop and auctions routes now count under a named reason (`partial_read`, `refresh_failed`, `source_stale`) where they counted `other` (#4511, #4512).
+- **api:** an issuer NAV's age is counted in missed weekdays: labelled stale after more than one, refused as `reference_expired` after more than three. A holiday weekend no longer expires a figure. For a source that stamps every response with a new time the age runs from when the figure last changed, so a figure that stops moving goes stale and expires (#4513).
+
+### Fixed
+
+- **ops:** `ch-entry-history -lending-only` and the scheduled lending writer bring a newly deployed pool's interest rows up to the watermark themselves instead of stopping until `-interest-pool` was run by hand. A timer run shares its 100,000-ledger backlog across uncovered pools; the watermark still never passes an incomplete pool (#4512).
+- **aggregator, monitoring:** issuer NAV rows no longer register as unmapped oracle streams, which raised `stellarindex_oracle_stream_unmapped` for a source that has no oracle mapping to make. `stellarindex_issuer_nav_stale` uses the same missed-weekday count as the API (#4513).
+
 ## [v0.149.0] - 2026-11-30
 
 Tested against Stellar protocol 27. Migration 0243 adds two columns to `price_source_contributions`, `truncated` (boolean, NOT NULL, default false) and `covered_from` (timestamptz, NULL unless truncated), taking the schema version from 242 to 243; existing rows read as not truncated. Migrations 0244–0248 add the daily-FX tables (`fx_observation_fetches`, `fx_observations`, `fx_source_policy` with its seed, `fx_quotes_archive`) and two nullable columns plus NOT VALID checks on `fx_fixings` (`binds_at`, `provider`), taking the schema version to 248; nothing reads them while `forex.primary` keeps its default. The new ClickHouse table `stellar.contract_invocations` is created by the lake sink when it opens, so no manual DDL is needed. No `pkg/*` break: every API change below is additive.
@@ -117,20 +131,3 @@ Tested against Stellar protocol 27. Migration 0241 (schema version 241): two `bo
 ### Fixed
 
 - **ops:** a job heartbeat file that cannot be written is logged once per run, and the lending state and interest units exit non-zero after their work is durable, so `stellarindex_systemd_unit_failed` fires within minutes. Previously the write error was dropped and only `stellarindex_textfile_producer_stale` fired a day later (#4465).
-
-## [v0.145.0] - 2026-11-28
-
-Tested against Stellar protocol 27. Migration 0240 (schema version 240): two new tables, `lending_emissions_usd_daily` and `lending_emissions_usd_coverage`, and their API-role grants; nothing existing is altered. No `pkg/*` break. No ClickHouse DDL change. No API shape change: one `usd_reason` description is widened.
-
-### Added
-
-- **api:** the lending emissions USD daily rollup worker stores, per pool and UTC day, the same USD the emissions history endpoint serves for that day, with per-pool coverage. It runs on the shared day-rollup skeleton, is off unless `stellarindex_lending_emissions_rollup_enabled` is set, and nothing reads its rows yet. A day whose read lands off the UTC day, or whose emission-token decimals read failed, is not stored and is retried; a pool with no coverage row is unknown, never zero. Alerts `stellarindex_lending_emissions_rollup_stalled` and `stellarindex_lending_emissions_rollup_sweep_mismatch` (tickets) in both rule trees (#4456).
-
-### Changed
-
-- **api:** the day-rollup cycle log carries `pools_skipped`; a pool whose planning read fails is a contained per-pool failure rather than a failed cycle (#4456).
-
-### Fixed
-
-- **api:** a token-decimals read that fails is no longer served or stored as `decimals_unknown`. It now reads `price_read_failed`, the response is degraded and not cached, and the lending revenue rollup leaves the day unstored and retries it. Affects `/v1/lending/pools/{pool}/revenue`, `/reserves`, reserve and pool history, backstop and auction USD, `/emissions`, and the TVL exclusion on `/v1/lending/protocols`. Reserve history reads the scale once, so a null `decimals` can no longer sit beside an exact USD value. Revenue rows already stored with a false `decimals_unknown` are rewritten by the daily sweep within a day; `stellarindex_lending_revenue_rollup_sweep_mismatch` may raise its ticket during that period, where it means a stored row was corrected (#4457).
-
