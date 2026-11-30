@@ -8,11 +8,13 @@ import (
 	"math/big"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/config"
 	"github.com/Stellar-Index/StellarIndex/internal/domain"
 	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -37,7 +39,8 @@ type fxFlipWitnesses interface {
 	UnwitnessedPegs() []string
 }
 
-// fxFlipCheck reports whether this deployment can switch forex.primary to frankfurter: schema, policy coverage of every
+// fxFlipCheck reports whether this deployment can switch forex.primary to frankfurter: the daily sources in the FX registry,
+// schema, policy coverage of every
 // stored ticker, a live resolve of every policy ticker, agreement with the stored rates, and the ECB entries against ECB's
 // own EUR base. Reads only; five upstream requests.
 func fxFlipCheck(args []string) error {
@@ -81,7 +84,7 @@ type fxFlipStore interface {
 }
 
 func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, out io.Writer, now time.Time) ([]string, error) {
-	var problems []string
+	problems := fxFlipRegistry(external.IsFXSource)
 	if v, dirty, err := store.SchemaMigrationVersion(ctx); err != nil || dirty || v < fxFlipMinSchema {
 		problems = append(problems, fmt.Sprintf("schema %d (dirty=%v, err=%v), want >= %d", v, dirty, err, fxFlipMinSchema))
 		return problems, nil
@@ -115,6 +118,21 @@ func fxFlipProblems(ctx context.Context, store fxFlipStore, v2 *frankfurter.V2, 
 	problems = append(problems, fxFlipDeviations(out, resolved, stored)...)
 	problems = append(problems, fxFlipPegs(out, p, resolved)...)
 	return append(problems, fxFlipECB(ctx, v2, now, current)...), nil
+}
+
+// fxFlipRegistry names the daily primary's sources the binary's registry does not class as FX: the snap guard refuses a live
+// FX snap from any of them, so switching on this binary would serve no daily rate.
+func fxFlipRegistry(isFX func(string) bool) []string {
+	var missing []string
+	for _, src := range []string{forex.FrankfurterSource, forex.HistoricalSource, forex.PegSource} {
+		if !isFX(src) {
+			missing = append(missing, src)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return []string{"the FX source registry lacks " + strings.Join(missing, ", ") + ": this binary refuses every live FX snap from them"}
 }
 
 func pct(r *big.Rat) string { return new(big.Rat).Mul(r, big.NewRat(100, 1)).FloatString(3) + "%" }

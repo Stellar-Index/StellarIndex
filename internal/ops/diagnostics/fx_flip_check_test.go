@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/domain"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -79,12 +80,17 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(problems) != 1 || !strings.Contains(problems[0], "XAU") {
+	registry := len(fxFlipRegistry(external.IsFXSource)) // TestFXFlipRegistry_FailsWhileADailySourceIsNotFX covers these
+	if registry > 0 && !strings.Contains(problems[0], "registry") {
+		t.Fatalf("problems %q do not lead with the registry problem", problems)
+	}
+	if problems = problems[registry:]; len(problems) != 1 || !strings.Contains(problems[0], "XAU") {
 		t.Fatalf("problems %q, want only the uncovered XAU", problems)
 	}
 
 	store.version = fxFlipMinSchema - 1
-	if problems, _ := fxFlipProblems(context.Background(), store, nil, io.Discard, time.Now()); len(problems) != 1 || !strings.Contains(problems[0], "schema") {
+	if problems, _ := fxFlipProblems(context.Background(), store, nil, io.Discard, time.Now()); len(problems) != registry+1 ||
+		!strings.Contains(problems[registry], "schema") {
 		t.Errorf("old schema: problems %q", problems)
 	}
 }

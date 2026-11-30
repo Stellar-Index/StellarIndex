@@ -6,8 +6,27 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/external/forex"
 )
+
+// TestFXFlipRegistry_FailsWhileADailySourceIsNotFX: the check names every daily source the registry does not class as FX, and
+// on this binary, whose registry holds none of them, it fails.
+func TestFXFlipRegistry_FailsWhileADailySourceIsNotFX(t *testing.T) {
+	t.Parallel()
+	if got := fxFlipRegistry(func(string) bool { return true }); got != nil {
+		t.Errorf("all registered: %v, want no problem", got)
+	}
+	got := fxFlipRegistry(external.IsFXSource)
+	if len(got) != 1 {
+		t.Fatalf("this binary: %v, want one problem", got)
+	}
+	for _, src := range []string{forex.FrankfurterSource, forex.HistoricalSource, forex.PegSource} {
+		if !strings.Contains(got[0], src) {
+			t.Errorf("problem %q does not name %s", got[0], src)
+		}
+	}
+}
 
 func TestFXFlipJudge_Thresholds(t *testing.T) {
 	t.Parallel()
