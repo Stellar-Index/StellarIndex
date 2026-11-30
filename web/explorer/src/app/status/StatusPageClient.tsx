@@ -26,6 +26,14 @@ import { useStatus } from '@/api/hooks';
 import { DataTrustTabs } from '@/components/nav/DataTrustTabs';
 import BackupsPanel from './BackupsPanel';
 import {
+  InfoTip,
+  LIVE_LAG_INFO,
+  LiveLagCell,
+  liveLagNowSeconds,
+  VERIFIED_INFO,
+  VerifiedCell,
+} from './CoverageFreshness';
+import {
   EndpointLatencyBars,
   SourceVolumeCharts,
   type LatencySample,
@@ -2001,6 +2009,8 @@ function RegionPanel({
           <BackfillCoverageTable
             rows={snapshot.backfill_coverage}
             asOf={snapshot.backfill_coverage_as_of}
+            builtAt={asOf || snapshot.backfill_coverage_as_of || ''}
+            stale={stale}
           />
           <SourceHealthTable rows={snapshot.sources} />
         </>
@@ -2217,13 +2227,17 @@ function SupplyCard({ supply }: { supply: IngestionSnapshot['supply'] }) {
 const DEFAULT_COVERAGE_SCAN_CADENCE_S = 30 * 60;
 const COMPLETENESS_STALE_MS = 2 * 24 * 3_600_000;
 
-// coverageDataAge — the column shows how recently the gap detector walked
-// this source to tip (minutes, per-source cadence); the daily verdict's age
-// only decides whether a verified row keeps its green tone.
+// coverageDataAge — when the gap detector last walked this source to tip
+// (per-source cadence) and whether it, or the daily verdict, is overdue.
 function coverageDataAge(
   r: IngestionSnapshot['backfill_coverage'][number],
   ran: boolean,
-): { at: string | undefined; stale: boolean; verdictStale: boolean } {
+): {
+  at: string | undefined;
+  stale: boolean;
+  scanStale: boolean;
+  verdictStale: boolean;
+} {
   const scanAgeS = snapshotAgeSeconds(r.coverage_snapshot_at);
   const verdictAgeS = ran
     ? snapshotAgeSeconds(r.completeness_computed_at)
@@ -2231,12 +2245,18 @@ function coverageDataAge(
   const verdictStale =
     verdictAgeS != null && verdictAgeS * 1000 > COMPLETENESS_STALE_MS;
   if (scanAgeS == null) {
-    return { at: undefined, stale: verdictStale, verdictStale };
+    return {
+      at: undefined,
+      stale: verdictStale,
+      scanStale: false,
+      verdictStale,
+    };
   }
   const scanStale = scanAgeS > 2 * coverageScanCadenceS(r);
   return {
     at: r.coverage_snapshot_at,
     stale: scanStale || verdictStale,
+    scanStale,
     verdictStale,
   };
 }
@@ -2250,9 +2270,14 @@ function coverageScanCadenceS(
 function BackfillCoverageTable({
   rows,
   asOf,
+  builtAt,
+  stale,
 }: {
   rows: IngestionSnapshot['backfill_coverage'];
   asOf?: string;
+  /** Envelope as_of: when the snapshot (and its live lag) was measured. */
+  builtAt: string;
+  stale: boolean;
 }) {
   if (!rows || rows.length === 0) {
     return (
@@ -2263,8 +2288,8 @@ function BackfillCoverageTable({
   }
   const onChain = rows.filter((r) => r.applies);
   const offChain = rows.filter((r) => !r.applies);
-  // The OLDEST on-chain row's data age — the honest headline freshness of
-  // the table, shown alongside (not instead of) the assembly time.
+  // The OLDEST on-chain row's gap check — every source was checked at least
+  // this recently — shown alongside (not instead of) the assembly time.
   const oldestDataAt = onChain
     .map((r) => coverageDataAge(r, false).at)
     .filter((t): t is string => snapshotAgeSeconds(t) != null)
@@ -2277,11 +2302,11 @@ function BackfillCoverageTable({
         </h3>
         <span
           className="text-ink-faint text-xs"
-          title="Oldest per-source gap-detector scan in the table (30 min to 6 h cadence per source)."
+          title="Oldest per-source gap check in the table (30 min to 6 h cadence per source)."
         >
           {oldestDataAt && (
             <>
-              oldest data {formatRelative(oldestDataAt)}
+              Coverage last verified {formatRelative(oldestDataAt)}
               {asOf ? ' · ' : ''}
             </>
           )}
@@ -2308,7 +2333,14 @@ function BackfillCoverageTable({
               <th className="px-3 py-2 text-right font-medium">Earliest</th>
               <th className="px-3 py-2 text-right font-medium">Latest</th>
               <th className="px-3 py-2 text-right font-medium">Coverage</th>
-              <th className="px-3 py-2 text-right font-medium">Data age</th>
+              <th className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                Verified
+                <InfoTip label="Verified" text={VERIFIED_INFO} />
+              </th>
+              <th className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                Live lag
+                <InfoTip label="Live lag" text={LIVE_LAG_INFO} />
+              </th>
               <th className="px-3 py-2 text-right font-medium">Entries</th>
             </tr>
           </thead>
@@ -2445,16 +2477,18 @@ function BackfillCoverageTable({
                       </span>
                     )}
                   </td>
-                  <td
-                    className={`tnum px-3 py-2 text-right ${age.stale ? 'text-warn-700' : 'text-ink-muted'}`}
-                    title={
-                      ran && r.completeness_computed_at
-                        ? `When the gap detector last walked this source to tip (${formatDurationShort(coverageScanCadenceS(r))} cadence). Verdict computed ${formatRelative(r.completeness_computed_at)} (daily).`
-                        : `When the gap detector last walked this source to tip (${formatDurationShort(coverageScanCadenceS(r))} cadence).`
-                    }
-                  >
-                    {age.at ? formatRelative(age.at) : '—'}
-                  </td>
+                  <VerifiedCell
+                    scanAt={age.at}
+                    verdictAt={ran ? r.completeness_computed_at : undefined}
+                    cadenceS={coverageScanCadenceS(r)}
+                    scanStale={age.scanStale}
+                    verdictStale={age.verdictStale}
+                    complete={ran && reconciled}
+                  />
+                  <LiveLagCell
+                    lagS={liveLagNowSeconds(r.live_lag_seconds, builtAt, stale)}
+                    from={r.live_lag_from}
+                  />
                   <td className="tnum text-ink-muted px-3 py-2 text-right">
                     {r.entries.toLocaleString('en-US')}
                   </td>
@@ -2464,7 +2498,7 @@ function BackfillCoverageTable({
             {offChain.map((r) => (
               <tr key={r.source} className="text-ink-muted">
                 <td className="px-3 py-2 font-mono">{r.source}</td>
-                <td className="px-3 py-2 text-right text-xs" colSpan={5}>
+                <td className="px-3 py-2 text-right text-xs" colSpan={6}>
                   off-chain — no Stellar ledger context
                 </td>
                 <td className="tnum px-3 py-2 text-right">
