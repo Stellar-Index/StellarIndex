@@ -55,9 +55,14 @@ const GROUPS: { title: string; sources: Source[] }[] = [
         note: 'Source: ECB euro foreign exchange reference rates.',
       },
       {
+        name: 'Frankfurter',
+        href: 'https://frankfurter.dev',
+        note: 'Daily central-bank reference rates; pegged currencies use their official peg.',
+      },
+      {
         name: 'Massive',
         href: 'https://massive.com',
-        note: 'Fiat exchange rates.',
+        note: 'Hourly fiat exchange rates, where a deployment still serves the hourly series.',
       },
     ],
   },
