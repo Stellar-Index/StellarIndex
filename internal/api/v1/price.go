@@ -1954,34 +1954,9 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 		return PriceSnapshot{}, nil, false, nil
 	}
 
-	// Linear scan: the slice is small (~110) and this is a last-resort fallback.
-	var rateAsset, rateQuote float64
-	var foundAsset, foundQuote bool
-	var sources []string
-	var legs []CurrencyEntry
-	// observedAt is pulled BACK to the older leg's UpdatedAt: the forex worker may be HOLDING a
-	// leg's last guarded rate, and the publication time would claim freshness it lacks.
-	observedAt := snap.PublishedAt
-	for _, c := range snap.Currencies {
-		if c.Ticker == asset.Code {
-			rateAsset = c.RateUSD
-			foundAsset = true
-			observedAt = olderNonZero(observedAt, c.UpdatedAt)
-			sources = appendFXSource(sources, fxSourceOf(c))
-			legs = append(legs, c)
-		}
-		if c.Ticker == quote.Code {
-			rateQuote = c.RateUSD
-			foundQuote = true
-			observedAt = olderNonZero(observedAt, c.UpdatedAt)
-			sources = appendFXSource(sources, fxSourceOf(c))
-			legs = append(legs, c)
-		}
-		if foundAsset && foundQuote {
-			break
-		}
-	}
-	if !foundAsset {
+	sc := scanFXCrossLegs(snap, asset.Code, quote.Code)
+	rateAsset, rateQuote, foundQuote, sources, legs, observedAt := sc.rateAsset, sc.rateQuote, sc.foundQuote, sc.sources, sc.legs, sc.observedAt
+	if !sc.foundAsset {
 		return PriceSnapshot{}, nil, false, nil
 	}
 	// rate_usd[USD] is implicitly 1; the snapshot needn't carry a USD entry.
@@ -2014,6 +1989,40 @@ func (s *Server) tryFiatCrossRate(ctx context.Context, asset, quote canonical.As
 		PriceType:  PriceTypeReferenceRate,
 		ObservedAt: WireTime(observedAt),
 	}, sources, true, nil
+}
+
+// fxCrossScan is both sides of a live fiat cross as found in one snapshot.
+type fxCrossScan struct {
+	rateAsset, rateQuote   float64
+	foundAsset, foundQuote bool
+	sources                []string
+	legs                   []CurrencyEntry
+	observedAt             time.Time
+}
+
+// scanFXCrossLegs finds both sides in snap by linear scan: the slice is small (~110) and this is a last-resort fallback.
+// observedAt is pulled BACK to the older leg's UpdatedAt: the forex worker may be HOLDING a leg's last guarded rate, and the
+// publication time would claim freshness it lacks.
+func scanFXCrossLegs(snap *CurrenciesSnapshot, assetCode, quoteCode string) fxCrossScan {
+	out := fxCrossScan{observedAt: snap.PublishedAt}
+	for _, c := range snap.Currencies {
+		if c.Ticker == assetCode {
+			out.rateAsset, out.foundAsset = c.RateUSD, true
+			out.observedAt = olderNonZero(out.observedAt, c.UpdatedAt)
+			out.sources = appendFXSource(out.sources, fxSourceOf(c))
+			out.legs = append(out.legs, c)
+		}
+		if c.Ticker == quoteCode {
+			out.rateQuote, out.foundQuote = c.RateUSD, true
+			out.observedAt = olderNonZero(out.observedAt, c.UpdatedAt)
+			out.sources = appendFXSource(out.sources, fxSourceOf(c))
+			out.legs = append(out.legs, c)
+		}
+		if out.foundAsset && out.foundQuote {
+			break
+		}
+	}
+	return out
 }
 
 // olderNonZero returns the earlier of a and b, ignoring a zero b.

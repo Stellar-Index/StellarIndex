@@ -346,29 +346,9 @@ func (w *Worker) refreshOnce(ctx context.Context) {
 		obs.ExternalFXStandbyActive.Set(1)
 	}
 
-	names, err := w.primary.CurrencyNames(ctx)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return
-		}
-		// Names are static labels: losing them must not cost a refresh whose rates we already
-		// have, which matters most when the primary is down. Reuse the last snapshot's names.
-		if prev := w.cache.Latest(); prev != nil && len(prev.Currencies) > 0 {
-			names = make(map[string]string, len(prev.Currencies))
-			for _, c := range prev.Currencies {
-				if c.Name != "" {
-					names[c.Ticker] = c.Name
-				}
-			}
-			w.logger.Warn("forex: names fetch failed — reusing last known names",
-				"err", err, "names", len(names))
-		} else {
-			// Cold start: buildSnapshot drops unnamed codes and fetchHistory only walks named
-			// ones, so an empty map would install nothing. Label rates by ticker until names return.
-			names = tickerNames(rates)
-			w.logger.Warn("forex: names fetch failed and no cached names — labelling rates by ticker",
-				"err", err, "currencies", len(names))
-		}
+	names, ok := w.currencyNames(ctx, rates)
+	if !ok {
+		return
 	}
 
 	// History is re-fetched once a day. It is the RAW series, private to the worker: the heal and
@@ -1043,6 +1023,36 @@ func (w *Worker) fetchHistory(ctx context.Context, names map[string]string, late
 }
 
 // tickerNames labels each rate code with its upper-cased ticker, the last-resort display name.
+// currencyNames is the primary's currency names, or a fallback when that fetch fails; ok is false only when ctx was cancelled.
+func (w *Worker) currencyNames(ctx context.Context, rates map[string]float64) (map[string]string, bool) {
+	names, err := w.primary.CurrencyNames(ctx)
+	if err == nil {
+		return names, true
+	}
+	if errors.Is(err, context.Canceled) {
+		return nil, false
+	}
+	// Names are static labels: losing them must not cost a refresh whose rates we already
+	// have, which matters most when the primary is down. Reuse the last snapshot's names.
+	if prev := w.cache.Latest(); prev != nil && len(prev.Currencies) > 0 {
+		names = make(map[string]string, len(prev.Currencies))
+		for _, c := range prev.Currencies {
+			if c.Name != "" {
+				names[c.Ticker] = c.Name
+			}
+		}
+		w.logger.Warn("forex: names fetch failed — reusing last known names",
+			"err", err, "names", len(names))
+		return names, true
+	}
+	// Cold start: buildSnapshot drops unnamed codes and fetchHistory only walks named
+	// ones, so an empty map would install nothing. Label rates by ticker until names return.
+	names = tickerNames(rates)
+	w.logger.Warn("forex: names fetch failed and no cached names — labelling rates by ticker",
+		"err", err, "currencies", len(names))
+	return names, true
+}
+
 func tickerNames(rates map[string]float64) map[string]string {
 	out := make(map[string]string, len(rates))
 	for code := range rates {

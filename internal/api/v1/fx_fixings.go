@@ -150,7 +150,7 @@ const fxTipRefreshAfter = timescale.FXFixingIngestSlack / 2
 // tipBind binds the tip's legs at now: memory holds every row committed by L, so it answers only while now − L ≤
 // FXFixingIngestSlack, and a row committed at C is served by every tip read at or after C + FXFixingIngestSlack.
 func (c *fxFixingCache) tipBind(ctx context.Context, p timescale.FXReadPolicy, tickers []string, now time.Time) (map[string]timescale.FXFixingBinding, error) {
-	if out, ok := c.tipFromMemory(p, tickers, now); ok {
+	if out, ok := c.tipFromMemory(p, tickers, now); ok { //nolint:contextcheck // the refresh it may start must outlive this request
 		return out, nil
 	}
 	return c.bind(ctx, p, tickers, now.Add(timescale.FXFixingLag))

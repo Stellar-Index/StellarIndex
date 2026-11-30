@@ -192,6 +192,20 @@ func (s *Server) servesPubnetReference() bool {
 	return s.Network != sourcenet.Testnet && s.Network != sourcenet.Futurenet
 }
 
+// listsSource reports whether /v1/sources lists the registry entry name under classFilter.
+func (s *Server) listsSource(name string, md external.Metadata, classFilter string, dailyFX bool) bool {
+	if classFilter != "" && string(md.Class) != classFilter {
+		return false
+	}
+	// The daily FX primary's labels serve nothing before forex.switch_at, so they are listed only from it.
+	if !dailyFX && timescale.FXDailySource(name) {
+		return false
+	}
+	// The registry is compiled in for every network; a test net must not list pubnet-only venues it never ingests.
+	ok, _ := sourcenet.Applicable(name, s.Network)
+	return ok
+}
+
 // handleSources serves GET /v1/sources: the static external.Registry scoped to the network (sourcenet.Applicable), sorted by name for
 // CDN-cacheable output; unknown `class` is a 400.
 // `include_in_vwap=false` is intentional policy (aggregator/oracle/authority-sanity classes), not a missing connector.
@@ -273,16 +287,7 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) { //nolin
 	out := make([]Source, 0, len(external.Registry))
 	dailyFX := s.fxFixings != nil && s.fxFixings.currentPolicy().Active()
 	for name, md := range external.Registry {
-		if classFilter != "" && string(md.Class) != classFilter {
-			continue
-		}
-		// The daily FX primary's labels serve nothing before forex.switch_at, so they are listed only from it.
-		if !dailyFX && timescale.FXDailySource(name) {
-			continue
-		}
-		// The registry is compiled in for every network; a test net must
-		// not list pubnet-only venues it never ingests.
-		if ok, _ := sourcenet.Applicable(name, s.Network); !ok {
+		if !s.listsSource(name, md, classFilter, dailyFX) {
 			continue
 		}
 		st := statsBySource[name]
