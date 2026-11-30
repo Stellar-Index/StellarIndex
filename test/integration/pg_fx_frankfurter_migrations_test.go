@@ -51,6 +51,17 @@ func TestMigrations0244To0248_FXDailyFoundation(t *testing.T) {
 	mustExec(t, ctx, db, `INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, binds_at, provider)
 		VALUES ('EUR', '1d', $1, $2, 0.91266, 'frankfurter', $2, 'ECB')`, daily, daily.Add(16*time.Hour))
 
+	for name, args := range map[string][3]time.Time{
+		"binds_at before bar_start (compressed chunk)": {old.Add(2 * time.Hour), old.Add(3 * time.Hour), old},
+		"binds_at past bar_end + 72h (new chunk)":      {daily.Add(24 * time.Hour), daily.Add(48 * time.Hour), daily.Add(121 * time.Hour)},
+		"bar longer than a day":                        {daily.Add(72 * time.Hour), daily.Add(120 * time.Hour), daily.Add(120 * time.Hour)},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO fx_fixings (ticker, grain, bar_start, bar_end, rate_usd, source, binds_at)
+			VALUES ('EUR', '1d', $1, $2, 0.9, 'frankfurter', $3)`, args[0], args[1], args[2]); err == nil || !strings.Contains(err.Error(), "check constraint") {
+			t.Errorf("%s: err = %v, want a check-constraint refusal", name, err)
+		}
+	}
+	requireCompressedFXChunks(t, ctx, db, 1, "after the CHECK refusals")
 	requireFXPolicyCoversKnownFiat(t, ctx, db)
 	requireFXPegExact(t, ctx, db, "KYD", "5/6")
 	requireFXPegExact(t, ctx, db, "XPF", "50000/419")
@@ -137,8 +148,17 @@ func requireFXPolicyCoversKnownFiat(t *testing.T, ctx context.Context, db *sql.D
 	if len(kinds) != len(canonical.KnownFiatCodes())-1 {
 		t.Errorf("policy covers %d tickers, want the %d known fiat codes but USD", len(kinds), len(canonical.KnownFiatCodes())-1)
 	}
-	if kinds["JMD"] != "withhold" || kinds["EUR"] != "provider" || kinds["SAR"] != "peg" {
-		t.Errorf("JMD/EUR/SAR policy = %s/%s/%s, want withhold/provider/peg", kinds["JMD"], kinds["EUR"], kinds["SAR"])
+	if kinds["JMD"] != "withhold" || kinds["CUP"] != "withhold" || kinds["EUR"] != "provider" || kinds["SAR"] != "peg" {
+		t.Errorf("JMD/CUP/EUR/SAR policy = %s/%s/%s/%s, want withhold/withhold/provider/peg", kinds["JMD"], kinds["CUP"], kinds["EUR"], kinds["SAR"])
+	}
+	pegs := 0
+	for _, k := range kinds {
+		if k == "peg" {
+			pegs++
+		}
+	}
+	if pegs != 22 {
+		t.Errorf("%d pegged tickers, want 22", pegs)
 	}
 }
 

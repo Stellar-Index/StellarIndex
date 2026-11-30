@@ -15,8 +15,14 @@
 -- the catalog update only, under lock_timeout so the forex worker's insert
 -- fails the migration instead of queueing behind it. The previous binary
 -- neither reads nor writes either column: its inserts get NULL, which
--- selects exactly as before. No CHECK is added, because a constraint on a
--- compressed hypertable would validate every compressed row.
+-- selects exactly as before.
+--
+-- Two CHECKs hold the shape the binding query's redundant bar_start and
+-- bar_end bounds rely on: binds_at within [bar_start, bar_end + 72 hours]
+-- (the longest settle_hours) and a bar of at most one day. They are NOT
+-- VALID: new rows in every chunk are checked, existing rows (all NULL
+-- binds_at, 1h or 1d bars) are not scanned, and compressed chunks stay
+-- compressed (TimescaleDB 2.26). Every released writer's rows satisfy them.
 
 BEGIN;
 
@@ -25,6 +31,12 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE fx_fixings
     ADD COLUMN IF NOT EXISTS binds_at timestamptz,
     ADD COLUMN IF NOT EXISTS provider text;
+
+ALTER TABLE fx_fixings ADD CONSTRAINT fx_fixings_binds_at_window  -- migration-compat:ok released writers leave binds_at NULL
+    CHECK (binds_at IS NULL OR (binds_at >= bar_start AND binds_at <= bar_end + interval '72 hours')) NOT VALID;
+
+ALTER TABLE fx_fixings ADD CONSTRAINT fx_fixings_bar_at_most_a_day  -- migration-compat:ok released writers insert only 1h and 1d bars
+    CHECK (bar_end <= bar_start + interval '1 day') NOT VALID;
 
 COMMENT ON COLUMN fx_fixings.binds_at IS
     'Earliest instant the fixing may bind; NULL = bar_end. Selection orders by '

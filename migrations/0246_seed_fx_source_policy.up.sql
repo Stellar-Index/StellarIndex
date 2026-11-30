@@ -11,15 +11,16 @@
 --                  1.60075 midpoint, not 1.6) do not match and stay on
 --                  the blend.
 --   withhold     — JMD (BOJA's counter rate and the blend differ by about
---                  2.8%) and the withdrawn codes absent from the provider's
---                  current currency list.
+--                  2.8%), CUP (more than one official rate) and the
+--                  withdrawn codes absent from the provider's current
+--                  currency list.
 --   blend        — everything else; DOP and DZD flagged disputed.
 --
 -- Dual-rate currencies carry rate_kind official_dual_rate: the rate is the
 -- official one, not the parallel market's.
 -- effective_from is 1999-01-01 (the start of the re-derived history) except
 -- where a peg began later: SVC 2001-01-01, TMT 2009-01-01 at 2.85 then
--- 2015-01-01 at 3.5, CUP 2021-01-01. Before its first row a ticker has no
+-- 2015-01-01 at 3.5. Before its first row a ticker has no
 -- policy, so its rate is withheld.
 -- Lock: inserts into 0245's empty table only. Old-binary-safe (rule 9).
 
@@ -85,8 +86,6 @@ INSERT INTO fx_source_policy (ticker, effective_from, kind, peg_anchor, peg_tick
      'Central Bank of Turkmenistan: the manat redenominated as TMT on 2009-01-01 at the official 2.85 TMT per USD'),
     ('TMT', '2015-01-01 00:00:00+00', 'peg', 'USD', 3.5, 1, '{CBR,CBU,BIS,INFOREURO}', 'official_dual_rate', 0,
      'Central Bank of Turkmenistan official rate 3.5 TMT per USD from 2015-01-01; CBR, CBU, BIS and INFOREURO (Frankfurter providers) publish 3.5'),
-    ('CUP', '2021-01-01 00:00:00+00', 'peg', 'USD', 24, 1, '{CBR,CBU,INFOREURO,HMRC}', 'official_dual_rate', 0,
-     'Banco Central de Cuba official rate 24 CUP per USD from the 2021-01-01 monetary unification; CBR, CBU, INFOREURO and HMRC (Frankfurter providers) publish 24; BCC''s other series is the informal market rate'),
     ('BAM', '1999-01-01 00:00:00+00', 'peg', 'EUR', 1.95583, 1, '{CBBH,NBS}', 'peg', 0,
      'Central Bank of Bosnia and Herzegovina (Frankfurter provider CBBH, home) middle rate holds 1.95583 BAM per EUR; NBS agrees'),
     ('XPF', '1999-01-01 00:00:00+00', 'peg', 'EUR', 1000, 8.38, '{BDI}', 'peg', 0,
@@ -131,7 +130,10 @@ SELECT t, TIMESTAMPTZ '1999-01-01 00:00:00+00', 'blend', 'reference', 24,
 INSERT INTO fx_source_policy (ticker, effective_from, kind, settle_hours, citation, note) VALUES
     ('JMD', '1999-01-01 00:00:00+00', 'withhold', 0,
      'Bank of Jamaica counter rate (Frankfurter provider BOJA) and the Frankfurter blend differ by about 2.8%',
-     'Withheld until a BOJA series is chosen as the official rate.');
+     'Withheld until a BOJA series is chosen as the official rate.'),
+    ('CUP', '1999-01-01 00:00:00+00', 'withhold', 0,
+     'Banco Central de Cuba publishes more than one official rate (24 CUP per USD since the 2021 unification, 120 since 2022, and a floating segment)',
+     'Withheld until one official series is chosen.');
 
 INSERT INTO fx_source_policy (ticker, effective_from, kind, settle_hours, citation)
 SELECT t, TIMESTAMPTZ '1999-01-01 00:00:00+00', 'withhold', 0,

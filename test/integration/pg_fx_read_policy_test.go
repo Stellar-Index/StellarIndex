@@ -325,7 +325,7 @@ func TestOpsFXStore_FollowsForexPrimary(t *testing.T) {
 }
 
 // TestHistoryFromECB_SeededPegsStartWhenTheyBegan: under the seeded policy a peg's history exists only inside its rows'
-// windows: no TMT before its 2009 redenomination, 2.85 until 2015 and 3.5 after; no CUP before 2021, no SVC before 2001.
+// windows: no TMT before its 2009 redenomination, 2.85 until 2015 and 3.5 after; no SVC before 2001; CUP withheld at every date.
 func TestHistoryFromECB_SeededPegsStartWhenTheyBegan(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -344,7 +344,7 @@ func TestHistoryFromECB_SeededPegsStartWhenTheyBegan(t *testing.T) {
 	}
 	want := map[string]string{
 		"TMT 2000-06-01": "", "TMT 2008-06-02": "", "TMT 2012-06-01": "2.85", "TMT 2016-06-01": "3.5",
-		"CUP 2016-06-01": "", "CUP 2022-06-01": "24", "SVC 2000-06-01": "", "SVC 2012-06-01": "8.75",
+		"CUP 2016-06-01": "", "CUP 2022-06-01": "", "SVC 2000-06-01": "", "SVC 2012-06-01": "8.75",
 		"SAR 2000-06-01": "3.75",
 	}
 	for k, w := range want {

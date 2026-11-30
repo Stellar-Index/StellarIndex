@@ -7,6 +7,8 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE fx_fixings
+    DROP CONSTRAINT IF EXISTS fx_fixings_bar_at_most_a_day,
+    DROP CONSTRAINT IF EXISTS fx_fixings_binds_at_window,
     DROP COLUMN IF EXISTS provider,
     DROP COLUMN IF EXISTS binds_at;
 
