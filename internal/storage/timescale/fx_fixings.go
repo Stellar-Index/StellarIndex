@@ -21,7 +21,7 @@ type FXFixing struct {
 	Source     string
 	Generation int64
 	BindsAt    time.Time // zero = NULL: binds from BarEnd ([FXFixing.Effective])
-	Provider   string    // the contributor of a provider-series row; "" = NULL
+	Provider   string    // the provider-series row's contributor, or a cross peg's anchor's; "" = NULL
 }
 
 // fx_fixings grains.
