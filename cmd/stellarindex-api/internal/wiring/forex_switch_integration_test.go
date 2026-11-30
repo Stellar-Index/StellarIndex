@@ -131,6 +131,20 @@ func TestForexSwitch_InProcessEqualsRestart(t *testing.T) {
 	if early, err := store.FXFixingAtOrBeforeUnder(ctx, daily, []string{"EUR"}, switchAt.Add(-time.Minute), 124*time.Hour); err != nil || early["EUR"].Source == forex.FrankfurterSource {
 		t.Errorf("a bucket ending before switch_at binds %+v (err %v), want no staged row", early["EUR"], err)
 	}
+	// Buckets minutes and 3h after the switch bind the staged row; a ticker with no daily row binds nothing (withheld), never the
+	// old feed's rate.
+	for _, after := range []time.Duration{5 * time.Minute, 3 * time.Hour} {
+		got, err := store.FXFixingAtOrBeforeUnder(ctx, daily, []string{"EUR", "JMD"}, switchAt.Add(after), 124*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := got["EUR"]; b.Source != forex.FrankfurterSource || b.RateUSD != "0.91" {
+			t.Errorf("switch+%v: EUR binds %+v, want the staged ECB row", after, b)
+		}
+		if b, ok := got["JMD"]; ok {
+			t.Errorf("switch+%v: JMD binds %+v, want none", after, b)
+		}
+	}
 
 	after := waitFor("the switched refresh", func(m map[string]forex.Currency) bool { return m["EUR"].Source == forex.FrankfurterSource })
 	if c, ok := after["JMD"]; ok {
