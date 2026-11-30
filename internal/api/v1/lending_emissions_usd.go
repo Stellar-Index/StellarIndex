@@ -53,12 +53,9 @@ func (s *Server) emissionTokenPrice(ctx context.Context, protocol, token string,
 	if reason != "" {
 		return kpiTokenPrice{reason: reason}
 	}
-	var flags Flags
-	tok, _ := s.readProtocolToken(ctx, ticker, &flags)
+	tok, _ := s.readProtocolToken(ctx, ticker)
 	p := protocolTokenPrice(tok, lakeDecimals)
-	if p.reason == "" {
-		p.stale = s.kpiPriceStale(ctx, tok, flags.Stale)
-	}
+	p.stale = p.reason == "" && tok.PriceStale
 	return p
 }
 

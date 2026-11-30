@@ -65,15 +65,14 @@ func (s *Server) kpiTokenPrice(ctx context.Context, ticker string) kpiTokenPrice
 	if !known || s.VerifiedCurrencies == nil {
 		return kpiTokenPrice{reason: kpiUSDUnitUnpriceable}
 	}
-	var flags Flags
-	tok, _ := s.readProtocolToken(ctx, ticker, &flags)
+	tok, _ := s.readProtocolToken(ctx, ticker)
 	switch {
 	case tok == nil || tok.PriceUSD == nil, tok.ThinMarket: // a thin price is display-only and values no KPI
 		return kpiTokenPrice{reason: kpiUSDUnpriced}
 	case tok.Decimals <= 0:
 		return kpiTokenPrice{reason: kpiUSDDecimalsUnknown}
 	}
-	return kpiTokenPrice{price: *tok.PriceUSD, decimals: tok.Decimals, stale: s.kpiPriceStale(ctx, tok, flags.Stale)}
+	return kpiTokenPrice{price: *tok.PriceUSD, decimals: tok.Decimals, stale: tok.PriceStale}
 }
 
 // kpiPriceStale is the price reader's own verdict on the price the asset route served. The asset envelope's stale flag also covers

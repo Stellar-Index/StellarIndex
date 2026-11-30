@@ -230,8 +230,7 @@ func TestReadProtocolToken_CarriesPriceBasis(t *testing.T) {
 	s := capTestServer(withheldUSDReader{}, capTestSupply())
 	s.VerifiedCurrencies = cat
 	s.AssetsReader = &truthAssetsReader{byID: map[string]timescale.AssetRow{}} // no catalogue row: the transitive step prices
-	var flags Flags
-	tok, reason := s.readProtocolToken(context.Background(), "BLND", &flags)
+	tok, reason := s.readProtocolToken(context.Background(), "BLND")
 	if tok == nil || reason != "" {
 		t.Fatalf("token = %+v reason = %q, want a read", tok, reason)
 	}

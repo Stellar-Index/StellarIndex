@@ -152,6 +152,22 @@ describe('LendingProtocolStats', () => {
     expect(blnt.getAllByText('—').length).toBeGreaterThanOrEqual(3);
   });
 
+  it('marks a stale token price and its market cap on the token, not the totals', async () => {
+    const rows = structuredClone(ROWS);
+    Object.assign(rows[0].token, { price_stale: true });
+    vi.mocked(apiGet).mockResolvedValue({ data: rows });
+    renderBoth();
+    const blend = within(await screen.findByTestId('blend'));
+    await waitFor(() =>
+      expect(blend.getAllByText('stale price')).toHaveLength(2),
+    );
+    for (const mark of blend.getAllByText('stale price'))
+      expect(mark).toHaveAttribute('title', expect.stringMatching(/no total/));
+    expect(
+      within(screen.getByTestId('blnt')).queryByText('stale price'),
+    ).toBeNull();
+  });
+
   it('shows an error state when the read fails', async () => {
     vi.mocked(apiGet).mockRejectedValue(new Error('boom'));
     renderBoth();

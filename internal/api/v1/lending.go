@@ -214,6 +214,8 @@ func (s *Server) attachLendingSummaries(rows []LendingPool, vintage *dataVintage
 	if s.Explorer == nil {
 		return false
 	}
+	var prices priceTally
+	defer func() { flags.Stale = flags.Stale || prices.allStale() }()
 	for i := range rows {
 		pool := rows[i].Pool
 		if s.lendingSummaryFailedRecently(pool) && !s.lendingReserves.filled(pool) {
@@ -228,8 +230,9 @@ func (s *Server) attachLendingSummaries(rows []LendingPool, vintage *dataVintage
 		rows[i].Summary = summarizeReserves(res.view)
 		rows[i].Name = poolName(res.instance)
 		vintage.note(at)
-		flags.Stale = flags.Stale || res.flags.Stale || cacheStale
+		flags.Stale = flags.Stale || res.lakeStale || cacheStale
 		flags.Degraded = flags.Degraded || res.flags.Degraded
+		prices.addReserves(res.view.Reserves)
 	}
 	return pending
 }
@@ -472,12 +475,14 @@ const lendingReservesMaxEntries = 256
 // poolReserves is one built GET /v1/lending/pools/{pool}/reserves body and its flags, cached per pool.
 type poolReserves struct {
 	view  LendingPoolReservesView
-	flags Flags // Stale is the lake's freshness only; a stale reserve price is pricesStale
+	flags Flags // Stale is the lake's freshness, or every valued row resting on a stale price
 	// pricesStale: a row's USD values rest on a stale price; every total leaves that row out.
 	pricesStale bool
-	states      []clickhouse.BlendReserveState // the raw reserve state behind view, for account earnings
-	version     blend.PoolVersion              // PoolVersionUnknown for a BLNT pool
-	instance    *clickhouse.PoolInstance       // nil when the instance is unread
+	// lakeStale is the lake's freshness alone: a response over many pools judges its prices across all of them.
+	lakeStale bool
+	states    []clickhouse.BlendReserveState // the raw reserve state behind view, for account earnings
+	version   blend.PoolVersion              // PoolVersionUnknown for a BLNT pool
+	instance  *clickhouse.PoolInstance       // nil when the instance is unread
 }
 
 // lendingStageErr names the read that failed, so the handler maps it as it did before the cache.
@@ -542,14 +547,14 @@ func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserv
 	// read is fresh to, and flip `flags.stale` when the sink is wedged —
 	// same disclosure the sibling /v1/pools/reserves + account-state
 	// reads carry.
-	wmLedger, stale, _ := s.lakeWatermark(ctx)
+	wmLedger, lakeStale, _ := s.lakeWatermark(ctx)
 	out.AsOfLedger = wmLedger
 	// Every valued reserve at a stale price: the pool's valuation as a whole is old, e.g. the price pipeline stopped.
-	stale = stale || allStale
+	stale := lakeStale || allStale
 	// A reserve left unvalued by a failed price read is a degraded answer, not a complete one.
 	priceUnread := slices.ContainsFunc(views, func(v ReserveView) bool { return v.usdExclusion == exclusionPriceReadFailed })
 	return poolReserves{
-		view: out, flags: Flags{Stale: stale, Degraded: pr.configsFailed || priceUnread}, pricesStale: anyStale,
+		view: out, flags: Flags{Stale: stale, Degraded: pr.configsFailed || priceUnread}, pricesStale: anyStale, lakeStale: lakeStale,
 		states: states, version: version, instance: pr.state.Instance,
 	}, nil
 }
@@ -557,19 +562,40 @@ func (s *Server) buildPoolReserves(ctx context.Context, pool string) (poolReserv
 // excludeStalePrices drops each stale-priced row's contribution from suppliedUSD; the row keeps its price_stale estimate.
 // all is true when at least one row is valued and every valued row is stale-priced.
 func excludeStalePrices(views []ReserveView, suppliedUSD []*big.Rat) (anyStale, all bool) {
-	valued, stale := 0, 0
+	var t priceTally
 	for i, rv := range views {
 		if rv.PriceUSD == nil {
 			continue
 		}
-		valued++
+		t.add(rv.PriceStale)
 		if rv.PriceStale {
-			stale++
 			suppliedUSD[i] = nil
 		}
 	}
-	return stale > 0, stale > 0 && stale == valued
+	return t.stale > 0, t.allStale()
 }
+
+// priceTally counts the prices a response serves and how many are stale. One stale price is disclosed on what it values;
+// flags.stale is raised only when every price is stale.
+type priceTally struct{ valued, stale int }
+
+func (t *priceTally) add(stale bool) {
+	t.valued++
+	if stale {
+		t.stale++
+	}
+}
+
+// addReserves counts each priced row of a reserves view.
+func (t *priceTally) addReserves(rows []ReserveView) {
+	for _, rv := range rows {
+		if rv.PriceUSD != nil {
+			t.add(rv.PriceStale)
+		}
+	}
+}
+
+func (t priceTally) allStale() bool { return t.stale > 0 && t.stale == t.valued }
 
 // valuesStale reports whether a USD value read from a reserve row rests on old data or on a stale price.
 func (r poolReserves) valuesStale() bool { return r.flags.Stale || r.pricesStale }

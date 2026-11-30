@@ -3735,10 +3735,11 @@ paths:
 
         A failed BLNT read serves the Blend rows alone with
         `flags.truncated: true`: the list is then a lower bound.
-        `flags.stale` carries a used reserves view's `flags.stale` (a
-        stale lake watermark, or every valued reserve stale-priced) or
-        a cached copy past its bound; a stale price on some reserves
-        only leaves them out of `summary` instead.
+        `flags.stale` is set by a used reserves view's stale lake
+        watermark, a cached copy past its bound, or every valued reserve
+        across the listed pools stale-priced; a stale price on some
+        reserves, even every reserve of one pool, only leaves them out
+        of that pool's `summary` instead.
       responses:
         "200":
           description: Array of LendingPool rows.
@@ -3828,7 +3829,10 @@ paths:
         and `price_stale` are derived. A row's `price_stale` marks its
         USD values as a display-only estimate: it ranks as unpriced
         under `sort=supplied_usd`, and it raises `flags.stale` only
-        when every valued reserve of its pool is stale-priced.
+        when every valued row in the response is stale-priced. A stale
+        emission-token price behind a served `emissions_apr` or net
+        yield also sets `flags.stale`: those figures carry no per-row
+        marker.
 
         Rows are INCLUDED but marked `obtainable: false` when their APR
         is not a yield a new position can earn or pay: the pool is not
@@ -4395,7 +4399,10 @@ paths:
         from a market below the substance floor is served with
         `thin_market: true` and its `substance` evidence, display-only;
         no market cap or emission value derives from it. A token missing
-        from the catalogue is null and named in `excluded`.
+        from the catalogue is null and named in `excluded`. A token price
+        the price reader holds as stale is served with `price_stale: true`
+        on the token, which covers its `market_cap_usd` too; no total in
+        this response uses it.
 
         The USD totals are exact decimal sums over every pool
         `/v1/lending/pools` lists (a pool on both the Blend and BLNT
@@ -4403,10 +4410,13 @@ paths:
         `/v1/lending/pools/{pool}/reserves` serves, so they cannot
         disagree with it. A reserve counts only when it carries both
         `supplied_usd` and `borrowed_usd` at a fresh price; one with
-        `price_stale` is named in `excluded` as `price_stale` and sets
-        `flags.stale` only when every valued reserve of its pool is
-        stale-priced; the totals are then null when nothing else is
-        left, with `lower_bound` set. `available_usd` is supplied
+        `price_stale` is named in `excluded` as `price_stale`; the totals
+        are then null when nothing else is left, with `lower_bound` set.
+        `flags.stale` is set when a pool's lake read or the cached body
+        is past its freshness bound, or when every price the response
+        serves (reserves, valued backstop entries, protocol tokens) is
+        stale; one stale price is disclosed only on the object it
+        values. `available_usd` is supplied
         minus borrowed over those reserves: the liquidity the pools still
         hold. `backstop` sums each pool's backstop tier balances per
         backstop token, in that token's base units.
@@ -4415,7 +4425,11 @@ paths:
         A `pool_list`, `pool` or `reserve` exclusion makes the USD totals
         floors and sets `lower_bound`; a `backstop` exclusion (including
         every Blend V1 pool, which has no backstop read) makes the
-        `backstop` sums floors and sets `backstop_lower_bound` only. The
+        `backstop` sums floors and sets `backstop_lower_bound` only,
+        except a `backstop` exclusion naming a token in `asset` with
+        `price_stale`: that entry keeps its `tokens_usd` marked
+        `price_stale`, is left out of `backstop_total_usd` (setting
+        `backstop_usd_lower_bound`), and the token sums stay whole. The
         response is sent `Cache-Control: no-store` only when a read failed
         (`pool_list_read_failed`, a `pool` read failure or timeout,
         `price_read_failed`, `backstop_read_failed`,
@@ -4479,6 +4493,7 @@ paths:
                                 issuer:             { type: string }
                                 decimals:           { type: integer }
                                 price_usd:          { type: [string, "null"], description: "USD per whole token, as `/v1/assets/{asset_id}` `price_usd`; null when unpriced." }
+                                price_stale:        { type: boolean, description: "Present and true when the price reader holds `price_usd` as stale; `market_cap_usd` rests on the same price. It does not set `flags.stale`. Omitted otherwise." }
                                 price_basis:        { type: string, enum: [global_market, declared_peg, transitive], description: "As `/v1/assets/{asset_id}` `price_basis`: present only when `price_usd` is not a direct market observation." }
                                 circulating_supply: { type: [string, "null"], description: Base units; null when no supply snapshot. }
                                 total_supply:       { type: [string, "null"], description: Base units; null when no supply snapshot. }
@@ -4502,15 +4517,15 @@ paths:
                                   backstop_token: { type: string, description: Backstop token contract C-strkey. }
                                   tokens:         { type: string, description: "Backstop deposits across the protocol's pools, base units of `backstop_token`." }
                                   tokens_usd:     { type: [string, "null"], description: "`tokens` at the token's CURRENT price and decimals (the reserve valuation path), 2-dp; null with `usd_reason` when it cannot be valued exactly." }
-                                  price_stale:    { type: boolean, description: "True when the price behind `tokens_usd` is past its freshness window." }
+                                  price_stale:    { type: boolean, description: "True when the price behind `tokens_usd` is past its freshness window: `tokens_usd` is then a display-only estimate that `backstop_total_usd` leaves out, named in `excluded` (kind `backstop`, `asset` the token, reason `price_stale`)." }
                                   usd_reason:
                                     type: [string, "null"]
                                     enum: [lp_share_unvalued, unpriced, withheld, decimals_unknown, price_scale_mismatch, balance_unavailable, token_unknown, negative_amount, price_read_failed, null]
                                     description: "Why `tokens_usd` is null. `lp_share_unvalued`: the token is a Comet LP share (Blend's BLND:USDC backstop token, or a BLNT `BlntUsdc`/`BlntXlm` tier's), which has no valuation here. `token_unknown`: the tiers summed in this token name no plain-token asset kind (`Usdc` or `Xlm`), so it is withheld. `withheld`: a pricing gate (scam issuer, thin market) refused the token's price. `price_read_failed`: a price, issuer or decimals read failed, so the response is also degraded."
                             lower_bound:          { type: boolean, description: "True when a `pool_list`, `pool` or `reserve` exclusion leaves something out of the USD totals, which are then floors." }
                             backstop_lower_bound: { type: boolean, description: "True when a `backstop` exclusion leaves a pool's deposits out of the `backstop` sums, which are then floors." }
-                            backstop_total_usd:   { type: [string, "null"], description: "Sum of the `backstop` entries' `tokens_usd`; null when none is valued." }
-                            backstop_usd_lower_bound: { type: boolean, description: "True when `backstop_total_usd` leaves out an unvalued `backstop` entry or a pool's backstop (`backstop_lower_bound`); the total is then a floor." }
+                            backstop_total_usd:   { type: [string, "null"], description: "Sum of the `backstop` entries' `tokens_usd` at fresh prices; null when none is so valued." }
+                            backstop_usd_lower_bound: { type: boolean, description: "True when `backstop_total_usd` leaves out an unvalued or stale-priced `backstop` entry or a pool's backstop (`backstop_lower_bound`); the total is then a floor." }
                             excluded:
                               type: array
                               description: "Kinds `pool_list`, `pool`, `reserve`, `backstop` and `token`; `supply` and `borrow` are an account's earnings legs."
@@ -19314,7 +19329,7 @@ components:
       properties:
         kind:   { type: string, enum: [pool_list, pool, reserve, backstop, token, supply, borrow] }
         pool:   { type: [string, "null"] }
-        asset:  { type: [string, "null"], description: "Reserve token C-strkey for a `reserve`, `supply` or `borrow` exclusion; the backstop token for an account's `backstop` leg; the ticker for a `token` exclusion." }
+        asset:  { type: [string, "null"], description: "Reserve token C-strkey for a `reserve`, `supply` or `borrow` exclusion; the backstop token for an account's `backstop` leg, and for a protocol `backstop` entry left out of `backstop_total_usd` as `price_stale`; the ticker for a `token` exclusion." }
         reason:
           type: string
           description: "For a `reserve` with no servable state: `decode_failed` when the lake holds its entry, live or TTL-archived, but it did not decode (the response is also degraded), `not_captured` when the lake holds no entry for it. A TTL-archived entry that decodes is served from its last write, marked `archived`, and counted. `no_decoded_reserve_state` and `reserve_archived` are no longer emitted; kept for compatibility. For a decoded reserve: `no_usd_value` when its token has no USD price or established decimals, `withheld` when a price gate (thin market, scam-flagged issuer) refused its price, `price_read_failed` when a read on the price chain failed (the response is also degraded), `price_stale` when its price is past its freshness window (its own row still shows that value with `price_stale: true`)."
