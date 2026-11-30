@@ -27,6 +27,8 @@ import (
 type TradeChunk struct {
 	Schema string
 	Name   string
+	// Hypertable is the chunk's parent, which each attempt locks first; "" is `trades`.
+	Hypertable string
 	// [RangeStart, RangeEnd) is the chunk's time slice, UTC.
 	RangeStart time.Time
 	RangeEnd   time.Time
@@ -80,6 +82,7 @@ func (s *Store) chunksInRange(ctx context.Context, table, query string, from, to
 			return nil, fmt.Errorf("timescale: scan %s chunk: %w", table, err)
 		}
 		c.RangeStart, c.RangeEnd = c.RangeStart.UTC(), c.RangeEnd.UTC()
+		c.Hypertable = table
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -371,17 +374,21 @@ func (t *lockTally) drain(ctx context.Context, d time.Duration) error {
 	return err
 }
 
-// chunkLockAttempt is one attempt: BEGIN, bound lock requests, LOCK TABLE (AccessShare on `trades`, then Exclusive on the chunk, the order
-// both functions use), run, COMMIT. `SET LOCAL` unwinds on error; a session `SET` would outlive the call on a pooled connection.
+// chunkLockAttempt is one attempt: BEGIN, bound lock requests, LOCK TABLE (AccessShare on the hypertable, then Exclusive on the chunk, the
+// order both functions use), run, COMMIT. `SET LOCAL` unwinds on error; a session `SET` would outlive the call on a pooled connection.
 func (s *Store) chunkLockAttempt(ctx context.Context, clk lockClock, wait time.Duration, query string, c TradeChunk) (stmtElapsed time.Duration, inStatement bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	parent := c.Hypertable
+	if parent == "" {
+		parent = "trades"
+	}
 	for _, q := range []string{
 		fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", wait.Milliseconds()),
-		"LOCK TABLE ONLY trades IN ACCESS SHARE MODE",
+		"LOCK TABLE ONLY " + parent + " IN ACCESS SHARE MODE", // a code constant from chunksInRange's callers, never input // a code constant from chunksInRange's callers, never input
 		fmt.Sprintf("LOCK TABLE ONLY %s IN EXCLUSIVE MODE", pgx.Identifier{c.Schema, c.Name}.Sanitize()),
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
