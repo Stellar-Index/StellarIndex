@@ -1250,15 +1250,6 @@ func (s *Server) middlewareStack() []stackEntry {
 // Uptime returns how long this server has been running.
 func (s *Server) Uptime() time.Duration { return time.Since(s.started) }
 
-// proxyForwardHeaders are the headers a reverse proxy adds for a remote client. Their PRESENCE
-// is the signal, not their value; a direct local scrape sets none.
-var proxyForwardHeaders = []string{
-	"X-Forwarded-For",
-	"X-Forwarded-Host",
-	"X-Real-Ip",
-	"Forwarded",
-}
-
 // loopbackOnly returns 404 unless the request is a local, un-proxied scrape (for /metrics). Requires loopback RemoteAddr AND no
 // forwarding header, since a misconfigured Caddy presents loopback for public traffic. 404 not 403, which would confirm the route
 // exists.
@@ -1273,7 +1264,7 @@ func loopbackOnly(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		for _, h := range proxyForwardHeaders {
+		for _, h := range middleware.ProxyForwardHeaders {
 			if len(r.Header.Values(h)) > 0 {
 				http.NotFound(w, r)
 				return

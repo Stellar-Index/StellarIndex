@@ -6,7 +6,6 @@ package main
 import (
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -34,8 +33,9 @@ func TestSelfPrewarmPaths_CoversDetailAndExplorerListings(t *testing.T) {
 		t.Errorf("a pass over 2 assets is %d paths, want %d", len(got), want)
 	}
 	for _, p := range got {
-		if strings.HasPrefix(p, "/v1/pools") {
-			t.Errorf("the recurring pass warms %q, a one-shot build read", p)
+		// It also runs beside the one-shot warm, which keeps to two markets-cache fills: a fill-backed read here would add a third.
+		if fillBacked(p) {
+			t.Errorf("the recurring pass warms %q, a fill-backed read", p)
 		}
 	}
 	for _, p := range explorerAssetListingPaths {
