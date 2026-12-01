@@ -39,7 +39,7 @@ type PhoenixPoolState struct {
 }
 
 // phoenixPoolStateQuery is the batched current-state lookup: a PK-prefix probe on (entry_type, key_xdr), 3 keys per curated pool. The
-// SETTINGS pins are guard rails (see ttlLivenessBatchQuery) so a planner shift fails this query loudly.
+// SETTINGS pins are guard rails (see ttlLivenessQuery) so a planner shift fails this query loudly.
 const phoenixPoolStateQuery = `SELECT key_xdr, ledger_seq, entry_xdr
 	FROM stellar.ledger_entries_current FINAL
 	WHERE entry_type = 'contract_data' AND key_xdr IN (?) AND entry_xdr != ''

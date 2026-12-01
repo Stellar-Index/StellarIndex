@@ -63,7 +63,7 @@ type PoolInstance struct {
 // out of ledger_entry_changes (ResData is rewritten on nearly every pool interaction). FINAL resolves versions ((ledger_seq << 32) |
 // intra_ledger_seq); a winning row with empty entry_xdr is a 'removed' change, filtered AFTER the collapse (else an older same-ledger
 // update resurrects it), hence optimize_move_to_prewhere_if_final = 0. Pre-intra_ledger_seq rows tie until re-derived. Archived
-// entries are marked by [archivedBlendEntries]; thread/memory pins: see ttlLivenessBatchQuery.
+// entries are marked by [archivedBlendEntries]; thread/memory pins: see ttlLivenessQuery.
 const blendReserveStateQuery = `SELECT key_xdr, entry_xdr
 	FROM stellar.ledger_entries_current FINAL
 	WHERE entry_type = 'contract_data' AND key_xdr IN (?) AND entry_xdr != ''

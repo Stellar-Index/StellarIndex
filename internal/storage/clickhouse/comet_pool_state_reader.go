@@ -38,7 +38,7 @@ type CometPoolState struct {
 }
 
 // cometPoolStateQuery is a batched PK-prefix probe on (entry_type, key_xdr), bounded to 2 candidate keys per curated pool. SETTINGS pins
-// per the shared guard-rail rationale (ttlLivenessBatchQuery).
+// per the shared guard-rail rationale (ttlLivenessQuery).
 const cometPoolStateQuery = `SELECT key_xdr, ledger_seq, entry_xdr
 	FROM stellar.ledger_entries_current FINAL
 	WHERE entry_type = 'contract_data' AND key_xdr IN (?) AND entry_xdr != ''
