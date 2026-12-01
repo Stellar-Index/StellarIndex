@@ -133,7 +133,8 @@ func (s *Server) readCoverageFloorBatch(
 	}
 	if err != nil {
 		obs.APICoverageFloorProbesTotal.WithLabelValues("error").Add(float64(len(missing)))
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// A driver can report the caller leaving as the server's cancellation (57014), not a context error.
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return coverageFloorBatchResult{}
 		}
 		s.logger.Warn("coverage-floor batch failed", "err", err, "floors", len(missing), "span", span.String())

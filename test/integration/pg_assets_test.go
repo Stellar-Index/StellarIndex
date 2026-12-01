@@ -2259,6 +2259,8 @@ func TestEarliestBucket_AgainstTimescale(t *testing.T) {
 		}
 		lookups = append(lookups, timescale.FloorLookup{Pair: mustPair(other, native)}, timescale.FloorLookup{Pair: mustPair(other, native), LiteralQuote: true})
 		reads = append(reads, store.EarliestBucket, store.EarliestBucketLiteralQuote)
+		// The same floor twice in one statement answers both.
+		lookups, reads = append(lookups, lookups[0]), append(reads, reads[0])
 		got, err := store.EarliestBuckets(ctx, lookups, timescale.Granularity1d, epoch, now)
 		if err != nil {
 			t.Fatalf("EarliestBuckets: %v", err)

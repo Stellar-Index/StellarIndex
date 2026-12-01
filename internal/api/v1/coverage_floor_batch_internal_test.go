@@ -11,15 +11,18 @@ import (
 )
 
 // batchFloorReader answers both the single reads and EarliestBuckets from floors (absent when missing), counting statements;
-// err fails every batch, delay holds each.
+// err fails every batch, delay holds each; cancelErr, when set, is what a batch cut short by its context returns, as a driver
+// does when the server cancels the statement.
 type batchFloorReader struct {
-	floors map[string]time.Time
-	err    error
-	delay  time.Duration
+	floors    map[string]time.Time
+	err       error
+	cancelErr error
+	delay     time.Duration
 
 	mu         sync.Mutex
 	statements int
 	lookups    int
+	returned   chan struct{} // when set, receives once per answered statement
 }
 
 func (r *batchFloorReader) single(p canonical.Pair) (time.Time, bool, error) {
@@ -44,9 +47,15 @@ func (r *batchFloorReader) EarliestBuckets(ctx context.Context, lookups []Covera
 	r.statements++
 	r.lookups += len(lookups)
 	r.mu.Unlock()
+	if r.returned != nil {
+		defer func() { r.returned <- struct{}{} }()
+	}
 	select {
 	case <-time.After(r.delay):
 	case <-ctx.Done():
+		if r.cancelErr != nil {
+			return nil, r.cancelErr
+		}
 		return nil, ctx.Err()
 	}
 	if r.err != nil {
@@ -171,5 +180,81 @@ func TestCoverageFloorBatch_StatementErrorIsUnknown(t *testing.T) {
 	e, ok := s.coverageFloorCache.lookup(coverageFloorKey(a, spanAliasedBothDirections), start)
 	if !ok || e.outcome != coverageFloorFailed || !e.expires.Equal(start.Add(coverageFloorFailedTTL)) {
 		t.Errorf("memo %+v %v, want failed until +%v", e, ok, coverageFloorFailedTTL)
+	}
+}
+
+// TestCoverageFloorBatch_CancelledStatementIsNotMemoised: a statement cut short by its caller leaving is not memoised, even
+// when the driver reports the server's cancellation (57014) rather than a context error.
+func TestCoverageFloorBatch_CancelledStatementIsNotMemoised(t *testing.T) {
+	a, b := floorTestPair(t, "AAA"), floorTestPair(t, "BBB")
+	r := &batchFloorReader{
+		delay: time.Minute, returned: make(chan struct{}, 1),
+		cancelErr: errors.New("ERROR: canceling statement due to user request (SQLSTATE 57014)"),
+	}
+	s := floorTestServer(r, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, known := s.coverageFloorOf(ctx, coverageSet{direct: []canonical.Pair{a, b}}); known {
+		t.Error("a cancelled statement read as a known floor")
+	}
+	<-r.returned
+	// The read memoises before it gives its probe slot back.
+	for len(s.coverageFloorCache.slots()) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	for _, p := range []canonical.Pair{a, b} {
+		if e, ok := s.coverageFloorCache.lookup(coverageFloorKey(p, spanAliasedBothDirections), s.coverageFloorCache.clock()); ok {
+			t.Errorf("%s memoised as %+v after its caller left", p, e)
+		}
+	}
+}
+
+// TestCoverageFloorBatch_LeftFirstAskerDoesNotFailOthers: when the response that started a shared statement leaves, the
+// responses waiting on it still read their floors.
+func TestCoverageFloorBatch_LeftFirstAskerDoesNotFailOthers(t *testing.T) {
+	a := floorTestPair(t, "AAA")
+	floor := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := &batchFloorReader{floors: map[string]time.Time{a.String(): floor}, delay: 200 * time.Millisecond}
+	s := floorTestServer(r, nil)
+	set := coverageSet{direct: []canonical.Pair{a}}
+	first, cancel := context.WithCancel(context.Background())
+	firstDone := make(chan struct{})
+	go func() { defer close(firstDone); s.coverageFloorOf(first, set) }()
+	for st, _ := r.counts(); st == 0; st, _ = r.counts() {
+		time.Sleep(time.Millisecond)
+	}
+	var wg sync.WaitGroup
+	got := make([]bool, 5)
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, known := s.coverageFloorOf(context.Background(), set)
+			got[i] = known && f.Equal(floor)
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-firstDone
+	wg.Wait()
+	for i, ok := range got {
+		if !ok {
+			t.Errorf("waiting response %d lost its floor when the first asker left", i)
+		}
+	}
+}
+
+// TestCoverageFloorBatch_RepeatedFloorReadOnce: a floor a response needs twice is one lookup of one statement.
+func TestCoverageFloorBatch_RepeatedFloorReadOnce(t *testing.T) {
+	a := floorTestPair(t, "AAA")
+	floor := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := &batchFloorReader{floors: map[string]time.Time{a.String(): floor}}
+	f, known := floorTestServer(r, nil).coverageFloorOf(context.Background(),
+		coverageSet{direct: []canonical.Pair{a, a}, derived: [][]canonical.Pair{{a}}})
+	if !known || !f.Equal(floor) {
+		t.Errorf("floor (%v, %v), want (%v, true)", f, known, floor)
+	}
+	if st, n := r.counts(); st != 1 || n != 1 {
+		t.Errorf("%d statements over %d lookups, want 1 over 1", st, n)
 	}
 }
