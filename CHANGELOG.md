@@ -20,6 +20,15 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.157.0] - 2026-12-01
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **api:** a chart, OHLC, price-at or history read with an empty series reads every coverage floor it needs in one statement; it read one pair at a time, about 400 ms for a typical asset. At most six such statements run at once, and a lookup that panics is a failed lookup instead of a crash (#4545).
+- **storage:** the `contract_storage_supply` refresh skips the TTL lookup for entries that cannot have changed since the last fill, and repeats a full lookup at least hourly. For a large contract the lookup read about a sixth of the TTL table on every refresh and timed out when the host was busy. A failed fill's error carries the time spent in each step (#4546).
+
 ## [v0.156.0] - 2026-12-01
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -75,17 +84,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 ### Fixed
 
 - **api:** after the post-start warm ends, the asset listing and every asset detail it lists are re-read once a minute for 30 minutes, so the explorer build no longer reads asset pages whose 120-second cache entries had expired. The cache lifetime and `/v1/readyz` are unchanged (#4532).
-
-## [v0.152.0] - 2026-11-30
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Changed
-
-- **api, explorer:** a stale price on the lending routes is reported on the object it values. The protocol token carries `price_stale`, and a stale-priced backstop entry is left out of `backstop_total_usd` and listed under `excluded`. The envelope's `flags.stale` is set only when the state or the cache is old or every price in the response is stale; before, one stale token price marked the whole of `/v1/lending/protocols` stale (#4528).
-- **api:** `warm` on `/v1/readyz` gains the value `incomplete`, reported when a listing did not answer or fewer than 98 % of the warm's reads returned 200 (#4529).
-
-### Fixed
-
-- **api, ci:** the post-start warm for the explorer build no longer exhausts the shared fill slots and reports `done` on a failed run. Fill-backed reads use two lanes, failed reads are retried within a 15-minute budget, and the warm's own requests are exempt from the anonymous rate limit through a per-process token (#4529).
 
