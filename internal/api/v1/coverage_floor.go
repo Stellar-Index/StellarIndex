@@ -232,6 +232,11 @@ func (s *Server) coverageFloor(ctx context.Context, pair canonical.Pair, span co
 		return e.floor, e.outcome
 	}
 	ch := s.coverageFloorCache.flight.DoChan(key, func() (any, error) {
+		// A flight that ended between this asker's lookup and its join has stored its answer.
+		if e, ok := s.coverageFloorCache.lookup(key, s.coverageFloorCache.clock()); ok {
+			obs.APICoverageFloorProbesTotal.WithLabelValues("hit").Inc()
+			return coverageFloorProbeResult{floor: e.floor, outcome: e.outcome, finished: true}, nil
+		}
 		floor, outcome, finished := s.probeCoverageFloor(ctx, key, pair, span)
 		return coverageFloorProbeResult{floor: floor, outcome: outcome, finished: finished}, nil
 	})
@@ -303,6 +308,23 @@ func (s *Server) probeCoverageFloor(
 	return floor, outcome, true
 }
 
+// probeCoverageSet reads every floor `set` needs, a few at a time and all within [coverageFloorProbeTimeout]: its direct pairs,
+// then each derived series' legs, in order.
+func (s *Server) probeCoverageSet(ctx context.Context, set coverageSet) []coverageFloorProbeResult {
+	probeCtx, cancel := context.WithTimeout(ctx, coverageFloorProbeTimeout)
+	defer cancel()
+	pairs := slices.Clone(set.direct)
+	for _, legs := range set.derived {
+		pairs = append(pairs, legs...)
+	}
+	results := make([]coverageFloorProbeResult, len(pairs))
+	forEachBounded(s.logger, len(pairs), coverageFloorProbeParallel, func(i int) {
+		f, outcome := s.coverageFloor(probeCtx, pairs[i], set.span)
+		results[i] = coverageFloorProbeResult{floor: f, outcome: outcome} // distinct indices
+	})
+	return results
+}
+
 // coverageFloorOf returns when served history for `set` begins, and whether known. Called only from an already-empty answer. An
 // absent constituent is skipped, but one FAILED probe makes the floor unknown: it might hold the earliest bucket, and a floor
 // too LATE falsely claims coverage.
@@ -311,23 +333,7 @@ func (s *Server) coverageFloorOf(ctx context.Context, set coverageSet) (time.Tim
 	if s.CoverageFloor == nil || s.coverageFloorCache == nil {
 		return time.Time{}, false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, coverageFloorProbeTimeout)
-	defer cancel()
-
-	// Every floor the set needs is read up front, a few at a time; the fold below then reads them in the set's order.
-	type probed struct {
-		floor   time.Time
-		outcome coverageFloorOutcome
-	}
-	pairs := slices.Clone(set.direct)
-	for _, legs := range set.derived {
-		pairs = append(pairs, legs...)
-	}
-	results := make([]probed, len(pairs))
-	forEachBounded(s.logger, len(pairs), coverageFloorProbeParallel, func(i int) {
-		f, outcome := s.coverageFloor(probeCtx, pairs[i], set.span)
-		results[i] = probed{floor: f, outcome: outcome} // distinct indices
-	})
+	results := s.probeCoverageSet(ctx, set)
 	next := 0
 	probe := func() (time.Time, coverageFloorOutcome) {
 		r := results[next]

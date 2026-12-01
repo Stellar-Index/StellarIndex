@@ -3,6 +3,7 @@ package v1_test
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,27 +99,30 @@ func (c *countingHistoryReader) total() int {
 }
 
 // countingCoverageFloorReader is the same decorator for the coverage-floor probe, a second fan-out on the same request:
-// a floor is consulted only when the serving read came back empty, which also pays the full walk.
-type countingCoverageFloorReader struct{ calls int }
+// a floor is consulted only when the serving read came back empty, which also pays the full walk. A response reads its floors
+// concurrently, so the count is atomic.
+type countingCoverageFloorReader struct{ n atomic.Int64 }
+
+func (c *countingCoverageFloorReader) calls() int { return int(c.n.Load()) }
 
 func (c *countingCoverageFloorReader) EarliestBucket(
 	_ context.Context, _ canonical.Pair, _ string, _, _ time.Time,
 ) (time.Time, bool, error) {
-	c.calls++
+	c.n.Add(1)
 	return time.Time{}, false, nil
 }
 
 func (c *countingCoverageFloorReader) EarliestBucketAsStored(
 	_ context.Context, _ canonical.Pair, _ string, _, _ time.Time,
 ) (time.Time, bool, error) {
-	c.calls++
+	c.n.Add(1)
 	return time.Time{}, false, nil
 }
 
 func (c *countingCoverageFloorReader) EarliestBucketLiteralQuote(
 	_ context.Context, _ canonical.Pair, _ string, _, _ time.Time,
 ) (time.Time, bool, error) {
-	c.calls++
+	c.n.Add(1)
 	return time.Time{}, false, nil
 }
 
@@ -276,7 +280,7 @@ func TestReadBudget_ColdRequestFanOut(t *testing.T) {
 			if got := reader.total(); got != tc.wantTotal {
 				t.Errorf("total reader calls (all methods) = %d, want %d", got, tc.wantTotal)
 			}
-			if got := floor.calls; got != tc.wantFloor {
+			if got := floor.calls(); got != tc.wantFloor {
 				t.Errorf("coverage-floor probes = %d, want %d — the floor is a SECOND fan-out on the "+
 					"same empty-answer path", got, tc.wantFloor)
 			}
@@ -330,7 +334,7 @@ func TestReadBudget_CoveredWindowCostsOneRead(t *testing.T) {
 				t.Errorf("reader calls = %d, want 1 — a series that already covers the requested "+
 					"window must stop the source walk at its first read", got)
 			}
-			if got := floor.calls; got != 0 {
+			if got := floor.calls(); got != 0 {
 				t.Errorf("coverage-floor probes = %d, want 0 — a non-empty series asks no floor", got)
 			}
 		})
