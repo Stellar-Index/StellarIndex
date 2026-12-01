@@ -334,10 +334,10 @@ func (s *Server) buildThroughSlots(
 ) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
-	waitStart := time.Now()
+	waitStart, timing := time.Now(), chartTimingOf(r.Context())
 	waited := func() {
 		obs.APIChartSlotWaitSeconds.Observe(time.Since(waitStart).Seconds())
-		chartTimingOf(r.Context()).since(chartPhaseSlot, waitStart)
+		timing.since(chartPhaseSlot, waitStart)
 	}
 	select {
 	case c.slots <- struct{}{}:
