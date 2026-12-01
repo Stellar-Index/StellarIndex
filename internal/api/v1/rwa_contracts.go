@@ -39,15 +39,24 @@ const rwaContractMetadataBudget = 20 * time.Second
 // and flags.stale.
 const rwaContractValuationBudget = 8 * time.Second
 
-// rwaDirectoryGateBudget bounds each scam-suppression directory step on its own deadline, detached from the valuation budget:
-// a valuation step that spent that budget must not leave the gate unread and withhold every row. Covers the SAC-wrapper lookup's
-// own 3 s plus the batch primary-key lookup.
+// rwaDirectoryGateBudget bounds each scam-suppression directory step on its own deadline under the build's, not the valuation
+// budget: a valuation step that spent that budget must not leave the gate unread and withhold every row. Covers the SAC-wrapper
+// lookup's own 3 s plus the batch primary-key lookup.
 const rwaDirectoryGateBudget = 5 * time.Second
 
-// contractSupplyReadWait bounds how long one contract row waits for its supply readings. The cache fills run detached on their
-// own deadline, so a reading that is not ready is unread for this build and a hit for a later one; without the bound one cold
-// contract spends the whole valuation budget. A var so tests can shorten it.
-var contractSupplyReadWait = time.Second
+// contractSupplyReadWait bounds each supply read of one contract row (the lake flow sum, then the storage reading), so one cold
+// contract cannot spend the whole valuation budget; the cache fills keep running detached. 2.5 s clears a refresh of an expired
+// entry or a small cold read (1-3 s) on a healthy host. A var so tests can shorten it.
+var contractSupplyReadWait = 2500 * time.Millisecond
+
+// rwaBuildCtxKey carries the view build's context through the valuation budget, so a directory gate can run on the build's
+// deadline after the budget is spent.
+type rwaBuildCtxKey struct{}
+
+// withRWAValuationBudget bounds ctx (the view build's) by rwaContractValuationBudget, remembering ctx for the directory gates.
+func withRWAValuationBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(ctx, rwaBuildCtxKey{}, ctx), rwaContractValuationBudget)
+}
 
 // ─── storage seams ──────────────────────────────────────────────────
 
@@ -525,24 +534,26 @@ type contractSupplyReading struct {
 	floor, ok, unread bool
 }
 
-// contractSupplyReadings reads every row's supply concurrently, each waiting at most contractSupplyReadWait, so one contract
-// whose reading is not ready is unread on its own and the rest are valued inside the caller's budget.
+// contractSupplyReadings reads every row's supply concurrently, each read waiting at most contractSupplyReadWait, so one
+// contract whose reading is not ready is unread on its own and the rest are valued inside the caller's budget.
 func (s *Server) contractSupplyReadings(ctx context.Context, rows []AssetDetail) []contractSupplyReading {
 	out := make([]contractSupplyReading, len(rows))
 	forEachBounded(s.logger, len(rows), readFanoutConcurrency, func(i int) {
 		// Unread until the read answers, so a panic inside it withholds the row.
 		out[i].unread = true
-		rctx, cancel := context.WithTimeout(ctx, contractSupplyReadWait)
-		defer cancel()
 		r := contractSupplyReading{}
-		r.figure, r.basis, r.floor, r.ok, r.unread = s.contractSupplyReadingChecked(rctx, rows[i].AssetID)
-		// An answer that arrived as the wait ended is still unread when it is no reading: the deadline may have caused it.
-		if !r.ok && rctx.Err() != nil {
-			r.unread = true
-		}
+		r.figure, r.basis, r.floor, r.ok, r.unread = s.contractSupplyReadingChecked(ctx, rows[i].AssetID, contractSupplyReadWait)
 		out[i] = r
 	})
 	return out
+}
+
+// withReadWait bounds one read by wait under ctx; wait <= 0 leaves ctx's own bound.
+func withReadWait(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	if wait <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, wait)
 }
 
 // observerSEP41Supply reports a supply the generic fill stamped from the SEP-41 supply observer, which keys a Soroban token
@@ -657,11 +668,14 @@ func refuseUnscaledContractCaps(rows []AssetDetail, scaled map[string]struct{}) 
 // the preference order lives in ONE place, or two surfaces publish different bases under one field name. Readings measure
 // ISSUANCE against DISTRIBUTION and are never summed. ok=false means no defensible figure: an INCOMPLETE flow sum (negative net,
 // never clamped to zero), or no flows and no storage reading. unread means a read did not answer, which is not "no defensible
-// figure" and must not be cached as one. floor means the figure is a lower bound beyond what its basis says.
+// figure" and must not be cached as one. floor means the figure is a lower bound beyond what its basis says. wait > 0 bounds
+// each of the two reads separately; ctx bounds both.
 func (s *Server) contractSupplyReadingChecked(
-	ctx context.Context, assetID string,
+	ctx context.Context, assetID string, wait time.Duration,
 ) (figure string, basis supply.Basis, floor, ok, unread bool) {
-	sup, err := s.TokenSupply.TokenSupply(ctx, assetID)
+	lctx, cancel := withReadWait(ctx, wait)
+	sup, err := s.TokenSupply.TokenSupply(lctx, assetID)
+	cancel()
 	if err != nil {
 		return "", "", false, false, true
 	}
@@ -670,12 +684,14 @@ func (s *Server) contractSupplyReadingChecked(
 	}
 	// Held balances win for a flowless log or one whose net they exceed, by the same choice as
 	// GET /v1/assets/{id}/supply.
-	st, verdict, err := s.storageReadingSupersedes(ctx, assetID, sup)
+	sctx, cancel := withReadWait(ctx, wait)
+	defer cancel()
+	st, verdict, err := s.storageReadingSupersedes(sctx, assetID, sup)
 	if verdict == storageSupersedes {
 		return st.Total.String(), supply.BasisContractStorageBalances, false, true, false
 	}
 	// A failed storage read or a spent deadline is unread, not "no figure" and not "storage agreed": a SAC declines by design.
-	if err != nil || ctx.Err() != nil {
+	if err != nil || sctx.Err() != nil {
 		return "", "", false, false, true
 	}
 	if sup.FlowCount == 0 {
@@ -685,10 +701,14 @@ func (s *Server) contractSupplyReadingChecked(
 	return sup.Total.String(), supply.BasisSEP41LakeFlows, verdict == storageUnchecked, true, false
 }
 
-// rwaDirectoryGateContext is the deadline a directory gate runs on: the caller's values, none of its cancellation, so the gate
-// really runs after the valuation budget is spent, and a failed lookup still withholds every row.
+// rwaDirectoryGateContext is the context a directory gate runs on: the view build's (its deadline and cancellation, never more)
+// bounded by rwaDirectoryGateBudget, so the gate really runs after the valuation budget is spent. ctx is the valuation context
+// [withRWAValuationBudget] made; without one it is the build's own.
 func rwaDirectoryGateContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), rwaDirectoryGateBudget)
+	if build, ok := ctx.Value(rwaBuildCtxKey{}).(context.Context); ok {
+		ctx = build
+	}
+	return context.WithTimeout(ctx, rwaDirectoryGateBudget)
 }
 
 // fillContractDirectoryTags stamps the curated label from the CONTRACT address and applies scam suppression to it: the classic

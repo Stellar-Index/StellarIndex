@@ -401,9 +401,6 @@ var inlineDetachments = map[string]string{
 		"cancellation and deadline so a spent leader cannot fail the freeze read for its followers; bounded by priceReadFlightTimeout (8s)",
 	"observations_stream.go#observationsStreamTick": "inside singleflight.DoChan's own goroutine, not the " +
 		"stream's: the subscriber selects on its own context beside the result; the scan is bounded by priceReadFlightTimeout",
-	"rwa_contracts.go#rwaDirectoryGateContext": "the /v1/rwa/assets scam-suppression directory gates, which must run " +
-		"after the contract valuation budget is spent; the view build runs detached from requests (startRWAAssetsBuildLocked) " +
-		"and each gate is bounded by rwaDirectoryGateBudget (5s)",
 	"asset_listing_valuation.go#assetListingSnapshotWithin": "the asset-listing directory refresh, " +
 		"at most once per assetListingSnapshotTTL and bounded by assetListingReadBudget (5s); an " +
 		"inline-build shape, a known residual, not a pattern to copy",

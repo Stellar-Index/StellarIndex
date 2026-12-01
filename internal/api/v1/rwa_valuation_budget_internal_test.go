@@ -70,7 +70,9 @@ func pricedContractCatalogue(ids ...string) capDecimalsContractCatalogue {
 // The directory gate runs on its own deadline: a valuation step that spent the shared budget must not leave it unread, which
 // withheld every contract's price. The gate still applies: a scam-tagged contract loses its price, a clean one keeps it.
 func TestRWAContractListingRows_DirectoryGateRunsAfterTheValuationBudgetIsSpent(t *testing.T) {
-	ctx, spend := context.WithCancel(t.Context())
+	vctx, done := withRWAValuationBudget(t.Context())
+	defer done()
+	ctx, spend := context.WithCancel(vctx)
 	defer spend()
 	dir := &ctxDirectory{entries: map[string]timescale.DirectoryEntry{
 		budgetOtherContract: {Address: budgetOtherContract, Tags: []string{"malicious"}},
@@ -99,6 +101,38 @@ func TestRWAContractListingRows_DirectoryGateRunsAfterTheValuationBudgetIsSpent(
 	}
 	if scam := out[budgetOtherContract]; scam.PriceUSD != nil || scam.PriceWithheldReason != PriceWithheldScamIssuer {
 		t.Errorf("scam-tagged contract: price=%v reason=%q, want withheld as %q", scam.PriceUSD, scam.PriceWithheldReason, PriceWithheldScamIssuer)
+	}
+}
+
+// The gate escapes only the valuation budget: it keeps the view build's own deadline and cancellation.
+func TestRWADirectoryGateContextKeepsTheBuildDeadline(t *testing.T) {
+	build, cancelBuild := context.WithTimeout(t.Context(), time.Second)
+	defer cancelBuild()
+	vctx, done := withRWAValuationBudget(build)
+	defer done()
+	spent, spend := context.WithCancel(vctx)
+	spend()
+
+	gate, gateDone := rwaDirectoryGateContext(spent)
+	defer gateDone()
+	if gate.Err() != nil {
+		t.Fatal("the gate context died with the valuation budget")
+	}
+	buildDL, _ := build.Deadline()
+	if gateDL, ok := gate.Deadline(); !ok || gateDL.After(buildDL) {
+		t.Errorf("gate deadline %v, want at or before the build's %v", gateDL, buildDL)
+	}
+	cancelBuild()
+	if gate.Err() == nil {
+		t.Error("the gate outlived a cancelled build")
+	}
+
+	far, farCancel := context.WithTimeout(t.Context(), time.Hour)
+	defer farCancel()
+	gate, gateDone = rwaDirectoryGateContext(far)
+	defer gateDone()
+	if dl, _ := gate.Deadline(); time.Until(dl) > rwaDirectoryGateBudget {
+		t.Errorf("gate deadline %s away, want at most %s", time.Until(dl), rwaDirectoryGateBudget)
 	}
 }
 
@@ -222,5 +256,65 @@ func TestRWAContractListingRows_OneColdSupplyReadingDoesNotBlankTheOthers(t *tes
 	defer upstream.mu.Unlock()
 	if n := upstream.calls[budgetOtherContract]; n != 1 {
 		t.Errorf("cold contract's storage read ran %d times, want 1: one detached fill, then cache hits", n)
+	}
+}
+
+// slowLakeSupply answers after delay, or fails when ctx ends first.
+type slowLakeSupply struct {
+	delay time.Duration
+	sup   clickhouse.TokenSupply
+}
+
+func (l slowLakeSupply) TokenSupply(ctx context.Context, _ string) (clickhouse.TokenSupply, error) {
+	select {
+	case <-time.After(l.delay):
+		return l.sup, nil
+	case <-ctx.Done():
+		return clickhouse.TokenSupply{}, ctx.Err()
+	}
+}
+
+func (slowLakeSupply) NativeTotalCoins(context.Context) (int64, uint32, error) {
+	return 0, 0, errors.New("not used")
+}
+
+// slowStorageSupply answers after delay, or fails when ctx ends first.
+type slowStorageSupply struct{ delay time.Duration }
+
+func (s slowStorageSupply) ContractStorageSupply(ctx context.Context, id string) (clickhouse.ContractStorageSupply, error) {
+	select {
+	case <-time.After(s.delay):
+		return clickhouse.ContractStorageSupply{ContractID: id, Total: big.NewInt(1), BalanceEntries: 1}, nil
+	case <-ctx.Done():
+		return clickhouse.ContractStorageSupply{}, ctx.Err()
+	}
+}
+
+// Each of a row's two supply reads gets its own wait: two reads that each fit it are a reading even though together they
+// exceed it, and one read past it is unread. Scaled: a 100 ms wait stands for the 2.5 s one.
+func TestContractSupplyReadings_EachReadHasItsOwnWait(t *testing.T) {
+	setContractSupplyReadWait(t, 100*time.Millisecond)
+	net := big.NewInt(10_000_0000000)
+	sup := clickhouse.TokenSupply{Total: net, Mint: net, FlowCount: 4}
+	rows := []AssetDetail{{AssetID: budgetCleanContract}}
+	for _, tt := range []struct {
+		name               string
+		lake, storage      time.Duration
+		wantOK, wantUnread bool
+	}{
+		{"two reads each inside the wait", 60 * time.Millisecond, 60 * time.Millisecond, true, false},
+		{"storage read past the wait", 0, 150 * time.Millisecond, false, true},
+		{"lake read past the wait", 150 * time.Millisecond, 0, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Server{
+				Options: Options{TokenSupply: slowLakeSupply{delay: tt.lake, sup: sup}, ContractStorageSupply: slowStorageSupply{delay: tt.storage}},
+				logger:  discardLogger(),
+			}
+			got := s.contractSupplyReadings(t.Context(), rows)[0]
+			if got.ok != tt.wantOK || got.unread != tt.wantUnread {
+				t.Errorf("ok=%v unread=%v, want ok=%v unread=%v", got.ok, got.unread, tt.wantOK, tt.wantUnread)
+			}
+		})
 	}
 }

@@ -406,8 +406,8 @@ func newExplorerReader(conn driver.Conn) *ExplorerReader {
 	}
 }
 
-// Close releases the connection pool.
-func (r *ExplorerReader) Close() error { return r.conn.Close() }
+// Close ends the detached supply TTL lookups and releases the connection pool.
+func (r *ExplorerReader) Close() error { r.supplyTTL.stop(); return r.conn.Close() }
 
 // LedgerHeader is one stellar.ledgers row; total_coins and fee_pool are XLM stroops above 2^53, serialised as strings by the API (ADR-0003).
 type LedgerHeader struct {
