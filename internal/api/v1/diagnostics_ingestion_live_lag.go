@@ -21,7 +21,7 @@ const (
 // pipeline's.
 var ingestPassSources = map[string]bool{"sdex": true, "band": true, "soroswap-router": true}
 
-// liveLagLookupTimeout bounds the close-time lookups so a slow lake cannot hold the snapshot.
+// liveLagLookupTimeout bounds the close-time lookups so a slow store cannot hold the snapshot.
 const liveLagLookupTimeout = 3 * time.Second
 
 // ledgerCloseLookup resolves a ledger's close time from the lake; *clickhouse.ExplorerReader satisfies it.
@@ -29,55 +29,107 @@ type ledgerCloseLookup interface {
 	LatestLedgerAtOrBefore(ctx context.Context, maxSeq uint32) (uint32, time.Time, bool, error)
 }
 
+// ingestCloseTimes resolves ledgers to the close times the indexer recorded at ingest; *timescale.Store satisfies it.
+type ingestCloseTimes interface {
+	LedgerCloseTimesAtOrBefore(ctx context.Context, seqs []uint32) (map[uint32]timescale.LedgerClose, error)
+}
+
 // overlayLiveLag fills ProcessedLedger, LiveLagSeconds and LiveLagFrom from the cursor rows. Lag is
-// now minus the close time of the newest lake ledger at or before the processed ledger: exact when
-// the lake holds that ledger, an over-statement when it trails, never an under-statement. A nil
-// cursor list (failed read), an unwired lake or a failed lookup leaves the fields absent.
+// now minus the close time of the processed ledger, read from the ingest log in one query; a ledger
+// the log lacks falls back to the newest earlier ledger there, then to the lake. A fallback only
+// over-states the lag, never under-states it. A nil cursor list (failed read), no wired source or a
+// failed lookup leaves the fields absent.
 func (s *Server) overlayLiveLag(ctx context.Context, rows []BackfillCoverageRow, cursors []timescale.Cursor) {
-	lake, ok := s.Explorer.(ledgerCloseLookup)
-	if !ok || lake == nil || len(cursors) == 0 {
+	if len(cursors) == 0 {
+		return
+	}
+	exact, _ := s.Cursors.(ingestCloseTimes)
+	lake, _ := s.Explorer.(ledgerCloseLookup)
+	if exact == nil && lake == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, liveLagLookupTimeout)
 	defer cancel()
-	if err := applyLiveLag(ctx, rows, cursors, lake, time.Now()); err != nil {
+	if err := applyLiveLag(ctx, rows, cursors, exact, lake, time.Now()); err != nil {
 		s.logger.Warn("diagnostics/ingestion: ledger close-time lookup failed (live lag absent)", "err", err)
 	}
 }
 
-// applyLiveLag is overlayLiveLag with the clock and lake injected; each distinct ledger is looked up
-// once. It returns the first lookup error; rows it could not resolve keep their fields absent.
-func applyLiveLag(ctx context.Context, rows []BackfillCoverageRow, cursors []timescale.Cursor, lake ledgerCloseLookup, now time.Time) error {
+// applyLiveLag is overlayLiveLag with the clock and readers injected; either reader may be nil. It
+// returns the first lookup error; rows it could not resolve keep their fields absent.
+func applyLiveLag(ctx context.Context, rows []BackfillCoverageRow, cursors []timescale.Cursor, exact ingestCloseTimes, lake ledgerCloseLookup, now time.Time) error {
 	processedLedger := processedLedgers(cursors)
-	closedAt := make(map[uint32]*time.Time)
-	var firstErr error
+	type target struct {
+		row  *BackfillCoverageRow
+		seq  uint32
+		from string
+	}
+	var targets []target
+	var wanted []uint32
+	seen := make(map[uint32]bool)
 	for i := range rows {
-		if !rows[i].Applies {
+		row := &rows[i]
+		if !row.Applies {
 			continue
 		}
-		seq, from := processedLedger(rows[i].Source)
+		seq, from := processedLedger(row.Source)
 		if seq == 0 {
 			continue
 		}
-		at, seen := closedAt[seq]
-		if !seen {
-			var err error
-			at, err = lookupCloseTime(ctx, lake, seq)
-			if err != nil && !errors.Is(err, errNoLakeLedger) && firstErr == nil {
-				firstErr = err
-			}
-			closedAt[seq] = at
+		targets = append(targets, target{row, seq, from})
+		if !seen[seq] {
+			seen[seq] = true
+			wanted = append(wanted, seq)
 		}
+	}
+	closedAt, firstErr := resolveCloseTimes(ctx, wanted, exact, lake)
+	for _, t := range targets {
+		at := closedAt[t.seq]
 		if at == nil {
 			continue
 		}
-		processed := int64(seq)
+		processed := int64(t.seq)
 		lag := max(int64(now.Sub(*at)/time.Second), 0)
-		rows[i].ProcessedLedger = &processed
-		rows[i].LiveLagSeconds = &lag
-		rows[i].LiveLagFrom = from
+		t.row.ProcessedLedger = &processed
+		t.row.LiveLagSeconds = &lag
+		t.row.LiveLagFrom = t.from
 	}
 	return firstErr
+}
+
+// resolveCloseTimes maps each wanted ledger to a close time at or before its own ledger, so the lag
+// it yields is exact or an over-statement. Ledgers neither reader resolves are absent; the first
+// reader error is returned alongside whatever resolved.
+func resolveCloseTimes(ctx context.Context, wanted []uint32, exact ingestCloseTimes, lake ledgerCloseLookup) (map[uint32]*time.Time, error) {
+	out := make(map[uint32]*time.Time, len(wanted))
+	var firstErr error
+	if exact != nil && len(wanted) > 0 {
+		found, err := exact.LedgerCloseTimesAtOrBefore(ctx, wanted)
+		if err != nil {
+			firstErr = err
+		}
+		for _, seq := range wanted {
+			// A row above the requested ledger would under-state the lag.
+			if c, ok := found[seq]; ok && c.Seq <= seq && !c.ClosedAt.IsZero() {
+				at := c.ClosedAt
+				out[seq] = &at
+			}
+		}
+	}
+	if lake == nil {
+		return out, firstErr
+	}
+	for _, seq := range wanted {
+		if out[seq] != nil {
+			continue
+		}
+		at, err := lookupCloseTime(ctx, lake, seq)
+		if err != nil && !errors.Is(err, errNoLakeLedger) && firstErr == nil {
+			firstErr = err
+		}
+		out[seq] = at
+	}
+	return out, firstErr
 }
 
 // processedLedgers returns a resolver from source to its processing cursor's ledger and kind; 0 means none.
