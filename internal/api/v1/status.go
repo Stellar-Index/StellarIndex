@@ -262,8 +262,8 @@ func (p *PrometheusStatusBackend) Latency(ctx context.Context) (StatusLatency, e
 // deploy/monitoring/rule-tests/status-source-counts_test.yml to these exact strings.
 //
 // A source is active when it emitted in the last 7 days, or when it is projected and its reader is current: lag
-// <= 256 (the stellarindex_projector_lag_high bound), the projector is cycling (the lag gauge is only written per
-// cycle), and the ledgerstream cursor advanced in the last 5m (the stellarindex_ingestion_ledger_stalled signal;
+// <= 256 (the stellarindex_projector_lag_high bound), the projector is completing cycles (non-error outcomes; the lag gauge is only
+// written per cycle, and a failing cycle leaves it stale), and the ledgerstream cursor advanced in the last 5m (the stellarindex_ingestion_ledger_stalled signal;
 // lag is measured against that cursor, so a stalled ingest reads lag 0). A quiet contract is not a stalled
 // reader; any failed arm falls back to the event-rate rule, which off-chain connectors always use.
 const activeSourcesQuery = `count(count by (source) (
@@ -271,7 +271,7 @@ const activeSourcesQuery = `count(count by (source) (
 		(rate(stellarindex_source_events_total[7d]) > 0)
 		or on (source) (
 			(max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-			and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+			and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
 			and on () (
 				(
 					max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])

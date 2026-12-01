@@ -76,7 +76,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -127,7 +127,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -175,7 +175,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -229,7 +229,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -271,7 +271,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -311,7 +311,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -352,7 +352,48 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples: []
+
+  # cycles run but every one ends in outcome="error" (stream failure, failed
+  # cursor commit) without touching the lag gauge: still inactive.
+  - interval: 1m
+    name: quiet projected source whose every cycle errors is inactive
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_erroring"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_erroring"}'
+        values: '5+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="quiet_erroring"}'
+        values: '0+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_erroring",outcome="error"}'
+        values: '0+6x200'
+      - series: 'stellarindex_cursor_last_ledger{job="stellarindex_indexer",instance="r1:9100",source="ledgerstream"}'
+        values: '1000+12x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -391,7 +432,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
@@ -428,7 +469,7 @@ tests:
               (rate(stellarindex_source_events_total[7d]) > 0)
               or on (source) (
                 (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
-                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
                 and on () (
                   (
                     max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
