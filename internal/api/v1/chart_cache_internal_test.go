@@ -174,6 +174,7 @@ func (f *chartCacheFixture) set(at string) {
 func TestChartCache_LivesUntilTheBucketCloses(t *testing.T) {
 	f := newChartCacheFixture(t)
 	f.get()
+	stale := f.entry(chartCacheTestKey)
 	f.set("12:59:59")
 	got := f.get()
 	if got.Body.String() != chartCacheTestBody || got.Header().Get("X-Stellarindex-Cache") != "HIT" || f.runs.Load() != 1 {
@@ -183,7 +184,10 @@ func TestChartCache_LivesUntilTheBucketCloses(t *testing.T) {
 	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "STALE" {
 		t.Errorf("at the close: cache=%q, want the prior body marked STALE", got.Header().Get("X-Stellarindex-Cache"))
 	}
-	eventually(t, "the rebuild behind the close", func() bool { return f.runs.Load() == 2 })
+	eventually(t, "the rebuild behind the close", func() bool { return f.refreshDone(stale) })
+	if got := f.runs.Load(); got != 2 {
+		t.Errorf("%d builds, want the first and one rebuild", got)
+	}
 }
 
 const chartCacheRebuiltBody = `{"data":{"granularity":"1h","points":[{"t":"2026-11-30T12:00:00Z","p":"0.26"}]},"flags":{}}`
@@ -234,6 +238,21 @@ func (f *chartCacheFixture) entryState(key string) (body string, refreshing bool
 	return "", false
 }
 
+// entry returns key's entry, nil when there is none.
+func (f *chartCacheFixture) entry(key string) *chartCacheEntry {
+	f.c.mu.Lock()
+	defer f.c.mu.Unlock()
+	return f.c.entries[key]
+}
+
+// refreshDone reports that the rebuild behind stale has ended: its refreshing marker is released only after the rebuild
+// settled its body into the cache, so a read after it sees what the rebuild stored.
+func (f *chartCacheFixture) refreshDone(stale *chartCacheEntry) bool {
+	f.c.mu.Lock()
+	defer f.c.mu.Unlock()
+	return !stale.refreshing
+}
+
 var chartCacheTestKey = chartCacheKey(canonical.Pair{Base: canonical.NativeAsset(), Quote: defaultPriceQuote}, "24h", "1h", "vwap")
 
 // TestChartCache_FailedRebuildKeepsTheBodyUntilGraceEnds: a rebuild that fails leaves the prior body replayed, the next reader
@@ -272,7 +291,11 @@ func TestChartCache_PanickingRebuildReleasesItsSlot(t *testing.T) {
 	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "STALE" {
 		t.Errorf("after the panic: cache=%q, want the prior body", got.Header().Get("X-Stellarindex-Cache"))
 	}
-	eventually(t, "a rebuild after the panic", func() bool { return f.runs.Load() == 3 })
+	stale := f.entry(chartCacheTestKey)
+	eventually(t, "a rebuild after the panic", func() bool { return f.refreshDone(stale) })
+	if got := f.runs.Load(); got != 3 {
+		t.Errorf("%d builds, want a rebuild after the panic", got)
+	}
 }
 
 // TestChartCache_PrewarmInTheGraceRebuildsInline: a prewarm landing in the grace rebuilds itself and serves the new body,
@@ -347,8 +370,10 @@ func TestChartCache_BoundaryCapsRebuilds(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(chartCacheTestBody))
 	})
+	stale := make([]*chartCacheEntry, keys)
 	for i := range keys {
 		f.serveKey(httptest.NewRequest(http.MethodGet, "/v1/chart", nil), key(i))
+		stale[i] = f.entry(key(i))
 	}
 	f.set("13:00:05")
 	f.setAnswer(func(w http.ResponseWriter) {
@@ -375,7 +400,18 @@ func TestChartCache_BoundaryCapsRebuilds(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	eventually(t, "every key rebuilt", func() bool { return f.runs.Load() == 2*keys && active.Load() == 0 })
+	// Every key's first reader started its rebuild; wait for each to have stored its body, not merely to have run.
+	eventually(t, "every key's rebuild settled", func() bool {
+		for _, e := range stale {
+			if !f.refreshDone(e) {
+				return false
+			}
+		}
+		return true
+	})
+	if got := f.runs.Load(); got != 2*keys {
+		t.Errorf("%d builds, want %d: one per key and one rebuild each", got, 2*keys)
+	}
 	if p := peak.Load(); p > chartRebuildSlots {
 		t.Errorf("%d rebuilds in flight at once, want at most %d", p, chartRebuildSlots)
 	}
