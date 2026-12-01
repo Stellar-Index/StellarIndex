@@ -169,7 +169,10 @@ def check_job(label, job, has_env_input, wf_env):
           f"{label}: BRANCH is resolved by scripts/ci/resolve-pages-branch.sh")
     if step is None:
         return
-    cases = [("production", "refs/heads/main", "main"),
+    writers = [s for s in steps if s is not step and "GITHUB_ENV" in str(s.get("run") or "")
+               and re.search(r"\b(CANDIDATE_)?BRANCH=", str(s.get("run")))]
+    check(not writers, f"{label}: only the resolver step writes a deploy label to GITHUB_ENV")
+    cases =[("production", "refs/heads/main", "main"),
              ("production", "refs/heads/feature/x", None),
              ("production", "refs/tags/main", None)]
     if has_env_input:
