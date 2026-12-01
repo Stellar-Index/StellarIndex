@@ -2065,7 +2065,7 @@ Gauge, label `asset`.
 
 Gauge, label `asset`.
 
-1 for each unresolved asset whose trailing-24h USD volume reaches the price serve floor or includes a trade with no USD valuation; absent otherwise. One series at most per unresolved asset.
+1 for each unresolved asset whose trailing-24h USD volume reached the price serve floor or included a trade with no USD valuation at any sweep in the last 24 h, or whose volume has not yet been read; absent otherwise. One series at most per unresolved asset. Below the floor the asset's price is still served on the assumed scale: flagged `thin_market` on `/v1/vwap`, `/v1/twap`, `/v1/ohlc` and charts, unflagged as `last_price` on `/v1/markets`, `/v1/pools` and `/v1/pairs`.
 
 Alert `stellarindex_decimals_guard_unconfirmed` (a pending write, or an unresolved asset that was not material at any time in the previous day, for 1 h), scoped to the aggregator job.
 
