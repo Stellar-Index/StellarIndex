@@ -1,6 +1,7 @@
 package clickhouse
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
 // TestTTLKeyHashMatchesCoreDerivation pins stellar-core's LedgerKeyTtl.keyHash: sha256 over the DECODED
@@ -128,12 +131,12 @@ func TestTTLEntryLayoutConstants(t *testing.T) {
 // slim projection, latest state via argMax(live_until, version), thread/memory guard rails kept,
 // and no scan of ledger_entries_current or per-row entry_xdr decode (that design OOM'd).
 func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
-	q := ttlLivenessBatchQuery([]string{"unhex(?)", "unhex(?)"})
+	q := ttlLivenessQuery
 
 	for _, want := range []string{
 		"FROM stellar.ttl_live_until",
 		"argMax(live_until, version)",
-		"key_hash IN (unhex(?), unhex(?))",
+		"key_hash IN (SELECT toFixedString(unhex(arrayJoin({hashes:Array(String)})), 32))",
 		"GROUP BY key_hash",
 		"max_threads = 4",
 		"max_memory_usage = 8000000000",
@@ -145,6 +148,83 @@ func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
 	for _, banned := range []string{"ledger_entries_current", "entry_xdr", "base64Decode"} {
 		if strings.Contains(q, banned) {
 			t.Errorf("batch query resurrects the deleted scan path (%q):\n%s", banned, q)
+		}
+	}
+}
+
+// ttlCountingConn serves ttl_live_until lookups from a map and counts the round trips.
+type ttlCountingConn struct {
+	driver.Conn
+	byHash  map[string]uint32
+	queries int
+	probes  int
+}
+
+func (c *ttlCountingConn) QueryRow(context.Context, string, ...any) driver.Row {
+	c.probes++
+	return scalarRow{v: uint8(1)}
+}
+
+func (c *ttlCountingConn) Query(_ context.Context, _ string, args ...any) (driver.Rows, error) {
+	c.queries++
+	out := &ttlRows{}
+	for _, h := range ttlHashesArg(args) {
+		if lu, ok := c.byHash[h]; ok {
+			out.hashes = append(out.hashes, h)
+			out.liveUntil = append(out.liveUntil, lu)
+		}
+	}
+	return out, nil
+}
+
+// ttlFixture builds n governed keys cycling live, expired, boundary (live_until == asOf) and no-TTL-row,
+// plus a stored zero, and returns the keys with the verdict each must get.
+func ttlFixture(n int, asOf uint32) (*ttlCountingConn, []string, map[string]TTLLiveness) {
+	conn := &ttlCountingConn{byHash: map[string]uint32{}}
+	want := map[string]TTLLiveness{}
+	keys := make([]string, 0, n)
+	for i := range n {
+		k := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("ttl-fixture-%d", i)))
+		keys = append(keys, k)
+		h, _ := TTLKeyHash(k)
+		switch i % 5 {
+		case 0:
+			conn.byHash[h], want[k] = asOf+10, TTLLive
+		case 1:
+			conn.byHash[h], want[k] = asOf-1, TTLArchived
+		case 2:
+			conn.byHash[h], want[k] = asOf, TTLLive
+		case 3:
+			want[k] = TTLUnknown
+		default:
+			conn.byHash[h], want[k] = 0, TTLUnknown
+		}
+	}
+	return conn, keys, want
+}
+
+// TestClassifyTTLLivenessOneLookupForAnyKeyCount pins the round-trip count: one existence probe and one
+// lookup however many keys, so a 25k-entry contract is not 17 serial reads against one shared deadline.
+func TestClassifyTTLLivenessOneLookupForAnyKeyCount(t *testing.T) {
+	const asOf = uint32(1_000)
+	for _, n := range []int{1, 1_501, 4_000, 25_000} {
+		conn, keys, want := ttlFixture(n, asOf)
+		keys = append(keys, keys[0], "not!valid!base64") // duplicate and undecodable inputs
+		want["not!valid!base64"] = TTLUnknown
+		got, err := ClassifyTTLLiveness(context.Background(), conn, keys, asOf)
+		if err != nil {
+			t.Fatalf("n=%d: %v", n, err)
+		}
+		if conn.queries != 1 || conn.probes != 1 {
+			t.Errorf("n=%d: %d lookups and %d probes, want 1 and 1", n, conn.queries, conn.probes)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("n=%d: %d verdicts, want %d", n, len(got), len(want))
+		}
+		for k, w := range want {
+			if got[k] != w {
+				t.Fatalf("n=%d: verdict[%s] = %v, want %v", n, k, got[k], w)
+			}
 		}
 	}
 }

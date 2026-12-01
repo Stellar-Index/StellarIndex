@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
 
 // refreshWithTimeout runs one refresh bounded by timeout and logs a failure
@@ -14,6 +17,19 @@ func refreshWithTimeout(ctx context.Context, refresh func(context.Context) error
 	if err := refresh(refreshCtx); err != nil {
 		logger.Warn(msg, "err", err)
 	}
+}
+
+// startDerivedIndexWatermarks exports every gated derived-index watermark at start and every 5 minutes, so an unbuilt index
+// has a 0 series for the missing-watermark alert from the first scrape.
+func startDerivedIndexWatermarks(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, er *clickhouse.ExplorerReader) {
+	const timeout = 30 * time.Second
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer recoverBackgroundWorker(logger, "derived-index-watermarks")
+		refreshWithTimeout(ctx, er.ObserveDerivedIndexWatermarks, timeout, logger, "derived index watermark initial read")
+		runRefreshLoop(ctx, er.ObserveDerivedIndexWatermarks, 5*time.Minute, timeout, logger, "derived index watermark periodic read")
+	}()
 }
 
 // runRefreshLoop calls refreshWithTimeout on every interval tick until ctx

@@ -154,8 +154,7 @@ func (s *Server) populateGlobalCryptoPrice(ctx context.Context, view GlobalAsset
 		if errors.Is(err, aggregate.ErrNoPrice) {
 			return view // expected miss; leave price fields nil for the on-chain fallback
 		}
-		s.logger.Warn("global asset view: ComputeGlobalPrice failed",
-			"ticker", vc.Ticker, "err", err)
+		s.logReadFailure(ctx, err, "global asset view: ComputeGlobalPrice failed", "ticker", vc.Ticker)
 		// Unread even when the on-chain fallback then prices the view: the better source was not consulted.
 		reportUnreadRead(ctx)
 		return view

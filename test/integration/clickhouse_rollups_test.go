@@ -1518,6 +1518,72 @@ func TestClassifyTTLLiveness_SlimProjectionEndToEnd(t *testing.T) {
 	}
 }
 
+// TestClassifyTTLLiveness_ContractSizedKeySet: a key set at the storage-supply entry limit resolves in one
+// lookup (the hashes ride a query parameter, not the query text) with the same verdicts as small sets,
+// including key hashes ending in 0x00 (about 1 in 256, so present at this size).
+func TestClassifyTTLLiveness_ContractSizedKeySet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	addr := clickhouseAddr(t)
+	conn := dialClickHouse(t, ctx, "stellar")
+
+	const n = 25_000
+	keys := make([]string, 0, n)
+	want := make(map[string]chstore.TTLLiveness, n)
+	rows := make([]chstore.LedgerEntryChangeRow, 0, n)
+	for i := range n {
+		k := ttlGovernedKeyXDR(fmt.Sprintf("bulk-%d", i))
+		keys = append(keys, k)
+		ledger := 72_100_000 + uint32(i) // the change identity is (ledger, tx, op, change): one ledger per key
+		switch i % 4 {
+		case 0:
+			rows = append(rows, ttlChangeRow(k, ledger, 1, ttlAsOf+1, 48))
+			want[k] = chstore.TTLLive
+		case 1:
+			rows = append(rows, ttlChangeRow(k, ledger, 1, ttlAsOf, 48))
+			want[k] = chstore.TTLLive
+		case 2:
+			rows = append(rows, ttlChangeRow(k, ledger, 1, ttlAsOf-1, 48))
+			want[k] = chstore.TTLArchived
+		default:
+			want[k] = chstore.TTLUnknown
+		}
+	}
+	if _, err := chstore.InsertEntryChanges(ctx, addr, rows, 0); err != nil {
+		t.Fatalf("InsertEntryChanges: %v", err)
+	}
+
+	trailingZeroWithTTL := 0
+	for _, k := range keys {
+		h, err := chstore.TTLKeyHash(k)
+		if err != nil {
+			t.Fatalf("TTLKeyHash: %v", err)
+		}
+		if strings.HasSuffix(h, "00") && want[k] != chstore.TTLUnknown {
+			trailingZeroWithTTL++
+		}
+	}
+	if trailingZeroWithTTL == 0 {
+		t.Fatal("fixture has no key hash ending in 0x00 with a TTL row; the FixedString padding case is uncovered")
+	}
+
+	got, err := chstore.ClassifyTTLLiveness(ctx, conn, keys, ttlAsOf)
+	if err != nil {
+		t.Fatalf("ClassifyTTLLiveness: %v", err)
+	}
+	wrong := 0
+	for i, k := range keys {
+		if got[k] != want[k] {
+			if wrong++; wrong <= 5 {
+				t.Errorf("key #%d verdict = %v, want %v", i, got[k], want[k])
+			}
+		}
+	}
+	if wrong > 0 {
+		t.Fatalf("%d of %d verdicts wrong", wrong, n)
+	}
+}
+
 // TestClassifyTTLLiveness_MissingProjectionFailsLoud: with ttl_live_until absent the classifier errors naming the DDL
 // artifact rather than degrading every key to TTLUnknown (which reads as "nothing archived"). The table is renamed away
 // and restored; tests run sequentially and no ledger_entry_changes insert happens in the window (the MV would error).
