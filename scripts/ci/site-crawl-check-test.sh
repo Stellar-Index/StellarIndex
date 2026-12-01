@@ -300,7 +300,7 @@ unset HOME_BADGE_TIME
 
 # --- The status host left on an older commit than the site is caught; a
 # newer hand-built status deploy is not ---
-OLD_SHA="def4567890abcdef4567890abcdef4567890abcd" # gitleaks:allow — fake git SHA, not a secret
+OLD_SHA="$(printf '%040d' 1)"
 STATUS_SHA="$OLD_SHA" STATUS_COMPARE_BODY='{"status":"ahead","ahead_by":3}' run
 expect_fail "a status host behind the site is caught" \
   "status deploy after the last explorer deploy failed or never ran"
