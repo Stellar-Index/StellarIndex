@@ -23,15 +23,21 @@ import (
 // explorerBuildWarmSet is web/explorer/src/lib/build-warm-set.json, the reads the explorer's static build makes per listed asset
 // and per listed market minutes after each deploy restart (TestExplorerBuildWarmSet_MatchesExplorer compares the two). Unwarmed,
 // each /v1/pools read was a cold trades scan of up to 8 s and the burst tripped the latency SLO. A template's {asset} slot takes
-// every assetListing row, {base}/{quote} every marketListing row.
+// every assetListing row, {base}/{quote} every marketListing row, {ticker} every fiat currencyListing row.
 var explorerBuildWarmSet = map[string]string{
-	"assetListing":  "/v1/assets?limit=500&include=sparkline24h,sparkline7d",
-	"assetDetail":   "/v1/assets/{asset}",
-	"assetPools":    "/v1/pools?asset={asset}&limit=100&order_by=volume_24h_usd_desc",
-	"marketListing": "/v1/markets?limit=500&order_by=volume_24h_usd_desc",
-	"pairPools":     "/v1/pools?base={base}&quote={quote}&limit=50",
-	"pairChart":     "/v1/chart?asset={base}&quote={quote}&timeframe=24h&granularity=1h",
+	"assetListing":    "/v1/assets?limit=500&include=sparkline24h,sparkline7d",
+	"assetDetail":     "/v1/assets/{asset}",
+	"assetPools":      "/v1/pools?asset={asset}&limit=100&order_by=volume_24h_usd_desc",
+	"assetChart":      "/v1/chart?asset={asset}&quote=fiat:USD&timeframe=24h&granularity=1h",
+	"marketListing":   "/v1/markets?limit=500&order_by=volume_24h_usd_desc",
+	"pairPools":       "/v1/pools?base={base}&quote={quote}&limit=50",
+	"pairChart":       "/v1/chart?asset={base}&quote={quote}&timeframe=24h&granularity=1h",
+	"currencyListing": "/v1/assets/verified",
+	"currencyChart":   "/v1/chart?asset=fiat:{ticker}&quote=fiat:USD&timeframe=1w&granularity=1d",
 }
+
+// buildWarmSlots is the template slot each listing's rows fill.
+var buildWarmSlots = map[string]string{"assetListing": "{asset}", "marketListing": "{base}", "currencyListing": "{ticker}"}
 
 const (
 	// buildWarmLanes caps the warm's reads in flight.
@@ -73,11 +79,14 @@ const (
 	buildChartRewarmPeriod = 10 * time.Minute
 )
 
-// buildWarmListing is the rows of a listing the build enumerates: asset_id for /v1/assets, base/quote for /v1/markets.
+// buildWarmListing is the rows of a listing the build enumerates: asset_id for /v1/assets, base/quote for /v1/markets,
+// ticker/class for /v1/assets/verified.
 type buildWarmListing []struct {
 	AssetID string `json:"asset_id"`
 	Base    string `json:"base"`
 	Quote   string `json:"quote"`
+	Ticker  string `json:"ticker"`
+	Class   string `json:"class"`
 }
 
 // buildWarmer warms every [explorerBuildWarmSet] read for every row of the listings the build enumerates, retrying a listing
@@ -89,7 +98,7 @@ type buildWarmer struct {
 	now    func() time.Time
 	// sleep waits d, reporting false when ctx ended first.
 	sleep func(ctx context.Context, d time.Duration) bool
-	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by both listings' reads; chartLanes is
+	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by every listing's reads; chartLanes is
 	// [buildChartRewarmLanes].
 	lanes, fillLanes, chartLanes chan struct{}
 	// rewarmPeriod, chartRewarmPeriod and rewarmWindow are [buildRewarmPeriod], [buildChartRewarmPeriod] and [buildRewarmWindow].
@@ -134,15 +143,15 @@ type buildWarmPhase struct {
 	rows                    buildWarmListing
 }
 
-// run warms both listings' reads at once and returns [v1.BuildWarmDone] when both listings answered (rows, or legitimately empty)
+// run warms every listing's reads at once and returns [v1.BuildWarmDone] when every listing answered (rows, or legitimately empty)
 // and at least [buildWarmDonePercent] of the reads answered 200, else [v1.BuildWarmIncomplete]. It logs each pass's and the final
 // per-status counts.
 func (w *buildWarmer) run(ctx context.Context) string {
 	start := w.now()
 	deadline := start.Add(w.budget)
-	var assets, markets buildWarmPhase
+	var assets, markets, currencies buildWarmPhase
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		defer recoverBackgroundWorker(w.logger, "self-prewarm-build-assets")
@@ -153,21 +162,30 @@ func (w *buildWarmer) run(ctx context.Context) string {
 		defer recoverBackgroundWorker(w.logger, "self-prewarm-build-markets")
 		markets = w.phase(ctx, "marketListing", deadline)
 	}()
+	go func() {
+		defer wg.Done()
+		defer recoverBackgroundWorker(w.logger, "self-prewarm-build-currencies")
+		currencies = w.phase(ctx, "currencyListing", deadline)
+	}()
 	wg.Wait()
-	total, ok, clientErrors := assets.total+markets.total, assets.ok+markets.ok, assets.clientErrors+markets.clientErrors
+	phases := []buildWarmPhase{assets, markets, currencies}
+	var total, ok, clientErrors int
 	final := map[int]int{}
-	for _, p := range []buildWarmPhase{assets, markets} {
+	for _, p := range phases {
+		total, ok, clientErrors = total+p.total, ok+p.ok, clientErrors+p.clientErrors
 		for code, n := range p.finalCounts {
 			final[code] += n
 		}
 	}
 	state := v1.BuildWarmIncomplete
 	tooMany := w.warnClientErrors("explorer build warm: client errors past their share", final, total)
-	assetsNotFound, marketsNotFound := w.warnNotFound("assetListing", assets), w.warnNotFound("marketListing", markets)
-	mostlyNotFound := assetsNotFound || marketsNotFound
+	mostlyNotFound := false
+	for i, key := range []string{"assetListing", "marketListing", "currencyListing"} {
+		mostlyNotFound = w.warnNotFound(key, phases[i]) || mostlyNotFound
+	}
 	answered := ok > 0 || total == 0
-	if ctx.Err() == nil && assets.listingOK && markets.listingOK && !tooMany && !mostlyNotFound && answered &&
-		ok*100 >= buildWarmDonePercent*(total-clientErrors) {
+	if ctx.Err() == nil && assets.listingOK && markets.listingOK && currencies.listingOK && !tooMany && !mostlyNotFound &&
+		answered && ok*100 >= buildWarmDonePercent*(total-clientErrors) {
 		state = v1.BuildWarmDone
 	}
 	// The build runs after an incomplete warm too, so a listing's reads stay warm whenever it answered.
@@ -179,16 +197,26 @@ func (w *buildWarmer) run(ctx context.Context) string {
 				period: w.rewarmPeriod, bound: v1.AssetDetailCacheTTL, rows: assets.rows,
 			})
 		}
-		if markets.listingOK {
-			w.rewarms = append(w.rewarms, rewarmReads{
-				name: "pair_chart", listingKey: "marketListing", template: "pairChart", lanes: w.chartLanes,
-				period: w.chartRewarmPeriod, aligned: true, bound: w.chartRewarmPeriod, rows: markets.rows,
-			})
+		// The charts share the one chart lane and the chart grid: each cycle starts as an hour bucket closes.
+		for _, c := range []struct {
+			name, listingKey, template string
+			p                          buildWarmPhase
+		}{
+			{"asset_chart", "assetListing", "assetChart", assets},
+			{"pair_chart", "marketListing", "pairChart", markets},
+			{"currency_chart", "currencyListing", "currencyChart", currencies},
+		} {
+			if c.p.listingOK {
+				w.rewarms = append(w.rewarms, rewarmReads{
+					name: c.name, listingKey: c.listingKey, template: c.template, lanes: w.chartLanes,
+					period: w.chartRewarmPeriod, aligned: true, bound: w.chartRewarmPeriod, rows: c.p.rows,
+				})
+			}
 		}
 	}
 	w.logger.Info("explorer build warm finished", "state", state, "paths", total, "ok", ok, "client_errors", clientErrors,
-		"asset_listing_ok", assets.listingOK, "market_listing_ok", markets.listingOK,
-		"passes", max(assets.passes, markets.passes), "status", statusBreakdown(final),
+		"asset_listing_ok", assets.listingOK, "market_listing_ok", markets.listingOK, "currency_listing_ok", currencies.listingOK,
+		"passes", max(assets.passes, markets.passes, currencies.passes), "status", statusBreakdown(final),
 		"duration", w.now().Sub(start).Round(time.Second).String())
 	return state
 }
@@ -196,7 +224,7 @@ func (w *buildWarmer) run(ctx context.Context) string {
 // rewarmReads is one listing's re-warmed reads: its template's read for every row, re-asked each period.
 type rewarmReads struct {
 	name, listingKey, template string
-	// lanes are the slots its reads take: the asset re-warm keeps the warm's, the chart re-warm its own.
+	// lanes are the slots its reads take: the asset re-warm keeps the warm's, the chart re-warms the one chart lane.
 	lanes  chan struct{}
 	period time.Duration
 	// aligned starts cycles on the wall-clock multiples of period, so one starts as each bucket of that grid closes.
@@ -250,7 +278,7 @@ func (w *buildWarmer) rewarmLoop(ctx context.Context, rr rewarmReads) {
 			rows = fresh
 		}
 		counts := map[int]int{code: 1}
-		paths := buildWarmPaths(map[string]string{rr.template: explorerBuildWarmSet[rr.template]}, rows, rows)
+		paths := buildWarmPaths(map[string]string{rr.template: explorerBuildWarmSet[rr.template]}, rr.listingKey, rows)
 		for _, c := range w.pass(ctx, rr.lanes, paths, end) {
 			counts[c]++
 		}
@@ -326,12 +354,7 @@ func (w *buildWarmer) warnNotFound(listingKey string, p buildWarmPhase) bool {
 // deadline passes.
 func (w *buildWarmer) phase(ctx context.Context, listingKey string, deadline time.Time) buildWarmPhase {
 	rows, listingOK := w.listing(ctx, explorerBuildWarmSet[listingKey], deadline)
-	var pending []string
-	if listingKey == "assetListing" {
-		pending = buildWarmPaths(explorerBuildWarmSet, rows, nil)
-	} else {
-		pending = buildWarmPaths(explorerBuildWarmSet, nil, rows)
-	}
+	pending := buildWarmPaths(explorerBuildWarmSet, listingKey, rows)
 	res := buildWarmPhase{listingOK: listingOK, total: len(pending), finalCounts: map[int]int{}, rows: rows}
 	backoff := buildWarmBackoffMin
 	for len(pending) > 0 && ctx.Err() == nil && w.now().Before(deadline) {
@@ -530,26 +553,25 @@ func statusBreakdown(counts map[int]int) string {
 	return strings.Join(parts, " ")
 }
 
-// buildWarmPaths expands every per-row template of set over the listings' rows; listing templates are skipped and a template
-// whose slots no listing fills expands to nothing.
-func buildWarmPaths(set map[string]string, assets, markets buildWarmListing) []string {
+// buildWarmPaths expands every per-row template of set whose slot listingKey's rows fill ([buildWarmSlots]); listing templates
+// are skipped. A currency row fills {ticker} only when fiat, as the build renders a currency page for fiat rows only.
+func buildWarmPaths(set map[string]string, listingKey string, rows buildWarmListing) []string {
+	slot := buildWarmSlots[listingKey]
 	var paths []string
 	for _, key := range slices.Sorted(maps.Keys(set)) {
 		tmpl := set[key]
-		switch {
-		case strings.HasSuffix(key, "Listing"):
-		case strings.Contains(tmpl, "{asset}"):
-			for _, row := range assets {
-				if row.AssetID != "" {
-					paths = append(paths, strings.ReplaceAll(tmpl, "{asset}", escapeSlot(tmpl, row.AssetID)))
-				}
-			}
-		case strings.Contains(tmpl, "{base}"):
-			for _, row := range markets {
-				if row.Base != "" && row.Quote != "" {
-					r := strings.NewReplacer("{base}", url.QueryEscape(row.Base), "{quote}", url.QueryEscape(row.Quote))
-					paths = append(paths, r.Replace(tmpl))
-				}
+		if slot == "" || strings.HasSuffix(key, "Listing") || !strings.Contains(tmpl, slot) {
+			continue
+		}
+		for _, row := range rows {
+			switch {
+			case slot == "{asset}" && row.AssetID != "":
+				paths = append(paths, strings.ReplaceAll(tmpl, "{asset}", escapeSlot(tmpl, row.AssetID)))
+			case slot == "{base}" && row.Base != "" && row.Quote != "":
+				r := strings.NewReplacer("{base}", url.QueryEscape(row.Base), "{quote}", url.QueryEscape(row.Quote))
+				paths = append(paths, r.Replace(tmpl))
+			case slot == "{ticker}" && row.Ticker != "" && row.Class == "fiat":
+				paths = append(paths, strings.ReplaceAll(tmpl, "{ticker}", url.QueryEscape(row.Ticker)))
 			}
 		}
 	}

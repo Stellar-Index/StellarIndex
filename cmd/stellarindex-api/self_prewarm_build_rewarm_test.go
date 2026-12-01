@@ -164,18 +164,40 @@ func TestBuildRewarm_ChartsOnTheTenMinuteGrid(t *testing.T) {
 	if got := f.asked(markets); got != 6+3 {
 		t.Errorf("%s asked %d times, want the warm's 6 plus 3 rewarm cycles", markets, got)
 	}
-	for _, p := range testBuildReads[6:] {
+	for _, p := range testBuildReads[6:8] {
 		if got := f.asked(p); got != 1+3 {
 			t.Errorf("%s asked %d times, want the warm's 1 plus 3 rewarm cycles", p, got)
 		}
 	}
-	for _, p := range append([]string{explorerBuildWarmSet["assetListing"]}, testBuildReads[:6]...) {
+	for _, p := range append([]string{explorerBuildWarmSet["assetListing"]}, slices.Concat(testBuildReads[:6], testBuildReads[8:])...) {
 		if got := f.asked(p); got != 1 {
 			t.Errorf("%s asked %d times, want the warm's 1 only", p, got)
 		}
 	}
 	if !strings.Contains(logs.String(), `level=INFO msg="explorer build rewarm finished" reads=pair_chart cycles=3`) {
 		t.Errorf("chart summary not logged:\n%s", logs.String())
+	}
+}
+
+// TestBuildRewarm_EmbedChartsOnTheChartLane: the asset and currency embeds' charts expire on the same grid as the pair charts,
+// so they are re-warmed on the chart lane each cycle too.
+func TestBuildRewarm_EmbedChartsOnTheChartLane(t *testing.T) {
+	for name, reads := range map[string][]string{"asset_chart": testBuildReads[8:10], "currency_chart": testBuildReads[10:]} {
+		f := &fakeAPI{}
+		w, logs, _ := fakeClockWarmer(t, f)
+		if state := w.run(context.Background()); state != v1.BuildWarmDone {
+			t.Fatalf("state %q, want done; log:\n%s", state, logs)
+		}
+		onlyRewarm(t, w, name)
+		if w.rewarms[0].lanes != w.chartLanes || !w.rewarms[0].aligned {
+			t.Errorf("%s re-warms off the chart lane or grid", name)
+		}
+		w.rewarm(context.Background())
+		for _, p := range reads {
+			if got := f.asked(p); got < 1+2 {
+				t.Errorf("%s: %s asked %d times, want the warm's 1 plus a rewarm each cycle", name, p, got)
+			}
+		}
 	}
 }
 

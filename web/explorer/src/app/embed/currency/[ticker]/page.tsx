@@ -13,6 +13,7 @@ import { LivePrice } from '../../LivePrice';
 import { EmbedCurrencyPathView } from './EmbedCurrencyPathView';
 import { LiveUsdRate } from './LiveUsdRate';
 import { buildFetchOptional, isCIStub } from '@/lib/buildFetch';
+import { BUILD_WARM_SET, buildWarmPath } from '@/lib/buildWarmSet';
 import { CURRENT_NETWORK } from '@/lib/networks';
 
 type Params = Promise<{ ticker: string }>;
@@ -58,7 +59,7 @@ async function listedTickers(): Promise<{ ticker: string }[]> {
   // pre-rendered set focused on FX-rate widget consumers.
   const rows = await buildFetchOptional<
     Array<{ ticker: string; class: string }>
-  >('/v1/assets/verified');
+  >(BUILD_WARM_SET.currencyListing);
   const tickers = (rows ?? [])
     .filter((row) => row.class === 'fiat')
     .map((row) => row.ticker);
@@ -94,7 +95,7 @@ async function fetchFxSeries(
   ticker: string,
 ): Promise<{ date: string; inverse_usd: number; raw: string }[]> {
   const data = await buildFetchOptional<{ points?: ChartPoint[] }>(
-    `/v1/chart?asset=fiat:${encodeURIComponent(ticker)}&quote=fiat:USD&timeframe=1w&granularity=1d`,
+    buildWarmPath(BUILD_WARM_SET.currencyChart, { ticker }),
   );
   return (data?.points ?? [])
     .map((p) => ({
