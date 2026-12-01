@@ -20,6 +20,22 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.156.0] - 2026-12-01
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Added
+
+- **api:** a `/v1/chart` read slower than 200 ms logs its time by phase, and `stellarindex_api_chart_slot_wait_seconds` records the wait for a rebuild slot. `stellarindex_api_cache_ops_total` gains `result="coalesced"` for a read that waited on another request's build; it was counted as a hit (#4543).
+- **api:** the post-start warm covers the charts the embed pages read (#4543).
+- **monitoring:** the API exports eight derived-index watermarks at start and every five minutes, so `stellarindex_derived_index_watermark_missing` no longer goes silent after a restart (#4541).
+
+### Fixed
+
+- **api:** a response to a request the client abandoned is counted under `request_cancelled`, and the degraded-ratio alerts leave that reason out of both sides of the ratio. The lookup failure it caused logs at debug unless the request had run five seconds (#4541).
+- **storage:** TTL liveness for a contract's storage entries is one lookup for any key count; it was a serial read per 1,500 keys and timed out the `contract_storage_supply` refresh for a large contract under load (#4542).
+- **api:** a warm lane no longer gives up on a fill that is still running, which let a third fill start (#4543).
+
 ## [v0.155.0] - 2026-12-01
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -72,27 +88,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 ### Fixed
 
 - **api, ci:** the post-start warm for the explorer build no longer exhausts the shared fill slots and reports `done` on a failed run. Fill-backed reads use two lanes, failed reads are retried within a 15-minute budget, and the warm's own requests are exempt from the anonymous rate limit through a per-process token (#4529).
-
-## [v0.151.0] - 2026-11-30
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Added
-
-- **api, explorer:** `/v1/rwa/assets` carries curated per-company figures beside the verified totals, and a separately labelled `face_value` block. `stellarindex-ops curated-rwa-sync` reads the curated query (#4516).
-- **api, explorer:** `/v1/diagnostics/ingestion` reports `last_processed_ledger` and `live_lag_seconds` per source. The status page's coverage table shows a "Verified" tick and a "Live lag" column in place of "Data age" (#4520).
-- **api, explorer:** a TTL-archived lending reserve, backstop balance or pool instance is served at its last written state and counted in totals, marked `archived` with `archived_entries` and `last_write_ledger`. An archived reserve does not rank on the rates and yields routes (#4523).
-- **api:** `/v1/readyz` reports an informational `warm` field (`running`, `done`, `off`) (#4518).
-
-### Changed
-
-- **api:** a lending reserve whose price is stale is left out of every USD total on the lending routes; the total is flagged `lower_bound` and the reserve is listed under `excluded` with reason `price_stale`. `flags.stale` is set only when the data itself is old or every price is stale (#4517).
-- **api:** a lending response whose total is a lower bound only because an item cannot be valued is no longer marked degraded: it is cacheable (`max-age=30, s-maxage=60`) and does not count in the degraded-response metrics. A failed or partial read, including an entry that does not decode, still does (#4521).
-- **ci:** the release gate passes a NOT PROVEN weekly SLA proof with a warning when every availability row passes, each missed latency row was over target for at most 1.0 % of the window and no endpoint repeats a miss from the preceding proof. The proof generator writes a machine-readable record beside each document (#4519).
-
-### Fixed
-
-- **api, ci:** the post-start warm covers every read the explorer build makes, and the deploy workflow waits for it before dispatching the build, so a deploy no longer serves the build from cold caches (#4518).
-- **api:** the served-price guard retries its baseline read once on a stale pooled connection before serving a candidate unguarded; `stellarindex_pricingguard_trailing_fetch_recovered_total` counts the recoveries (#4522).
-- **ops:** the data-freshness check gives the Spiko NAV source a four-day bound, so a source that publishes on business days does not raise `stellarindex_data_source_stale` over a weekend (#4515).
 
