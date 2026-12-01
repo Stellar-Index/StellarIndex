@@ -143,6 +143,7 @@ func (r *ExplorerReader) ContractStorageSupply(ctx context.Context, contractID s
 // fillSteps records the elapsed time of each query step so a deadline failure says where the budget went.
 type fillSteps struct {
 	entries int
+	skipped int // keys served from the previous fill's live set instead of looked up
 	parts   []string
 }
 
@@ -155,7 +156,7 @@ func (f *fillSteps) run(name string, fn func() error) error {
 }
 
 func (f *fillSteps) String() string {
-	return fmt.Sprintf("entries=%d %s", f.entries, strings.Join(f.parts, " "))
+	return fmt.Sprintf("entries=%d ttl_skipped=%d %s", f.entries, f.skipped, strings.Join(f.parts, " "))
 }
 
 func (r *ExplorerReader) contractStorageSupply(ctx context.Context, contractID string, steps *fillSteps) (ContractStorageSupply, error) {
@@ -222,19 +223,51 @@ func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractSt
 	if err := steps.run("tip_read", func() (err error) { tip, err = r.LakeTipLedger(ctx); return }); err != nil {
 		return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
 	}
-	keys := make([]string, len(s.balances))
-	for i, b := range s.balances {
-		keys[i] = b.keyB64
+	// Verdict for a key skipped here equals a full lookup's: its true live_until is >= the remembered one, which is >= tip, so
+	// settle sees it live either way.
+	prev := r.supplyTTL.get(s.ContractID)
+	liveUntil := make(map[string]uint32, len(s.balances))
+	var keys []string
+	for _, b := range s.balances {
+		if h, err := ttlKeyHashRaw(b.keyB64); err == nil {
+			if e, ok := prev[h]; ok && e.ledger == b.ledger && e.liveUntil >= tip {
+				liveUntil[b.keyB64] = e.liveUntil
+				continue
+			}
+		}
+		keys = append(keys, b.keyB64)
 	}
-	if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
-		return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
-	}
-	var liveUntil map[string]uint32
-	if err := steps.run("ttl_lookup", func() (err error) { liveUntil, err = ttlLiveUntilBatch(ctx, r.conn, keys); return }); err != nil {
-		return fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", s.ContractID, err)
+	steps.skipped = len(liveUntil)
+	if len(keys) > 0 {
+		if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
+			return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
+		}
+		var found map[string]uint32
+		if err := steps.run("ttl_lookup", func() (err error) { found, err = ttlLiveUntilBatch(ctx, r.conn, keys); return }); err != nil {
+			return fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", s.ContractID, err)
+		}
+		for k, lu := range found {
+			liveUntil[k] = lu
+		}
 	}
 	s.settle(liveUntil, tip)
+	r.supplyTTL.store(s.ContractID, liveKeys(s.balances, liveUntil, tip))
 	return nil
+}
+
+// liveKeys is the next fill's skip set: every key whose live_until reaches tip, with the entry ledger it was read against.
+func liveKeys(balances []heldBalance, liveUntil map[string]uint32, tip uint32) map[[32]byte]supplyTTLEntry {
+	out := make(map[[32]byte]supplyTTLEntry, len(balances))
+	for _, b := range balances {
+		lu := liveUntil[b.keyB64]
+		if lu < tip || lu == 0 {
+			continue
+		}
+		if h, err := ttlKeyHashRaw(b.keyB64); err == nil {
+			out[h] = supplyTTLEntry{liveUntil: lu, ledger: b.ledger}
+		}
+	}
+	return out
 }
 
 // settle re-derives the sum under TTL verdicts at tip: lapsed temporary dropped, lapsed persistent kept as archived. A live_until below

@@ -299,9 +299,9 @@ type ExplorerReader struct {
 	stateCache  *accountStateCache
 	stateFlight *perKeyFlight
 
-	// ttlVerdicts fronts ClassifyTTLLiveness for SoroswapPairReserves' archived-pair filter.
-	// The classification scans the ttl prefix and cannot run per request, so verdicts are served stale-while-revalidate.
+	// ttlVerdicts fronts ClassifyTTLLiveness for SoroswapPairReserves' archived-pair filter; it cannot run per request, so it is served stale-while-revalidate.
 	ttlVerdicts *ttlLivenessCache
+	supplyTTL   supplyTTLMemo
 
 	// refreshGate bounds concurrent detached cache refreshes (see refresh_gate.go); nil in test-built readers admits everything.
 	refreshGate *RefreshGate

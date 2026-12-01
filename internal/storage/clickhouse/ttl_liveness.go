@@ -46,12 +46,19 @@ var errTTLLiveUntilTableMissing = errors.New(
 
 // TTLKeyHash returns the TTL key hash for a base64 LedgerKey: sha256 over the decoded key bytes, as stellar-core derives LedgerKeyTtl.keyHash.
 func TTLKeyHash(keyXDR string) (string, error) {
+	sum, err := ttlKeyHashRaw(keyXDR)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func ttlKeyHashRaw(keyXDR string) ([32]byte, error) {
 	raw, err := base64.StdEncoding.DecodeString(keyXDR)
 	if err != nil {
-		return "", fmt.Errorf("clickhouse: TTLKeyHash: decode key_xdr: %w", err)
+		return [32]byte{}, fmt.Errorf("clickhouse: TTLKeyHash: decode key_xdr: %w", err)
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return sha256.Sum256(raw), nil
 }
 
 // TTLLiveness is the verdict for one entry key.
