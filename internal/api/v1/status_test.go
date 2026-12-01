@@ -1036,24 +1036,35 @@ func TestStatusSourceCountQueries_MatchPromtoolFixture(t *testing.T) {
 	type outcome struct {
 		total, active float64
 		massiveGauge  bool
+		massiveEvents bool
 	}
 	var before, after *outcome
 	for _, tc := range doc.Tests {
 		o := outcome{total: -1, active: -1}
 		for _, s := range tc.InputSeries {
-			if massiveEnabledSeriesRE.MatchString(s.Series) && strings.Contains(s.Series, `source="massive"`) {
+			if !strings.Contains(s.Series, `source="massive"`) {
+				continue
+			}
+			o.massiveEvents = true
+			if massiveEnabledSeriesRE.MatchString(s.Series) {
 				o.massiveGauge = true
 			}
 		}
 		for _, e := range tc.PromQLExprTest {
-			if len(e.ExpSamples) != 1 {
-				t.Fatalf("case %q: expression has %d expected samples, want exactly one scalar count", tc.Name, len(e.ExpSamples))
+			// count() of an empty vector returns no sample, so an empty expectation is a count of 0.
+			var count float64
+			switch len(e.ExpSamples) {
+			case 0:
+			case 1:
+				count = e.ExpSamples[0].Value
+			default:
+				t.Fatalf("case %q: expression has %d expected samples, want at most one scalar count", tc.Name, len(e.ExpSamples))
 			}
 			switch got := normalizePromQL(e.Expr); got {
 			case wantTotal:
-				o.total = e.ExpSamples[0].Value
+				o.total = count
 			case wantActive:
-				o.active = e.ExpSamples[0].Value
+				o.active = count
 			default:
 				t.Errorf("case %q evaluates an expression that is neither totalSourcesQuery nor "+
 					"activeSourcesQuery — the fixture has drifted from status.go and no longer "+
@@ -1067,9 +1078,10 @@ func TestStatusSourceCountQueries_MatchPromtoolFixture(t *testing.T) {
 			t.Errorf("case %q expects active %v > total %v — the numerator is a strict subset of "+
 				"the denominator by construction", tc.Name, o.active, o.total)
 		}
-		if o.massiveGauge {
+		switch {
+		case o.massiveGauge:
 			after = &o
-		} else {
+		case o.massiveEvents:
 			before = &o
 		}
 	}
