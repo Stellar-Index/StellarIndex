@@ -63,28 +63,38 @@ func (h *memoHarness) script() {
 // returns the key count the long-lived reader's TTL lookups carried.
 func (h *memoHarness) fill() int {
 	h.t.Helper()
+	got, want, looked := h.fillBoth()
+	if !sameSupply(got, want) {
+		h.t.Fatalf("incremental %+v differs from full lookup %+v", got, want)
+	}
+	return looked
+}
+
+func sameSupply(got, want ContractStorageSupply) bool {
+	return got.Total.Cmp(want.Total) == 0 && got.BalanceEntries == want.BalanceEntries &&
+		got.ArchivedEntries == want.ArchivedEntries && got.AsOfLedger == want.AsOfLedger &&
+		(got.ArchivedTotal == nil) == (want.ArchivedTotal == nil) &&
+		(got.ArchivedTotal == nil || got.ArchivedTotal.Cmp(want.ArchivedTotal) == 0)
+}
+
+// fillBoth returns the long-lived reader's reading, a fresh reader's full-lookup reading, and the key count the
+// long-lived reader's TTL lookups carried.
+func (h *memoHarness) fillBoth() (got, want ContractStorageSupply, looked int) {
+	h.t.Helper()
+	var err error
 	h.conn.ttlLookups = nil
 	h.script()
-	got, err := h.r.ContractStorageSupply(context.Background(), caocxwnxContractID)
-	if err != nil {
+	if got, err = h.r.ContractStorageSupply(context.Background(), caocxwnxContractID); err != nil {
 		h.t.Fatalf("incremental fill: %v", err)
 	}
-	looked := 0
 	for _, n := range h.conn.ttlLookups {
 		looked += n
 	}
 	h.script()
-	want, err := newExplorerReader(h.conn).ContractStorageSupply(context.Background(), caocxwnxContractID)
-	if err != nil {
+	if want, err = newExplorerReader(h.conn).ContractStorageSupply(context.Background(), caocxwnxContractID); err != nil {
 		h.t.Fatalf("full fill: %v", err)
 	}
-	if got.Total.Cmp(want.Total) != 0 || got.BalanceEntries != want.BalanceEntries ||
-		got.ArchivedEntries != want.ArchivedEntries || got.AsOfLedger != want.AsOfLedger ||
-		(got.ArchivedTotal == nil) != (want.ArchivedTotal == nil) ||
-		(got.ArchivedTotal != nil && got.ArchivedTotal.Cmp(want.ArchivedTotal) != 0) {
-		h.t.Fatalf("incremental %+v differs from full lookup %+v", got, want)
-	}
-	return looked
+	return got, want, looked
 }
 
 func TestSupplyTTLMemoMatchesFullLookupAcrossFills(t *testing.T) {
@@ -192,10 +202,65 @@ func TestSupplyTTLMemoExpiresToFullLookup(t *testing.T) {
 	}
 }
 
+// Fills chained under the age cap must not keep renewing it: an hour after the last FULL lookup the next fill is full again.
+func TestSupplyTTLMemoAgeCountsFromLastFullLookup(t *testing.T) {
+	h := newMemoHarness(t)
+	n := len(h.keys)
+	for _, k := range h.keys {
+		h.conn.liveUntil[k] = h.conn.tip + 100
+	}
+	clock := time.Unix(1_000_000, 0)
+	h.r.supplyTTL.now = func() time.Time { return clock }
+	h.fill()
+	clock = clock.Add(40 * time.Minute)
+	if got := h.fill(); got != 0 {
+		t.Fatalf("fill inside the cap looked up %d keys, want 0", got)
+	}
+	clock = clock.Add(40 * time.Minute) // 80 minutes after the last full lookup, 40 after the last fill
+	if got := h.fill(); got != n {
+		t.Fatalf("fill past the cap looked up %d keys, want a full lookup of %d", got, n)
+	}
+}
+
+// With the same entry ledger_seq a TTL row that is LOWER than remembered (a lagging or recreated row) is invisible to a skipping
+// fill; the bound is the age cap, after which the full lookup corrects it.
+func TestSupplyTTLMemoStaleVerdictIsBoundedByAge(t *testing.T) {
+	h := newMemoHarness(t)
+	for _, k := range h.keys {
+		h.conn.liveUntil[k] = h.conn.tip + 100
+	}
+	clock := time.Unix(1_000_000, 0)
+	h.r.supplyTTL.now = func() time.Time { return clock }
+	h.fill()
+
+	h.conn.liveUntil[h.keys[1]] = h.conn.tip - 5
+	clock = clock.Add(10 * time.Minute)
+	if got, want, _ := h.fillBoth(); sameSupply(got, want) {
+		t.Fatal("skipping fill matched the full lookup; the test no longer shows the stale window")
+	}
+	clock = clock.Add(supplyTTLMemoMaxAge)
+	if got := h.fill(); got != len(h.keys) {
+		t.Fatalf("fill past the cap looked up %d keys, want a full lookup", got)
+	}
+}
+
+func TestSupplyTTLMemoTipRegressionMatchesFullLookup(t *testing.T) {
+	h := newMemoHarness(t)
+	tip := h.conn.tip
+	for _, k := range h.keys {
+		h.conn.liveUntil[k] = tip + 100
+	}
+	h.conn.liveUntil[h.keys[2]] = tip + 20
+	h.conn.tip = tip + 50
+	h.fill()
+	h.conn.tip = tip
+	h.fill()
+}
+
 func TestSupplyTTLMemoIsBoundedPerContract(t *testing.T) {
 	var m supplyTTLMemo
 	for i := range supplyTTLMemoMaxContracts + 10 {
-		m.store(strconv.Itoa(i), map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}})
+		m.store(strconv.Itoa(i), map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, true)
 	}
 	if len(m.byContract) > supplyTTLMemoMaxContracts {
 		t.Fatalf("memo holds %d contracts, cap %d", len(m.byContract), supplyTTLMemoMaxContracts)

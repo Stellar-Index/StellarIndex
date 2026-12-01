@@ -251,7 +251,7 @@ func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractSt
 		}
 	}
 	s.settle(liveUntil, tip)
-	r.supplyTTL.store(s.ContractID, liveKeys(s.balances, liveUntil, tip))
+	r.supplyTTL.store(s.ContractID, liveKeys(s.balances, liveUntil, tip), steps.skipped == 0)
 	return nil
 }
 

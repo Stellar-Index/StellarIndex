@@ -10,11 +10,11 @@ import (
 // itself is NOT monotone per key (argMax(version) takes the latest write, and a deleted-then-recreated entry restarts at a lower
 // live_until), which is why a changed entry ledger_seq always forces a fresh lookup.
 const (
-	// supplyTTLMemoMaxAge forces a full lookup periodically, bounding how long a verdict skewed by a TTL row that lagged its entry row
-	// at one fill could persist.
+	// supplyTTLMemoMaxAge is counted from the last FULL lookup, so no verdict is more than this old: a TTL row that lagged its entry
+	// row at one fill is corrected by the next full lookup.
 	supplyTTLMemoMaxAge = time.Hour
 	// supplyTTLMemoMaxContracts bounds memory: a contract holds at most maxContractStorageBalanceEntries (25,000) entries at about
-	// 64 bytes each (32-byte hash key + 8 bytes of value + map overhead), 1.6 MB, so the memo is at most ~51 MB.
+	// 100 bytes each (32-byte hash key + 8 bytes of value + map overhead), 2.5 MB, so the memo is at most ~80 MB.
 	supplyTTLMemoMaxContracts = 32
 )
 
@@ -54,18 +54,24 @@ func (m *supplyTTLMemo) get(contractID string) map[[32]byte]supplyTTLEntry {
 	return set.entries
 }
 
-// store replaces the contract's map after a successful fill, evicting an arbitrary other contract when full.
-func (m *supplyTTLMemo) store(contractID string, entries map[[32]byte]supplyTTLEntry) {
+// store replaces the contract's map after a successful fill, evicting an arbitrary other contract when full. Only a fill that looked
+// up every key (full) renews the age, so no verdict is ever more than supplyTTLMemoMaxAge from a full lookup.
+func (m *supplyTTLMemo) store(contractID string, entries map[[32]byte]supplyTTLEntry, full bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.byContract == nil {
 		m.byContract = make(map[string]supplyTTLMemoSet)
 	}
-	if _, ok := m.byContract[contractID]; !ok && len(m.byContract) >= supplyTTLMemoMaxContracts {
+	at := m.clock()
+	if old, ok := m.byContract[contractID]; ok {
+		if !full {
+			at = old.at
+		}
+	} else if len(m.byContract) >= supplyTTLMemoMaxContracts {
 		for k := range m.byContract {
 			delete(m.byContract, k)
 			break
 		}
 	}
-	m.byContract[contractID] = supplyTTLMemoSet{at: m.clock(), entries: entries}
+	m.byContract[contractID] = supplyTTLMemoSet{at: at, entries: entries}
 }
