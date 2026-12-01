@@ -79,7 +79,7 @@ func (r *recordingPoolsReader) seen() []poolsCall {
 
 // TestPrewarmPoolsWarmsTheLimitsTheExplorerSends: every limit a caller sends must be a hit after one prewarm. The limits
 // are written out, not derived, so the test pins the callers' numbers: 8 is the /network top-markets panel, 100 the
-// OpenAPI default and the /dexes page.
+// OpenAPI default and the /dexes page; the asset pages are the explorer build's assetPools read.
 func TestPrewarmPoolsWarmsTheLimitsTheExplorerSends(t *testing.T) {
 	rec := &recordingPoolsReader{}
 	cached := v1.NewCachedMarketsReader(rec, 2*time.Minute)
@@ -96,6 +96,15 @@ func TestPrewarmPoolsWarmsTheLimitsTheExplorerSends(t *testing.T) {
 		}
 		if n := len(rec.seen()); n != warmed {
 			t.Fatalf("GET /v1/pools?limit=%d after prewarm reached the database (%d scans); its first visitor pays the cold scan", limit, n)
+		}
+	}
+	for _, asset := range []string{"native", "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"} {
+		filter := timescale.PoolsFilter{Sources: v1.DexSourceNames(), Asset: asset}
+		if _, _, err := cached.AllPools(context.Background(), filter, "", 100, timescale.MarketsOrderVolume24hDesc); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(rec.seen()); n != warmed {
+			t.Fatalf("GET /v1/pools?asset=%s&limit=100 after prewarm reached the database (%d scans)", asset, n)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"testing"
 
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
@@ -16,6 +17,7 @@ import (
 type storageSupplyStub struct {
 	byContract map[string]clickhouse.ContractStorageSupply
 	err        error
+	mu         sync.Mutex // the contract arm reads rows concurrently
 	asked      []string
 	onAsk      func()
 }
@@ -23,7 +25,9 @@ type storageSupplyStub struct {
 func (s *storageSupplyStub) ContractStorageSupply(
 	_ context.Context, contractID string,
 ) (clickhouse.ContractStorageSupply, error) {
+	s.mu.Lock()
 	s.asked = append(s.asked, contractID)
+	s.mu.Unlock()
 	if s.onAsk != nil {
 		s.onAsk()
 	}

@@ -121,3 +121,28 @@ func TestRedisCompositeMetaEmitsCacheOps(t *testing.T) {
 		t.Fatalf("error = %v, want %v", got, errs+1)
 	}
 }
+
+func (stubMarkets) AllPools(context.Context, timescale.PoolsFilter, string, int, timescale.MarketsOrder) ([]v1.Pool, string, error) {
+	return []v1.Pool{{Source: "sdex", Base: "native", Quote: "fiat:USD"}}, "", nil
+}
+
+// The every-row pools snapshot never goes to Redis; a paged pools read still does.
+func TestPoolsSnapshotStaysOutOfRedis(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	r := CachedMarketsReader{Inner: stubMarkets{}, RDB: rdb, Log: slog.New(slog.DiscardHandler)}
+	ctx := context.Background()
+	if _, _, err := r.AllPools(ctx, timescale.PoolsFilter{}, "", timescale.PoolsLimitAll, timescale.MarketsOrderVolume24hDesc); err != nil {
+		t.Fatal(err)
+	}
+	if keys := mr.Keys(); len(keys) != 0 {
+		t.Fatalf("snapshot read wrote Redis keys %v", keys)
+	}
+	if _, _, err := r.AllPools(ctx, timescale.PoolsFilter{}, "", 100, timescale.MarketsOrderVolume24hDesc); err != nil {
+		t.Fatal(err)
+	}
+	if keys := mr.Keys(); len(keys) != 1 {
+		t.Fatalf("paged read wrote Redis keys %v, want 1", keys)
+	}
+}

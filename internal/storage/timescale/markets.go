@@ -87,12 +87,16 @@ type PoolsFilter struct {
 	Asset   string
 }
 
+// PoolsLimitAll is the AllPools limit that returns every row unpaged, with no next cursor.
+const PoolsLimitAll = -1
+
 // AllPools returns every (source, base, quote) tuple observed in the trailing MarketsRecencyWindow for /v1/pools, not collapsed across sources; the cursor shape depends on the order (volume-desc vs pair-asc).
 func (s *Store) AllPools(ctx context.Context, filter PoolsFilter, cursor string, limit int, order MarketsOrder) ([]Pool, string, error) { //nolint:gocognit // limit clamp + order branch + scan loop are linear; splitting would scatter the request lifecycle
-	if limit < 1 {
+	switch {
+	case limit == PoolsLimitAll:
+	case limit < 1:
 		limit = 100
-	}
-	if limit > 500 {
+	case limit > 500:
 		limit = 500
 	}
 	since := time.Now().UTC().Add(-MarketsRecencyWindow)
@@ -103,7 +107,7 @@ func (s *Store) AllPools(ctx context.Context, filter PoolsFilter, cursor string,
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := make([]Pool, 0, limit)
+	out := make([]Pool, 0, max(limit, 0))
 	hasMore := false
 	n := 0
 	for rows.Next() {
@@ -120,7 +124,7 @@ func (s *Store) AllPools(ctx context.Context, filter PoolsFilter, cursor string,
 			return nil, "", fmt.Errorf("timescale: AllPools scan: %w", err)
 		}
 		n++
-		if n > limit {
+		if limit != PoolsLimitAll && n > limit {
 			hasMore = true
 			break
 		}
@@ -384,7 +388,11 @@ func buildPoolsQuery(since time.Time, filter PoolsFilter, cursor string, limit i
 // poolsQueryArgs binds $1..$10 for buildPoolsQuery; $10 is the native-XLM SAC.
 func poolsQueryArgs(since time.Time, filter PoolsFilter, cursor string, limit int) []any {
 	forms, canons := sacAliasFoldBind()
-	args := append([]any{since, cursor, limit + 1}, poolsFilterArgs(filter)...)
+	var fetch any = limit + 1
+	if limit == PoolsLimitAll {
+		fetch = nil // LIMIT NULL is LIMIT ALL
+	}
+	args := append([]any{since, cursor, fetch}, poolsFilterArgs(filter)...)
 	return append(args, forms, canons, canonical.NativeSACContractID())
 }
 

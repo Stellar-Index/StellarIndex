@@ -480,10 +480,13 @@ Seed the missing spelling with the flagged row's decimals: [dex.md#dex-nonstanda
 
 ## stellarindex_decimals_guard_unconfirmed
 
-P3 ticket, `for: 1h`. A correction write is stranded, or the count of unreadable assets rose over the last day.
+P3 ticket, `for: 1h`. A correction write is stranded, or an unreadable asset's trading turned material in the last day.
 
 - `stellarindex_decimals_guard_pending_writes`: a token's `decimals()` was confirmed non-7 and the `nonstandard_decimals_assets` write keeps failing. Its pairs are served uncorrected. The guard retries every 15 minutes.
-- `stellarindex_decimals_guard_unresolved_assets`: the lake could not derive `decimals()` for a traded Soroban asset. Its pairs are priced on the 7-decimals assumption. The alert reads the per-asset series `stellarindex_decimals_guard_unresolved_asset` and fires for an asset that was not in the set a day earlier, so a standing member does not ticket and a new one tickets for one day, named in the `asset` label.
+- `stellarindex_decimals_guard_unresolved_asset_material`: the lake could not derive `decimals()` for a traded Soroban asset, and its trailing-24h USD volume across all its pairs reaches the price serve floor (`pricing_guard.substance_min_volume_usd`, default $1,000; any valued trade when the gate is off or its window exceeds 24h) or includes a trade with no USD valuation. Its pairs are priced on the 7-decimals assumption. An asset stays material for 24 h after the last sweep that found it so, so volume hovering at the floor tickets once instead of resetting `for:` on every dip. The alert fires for an asset that was not material at any time in the previous day, so a standing member does not ticket and a new one tickets for one day, named in the `asset` label. An asset no enumeration returns for 24 h leaves the set; if it trades again it is new and logged again.
+- Below the floor an unresolved asset is counted in `stellarindex_decimals_guard_unresolved_asset` and logged, without a ticket, yet its price on the assumed scale is still served: `/v1/vwap`, `/v1/twap`, `/v1/ohlc` and charts flag it `thin_market`; `/v1/markets`, `/v1/pools` and `/v1/pairs` `last_price` and the `/v1/history` trade `price` carry no thin flag. `/v1/price` and asset prices withhold it unless `include_thin` is set.
+- Restart: the 24 h hold is in memory and is lost. The first volume read after a restart decides again, and until a read succeeds an asset counts as material, so a Postgres outage lasting over an hour at restart tickets every unresolved asset.
+- The floor is read from the aggregator's own `[pricing_guard]` table; the API applies its own. The reference deployment renders one `/etc/stellarindex.toml` that both binaries read, so they agree there; a deployment that configures them separately must keep `substance_min_volume_usd` and `substance_window_hours` equal.
 
 ### Check
 

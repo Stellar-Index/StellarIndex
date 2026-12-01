@@ -458,9 +458,10 @@ func (r *orderedMarketsReader) SourceMarkets(ctx context.Context, source, cursor
 	return r.recordingMarketsReader.SourceMarkets(ctx, source, cursor, limit, ord)
 }
 
-// TestPrewarmLight_NativeAndVerifiedAssetWarmsRunBeforeMarketsLoops pins the ordering: the
-// native and verified-asset warms share the 20s assetsReaderCtx budget, which a cold start
-// would exhaust if they ran after the markets-reader calls.
+// TestPrewarmLight_NativeAndVerifiedAssetWarmsRunBeforeMarketsLoops pins the ordering: the pools
+// snapshot first (the explorer build's asset pages wait on it after a restart), then the native and
+// verified-asset warms, which share the 20s assetsReaderCtx budget a cold start would exhaust if they
+// ran after the other markets-reader calls.
 func TestPrewarmLight_NativeAndVerifiedAssetWarmsRunBeforeMarketsLoops(t *testing.T) {
 	order := &orderLog{}
 
@@ -477,6 +478,10 @@ func TestPrewarmLight_NativeAndVerifiedAssetWarmsRunBeforeMarketsLoops(t *testin
 		[]string{"USDC-GDHUXCJQVGYUYVYEPCTAZ7WMHNMTZJWKUANE2LFXTYUZ3YPDN2PDM26"}, nil, nil, noCatalogueFillTestLen)
 
 	names := order.snapshot()
+	if len(names) == 0 || names[0] != "AllPools" {
+		t.Fatalf("first prewarm call = %v, want the pools snapshot (AllPools)\nfull call order: %v", names[:min(len(names), 1)], names)
+	}
+	names = names[1:]
 
 	nativeIdx := -1
 	firstMarketsIdx := -1
