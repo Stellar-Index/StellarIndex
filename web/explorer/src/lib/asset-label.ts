@@ -49,6 +49,15 @@ export function isRawOracleAsset(
   return !!canonical && canonical.startsWith(RAW_ORACLE_PREFIX);
 }
 
+const OFF_CHAIN_PREFIXES = ['crypto:', 'fiat:', 'rwa:', RAW_ORACLE_PREFIX];
+
+/** isOnChainAsset — false for the off-chain namespaces (exchange, FX, RWA reference, raw oracle). */
+export function isOnChainAsset(canonical: string | undefined | null): boolean {
+  return (
+    !!canonical && !OFF_CHAIN_PREFIXES.some((p) => canonical.startsWith(p))
+  );
+}
+
 /** rawOracleSymbol — the on-wire symbol behind a `raw:<symbol>` id. */
 export function rawOracleSymbol(canonical: string): string {
   return canonical.slice(RAW_ORACLE_PREFIX.length);
