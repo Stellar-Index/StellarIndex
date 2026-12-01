@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 
@@ -8,6 +8,7 @@ import { Panel } from '@/components/reveal';
 import {
   Badge,
   Segmented,
+  Select,
   TBody,
   TR,
   Table,
@@ -61,8 +62,35 @@ type Selection = { asset: string; quote: string };
 
 type DivergencePair = NonNullable<DivergenceResp['pairs']>[number];
 
-export function DivergenceFeed() {
+function pairKey(p: DivergencePair): string {
+  return `${p.asset_id ?? ''}~${p.quote_id ?? ''}`;
+}
+
+function pairOptionLabel(p: DivergencePair): string {
+  const n = p.references?.length ?? 0;
+  return `${shortAssetText(p.asset_id)} / ${shortAssetText(p.quote_id)} · ${n} ${n === 1 ? 'source' : 'sources'}`;
+}
+
+export function DivergenceFeed({ children }: { children?: ReactNode }) {
   const [selected, setSelected] = useState<Selection | null>(null);
+  const chartRef = useRef<HTMLDivElement>(null);
+
+  // The chart sits above the board; scroll it into view only when a
+  // control further down changed it and it is off-screen.
+  const selectAndReveal = (s: Selection) => {
+    setSelected(s);
+    const el = chartRef.current;
+    if (!el || typeof el.scrollIntoView !== 'function') return;
+    const r = el.getBoundingClientRect();
+    if (r.top >= 0 && r.bottom <= window.innerHeight) return;
+    const reduce = window.matchMedia?.(
+      '(prefers-reduced-motion: reduce)',
+    ).matches;
+    el.scrollIntoView({
+      block: 'start',
+      behavior: reduce ? 'auto' : 'smooth',
+    });
+  };
   const [days, setDays] = useState<(typeof SERIES_WINDOWS)[number]>(7);
 
   const q = useQuery<DivergenceResp>({
@@ -81,19 +109,39 @@ export function DivergenceFeed() {
   const pairs = q.data?.pairs ?? [];
   // Default selection: the board's widest gap (the first pair — the
   // API orders pairs by their widest |Δ%| desc).
+  // A selection that left the board on a refetch falls back to the first
+  // pair rather than charting a pair the board no longer lists.
+  const onBoard =
+    selected != null &&
+    pairs.some(
+      (p) => p.asset_id === selected.asset && p.quote_id === selected.quote,
+    );
   const sel: Selection | null =
-    selected ??
-    (pairs[0]
-      ? { asset: pairs[0].asset_id ?? '', quote: pairs[0].quote_id ?? '' }
-      : null);
+    selected != null && onBoard
+      ? selected
+      : pairs[0]
+        ? { asset: pairs[0].asset_id ?? '', quote: pairs[0].quote_id ?? '' }
+        : null;
 
   return (
     <>
+      <div ref={chartRef}>
+        <DivergenceSeriesPanel
+          sel={sel}
+          pairs={pairs}
+          onSelect={setSelected}
+          days={days}
+          onDays={setDays}
+        />
+      </div>
+
+      {children}
+
       {pairs.length > 1 && (
         <Panel
           headingLevel={2}
           title="Widest gaps — 7d"
-          hint="Per pair, the reference furthest from our VWAP each bucket, on one shared scale; the shaded band is the alert threshold. Choose a pair to chart it below."
+          hint="Per pair, the reference furthest from our VWAP each bucket, on one shared scale; the shaded band is the alert threshold. Choose a pair to chart it above."
           source={asExample('/v1/divergence/series', {
             pair: 'native~fiat:USD',
             days: 7,
@@ -104,11 +152,10 @@ export function DivergenceFeed() {
               asset: p.asset_id ?? '',
               quote: p.quote_id ?? '',
             }))}
-            onSelect={setSelected}
+            onSelect={selectAndReveal}
           />
         </Panel>
       )}
-      <DivergenceSeriesPanel sel={sel} days={days} onDays={setDays} />
 
       <BoardBars pairs={pairs} />
 
@@ -161,7 +208,7 @@ export function DivergenceFeed() {
                     p.quote_id === sel.quote
                   }
                   onSelect={() =>
-                    setSelected({
+                    selectAndReveal({
                       asset: p.asset_id ?? '',
                       quote: p.quote_id ?? '',
                     })
@@ -293,17 +340,28 @@ export function referenceLines(
     label: name,
     tone: 'brand' as const,
     color: hue.get(name),
-    data: pts
-      .map((p) => {
-        const r = (p.references ?? []).find((x) => x.reference === name);
-        const v = r ? Number(r.delta_pct) : NaN;
-        return {
-          time: Math.floor(Date.parse(p.t ?? '') / 1000),
-          value: Number.isFinite(v) ? v : null,
-        };
-      })
-      .filter((p) => Number.isFinite(p.time)),
+    data: strictlyAscending(
+      pts
+        .map((p) => {
+          const r = (p.references ?? []).find((x) => x.reference === name);
+          const v = r ? Number(r.delta_pct) : NaN;
+          return {
+            time: Math.floor(Date.parse(p.t ?? '') / 1000),
+            value: Number.isFinite(v) ? v : null,
+          };
+        })
+        .filter((p) => Number.isFinite(p.time)),
+    ),
   }));
+}
+
+// lightweight-charts throws on setData when times are not strictly
+// ascending, which would take the whole route to its error boundary; the
+// later point wins a duplicate second.
+function strictlyAscending<T extends { time: number }>(points: T[]): T[] {
+  const byTime = new Map<number, T>();
+  for (const p of points) byTime.set(p.time, p);
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
 }
 
 // DivergenceSeriesPanel — the Δ% history for the selected pair against
@@ -314,10 +372,14 @@ export function referenceLines(
 // resolution the API reports via bucket_seconds.
 function DivergenceSeriesPanel({
   sel,
+  pairs,
+  onSelect,
   days,
   onDays,
 }: {
   sel: Selection | null;
+  pairs: DivergencePair[];
+  onSelect: (s: Selection) => void;
   days: (typeof SERIES_WINDOWS)[number];
   onDays: (d: (typeof SERIES_WINDOWS)[number]) => void;
 }) {
@@ -375,15 +437,42 @@ function DivergenceSeriesPanel({
       }
       bodyClassName="space-y-3"
     >
-      <Segmented
-        ariaLabel="Window"
-        options={SERIES_WINDOWS.map((d) => ({
-          label: `${d}d`,
-          value: String(d),
-        }))}
-        value={String(days)}
-        onChange={(v) => onDays(Number(v) as (typeof SERIES_WINDOWS)[number])}
-      />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Segmented
+          ariaLabel="Window"
+          options={SERIES_WINDOWS.map((d) => ({
+            label: `${d}d`,
+            value: String(d),
+          }))}
+          value={String(days)}
+          onChange={(v) => onDays(Number(v) as (typeof SERIES_WINDOWS)[number])}
+        />
+        {pairs.length > 0 && (
+          <label className="text-ink-muted flex max-w-full min-w-0 items-center gap-2 text-xs">
+            <span>Pair</span>
+            <span className="min-w-0 flex-1 sm:w-64 sm:flex-none">
+              <Select
+                value={pair}
+                onChange={(e) => {
+                  const p = pairs.find((x) => pairKey(x) === e.target.value);
+                  if (p)
+                    onSelect({
+                      asset: p.asset_id ?? '',
+                      quote: p.quote_id ?? '',
+                    });
+                }}
+                className="text-xs"
+              >
+                {pairs.map((p) => (
+                  <option key={pairKey(p)} value={pairKey(p)}>
+                    {pairOptionLabel(p)}
+                  </option>
+                ))}
+              </Select>
+            </span>
+          </label>
+        )}
+      </div>
       {sel == null && (
         <p className="text-ink-muted text-sm">
           No pair on the board yet — nothing to plot.
@@ -392,9 +481,14 @@ function DivergenceSeriesPanel({
       {sel != null && sq.isLoading && (
         <p className="text-ink-muted text-sm">Loading…</p>
       )}
-      {sel != null && sq.isError && (
+      {sel != null && sq.isError && !sq.data && (
         <p className="text-ink-muted text-sm">
           The divergence history is unavailable right now.
+        </p>
+      )}
+      {sel != null && sq.isError && sq.data && (
+        <p role="status" className="text-ink-muted text-xs">
+          Could not refresh — showing the last loaded history.
         </p>
       )}
       {sel != null && sq.data && lines.length === 0 && (
