@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
@@ -35,10 +36,6 @@ const (
 	ttlEntryLen         = 48
 	ttlLiveUntilOffset0 = 40
 )
-
-// ttlLivenessBatchSize caps key hashes per IN list: 1,500 keys is ~105 KiB of query text,
-// inside ClickHouse's default 256 KiB max_query_size (5,000 failed the parse cap).
-const ttlLivenessBatchSize = 1_500
 
 // errTTLLiveUntilTableMissing means the slim projection is not provisioned. Refusing loudly is deliberate: degrading every key to
 // TTLUnknown would make the archived-balance filter a silent no-op.
@@ -99,25 +96,15 @@ func TTLVerdictAt(liveUntil, asOfLedger uint32) TTLLiveness {
 // resolveTTLLiveUntil returns the latest parsed liveUntilLedgerSeq for each base64 LedgerKey in keyXDRs that has a nonzero TTL row; keys
 // with no row, a zero row, or an undecodable key are absent.
 func resolveTTLLiveUntil(ctx context.Context, conn driver.Conn, keyXDRs []string) (map[string]uint32, error) {
-	out := make(map[string]uint32, len(keyXDRs))
 	if len(keyXDRs) == 0 {
-		return out, nil
+		return map[string]uint32{}, nil
 	}
 	if err := ensureTTLLiveUntilTable(ctx, conn); err != nil {
 		return nil, err
 	}
-	for start := 0; start < len(keyXDRs); start += ttlLivenessBatchSize {
-		end := start + ttlLivenessBatchSize
-		if end > len(keyXDRs) {
-			end = len(keyXDRs)
-		}
-		batch, err := ttlLiveUntilBatch(ctx, conn, keyXDRs[start:end])
-		if err != nil {
-			return nil, fmt.Errorf("clickhouse: ClassifyTTLLiveness: %w", err)
-		}
-		for k, lu := range batch {
-			out[k] = lu
-		}
+	out, err := ttlLiveUntilBatch(ctx, conn, keyXDRs)
+	if err != nil {
+		return nil, fmt.Errorf("clickhouse: ClassifyTTLLiveness: %w", err)
 	}
 	return out, nil
 }
@@ -135,29 +122,27 @@ func ensureTTLLiveUntilTable(ctx context.Context, conn driver.Conn) error {
 	return nil
 }
 
-// ttlLivenessBatchQuery renders the per-batch lookup. argMax(live_until, version) keeps the latest TTL state per key (version =
-// (ledger_seq<<32) | intra_ledger_seq), correct over un-merged duplicates without FINAL. The SETTINGS pins are guard rails: unpinned
-// max_threads fans a read out far beyond its cost, so a layout shift fails loudly.
-func ttlLivenessBatchQuery(placeholders []string) string {
-	return fmt.Sprintf(`
-		SELECT lower(hex(key_hash)) AS key_hash_hex,
-		       argMax(live_until, version) AS live_until
-		FROM stellar.ttl_live_until
-		WHERE key_hash IN (%s)
-		GROUP BY key_hash
-		SETTINGS max_threads = 4,
-		         max_memory_usage = 8000000000`,
-		strings.Join(placeholders, ", "),
-	)
-}
+// ttlLivenessQuery is the one lookup for every key. The toFixedString cast is load-bearing: a String set never matches a
+// FixedString(32) key whose hash ends in 0x00 (about 1 in 256), which would read as no TTL row. The hashes travel as a server-side query parameter, so the query text stays
+// constant and max_query_size does not cap the key count; the IN subquery still drives a primary-key (key_hash) read, each granule
+// at most once. argMax(live_until, version) keeps the latest TTL state per key (version = (ledger_seq<<32) | intra_ledger_seq),
+// correct over un-merged duplicates without FINAL. The SETTINGS pins are guard rails: unpinned max_threads fans a read out far
+// beyond its cost, so a layout shift fails loudly.
+const ttlLivenessQuery = `
+	SELECT lower(hex(key_hash)) AS key_hash_hex,
+	       argMax(live_until, version) AS live_until
+	FROM stellar.ttl_live_until
+	WHERE key_hash IN (SELECT toFixedString(unhex(arrayJoin({hashes:Array(String)})), 32))
+	GROUP BY key_hash
+	SETTINGS max_threads = 4,
+	         max_memory_usage = 8000000000`
 
 // ttlLiveUntilBatch returns the newest non-zero live_until in stellar.ttl_live_until per key
-// of one chunk; keys with no row, an undecodable key, or a stored 0 are absent.
+// in one query; keys with no row, an undecodable key, or a stored 0 are absent.
 func ttlLiveUntilBatch(ctx context.Context, conn driver.Conn, keyXDRs []string) (map[string]uint32, error) {
 	// hash -> the key(s) it governs; the same key may appear twice in the input.
 	byHash := make(map[string][]string, len(keyXDRs))
-	args := make([]any, 0, len(keyXDRs))
-	placeholders := make([]string, 0, len(keyXDRs))
+	hashes := make([]string, 0, len(keyXDRs))
 	for _, k := range keyXDRs {
 		h, err := TTLKeyHash(k)
 		if err != nil {
@@ -165,17 +150,16 @@ func ttlLiveUntilBatch(ctx context.Context, conn driver.Conn, keyXDRs []string) 
 			continue
 		}
 		if _, seen := byHash[h]; !seen {
-			placeholders = append(placeholders, "unhex(?)")
-			args = append(args, h)
+			hashes = append(hashes, h)
 		}
 		byHash[h] = append(byHash[h], k)
 	}
 	out := make(map[string]uint32, len(keyXDRs))
-	if len(placeholders) == 0 {
+	if len(hashes) == 0 {
 		return out, nil
 	}
 
-	rows, err := conn.Query(ctx, ttlLivenessBatchQuery(placeholders), args...)
+	rows, err := conn.Query(ctx, ttlLivenessQuery, clickhouse.Named("hashes", hashes))
 	if err != nil {
 		return nil, err
 	}

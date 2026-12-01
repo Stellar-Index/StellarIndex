@@ -34,13 +34,25 @@ func (c *storageRowsConn) Query(_ context.Context, query string, args ...any) (d
 		byHash[h] = lu
 	}
 	out := &ttlRows{}
-	for _, a := range args {
-		if lu, ok := byHash[a.(string)]; ok {
-			out.hashes = append(out.hashes, a.(string))
+	for _, h := range ttlHashesArg(args) {
+		if lu, ok := byHash[h]; ok {
+			out.hashes = append(out.hashes, h)
 			out.liveUntil = append(out.liveUntil, lu)
 		}
 	}
 	return out, nil
+}
+
+// ttlHashesArg returns the hex key hashes a ttl_live_until lookup bound as its one named array parameter.
+func ttlHashesArg(args []any) []string {
+	if len(args) != 1 {
+		panic("ttl lookup must bind exactly one named parameter")
+	}
+	nv, ok := args[0].(driver.NamedValue)
+	if !ok {
+		panic("ttl lookup parameter must be a clickhouse.Named value")
+	}
+	return nv.Value.([]string)
 }
 
 func (c *storageRowsConn) QueryRow(_ context.Context, query string, _ ...any) driver.Row {
