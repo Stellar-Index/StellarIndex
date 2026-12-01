@@ -55,6 +55,34 @@ func TestHandleDiagnosticsIngestion_StaleSnapshotFallsBackToInlineBuild(t *testi
 	}
 }
 
+// The live lag is measured against the instant the build stamps, and the inline response publishes that same instant as as_of.
+func TestBuildIngestionSnapshot_StampsTheInstantTheEnvelopePublishes(t *testing.T) {
+	srv := New(Options{})
+	before := time.Now()
+	out := srv.buildIngestionSnapshot(context.Background())
+	if out.asOf.Before(before) || out.asOf.After(time.Now()) {
+		t.Fatalf("asOf = %v, want an instant within the build", out.asOf)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	start := time.Now().UTC().Truncate(time.Second)
+	resp, err := http.Get(ts.URL + "/v1/diagnostics/ingestion") //nolint:noctx,gosec // test helper, fixed local URL
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var env struct {
+		AsOf time.Time `json:"as_of"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if env.AsOf.Before(start) || env.AsOf.IsZero() {
+		t.Errorf("as_of = %v, want the build instant (not before %v)", env.AsOf, start)
+	}
+}
+
 // TestHandleSourceHealth_StaleSnapshotFallsBackToInlineBuild pins the same fix for the sibling call site: handleSourceHealth
 // must also use freshIngestionSnapshot, or a dead refresher freezes GET /v1/sources/{name}/health.
 func TestHandleSourceHealth_StaleSnapshotFallsBackToInlineBuild(t *testing.T) {

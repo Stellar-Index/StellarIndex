@@ -31,6 +31,7 @@ import {
   LIVE_LAG_INFO,
   LiveLagCell,
   liveLagNowSeconds,
+  liveLagSnapshotAgeSeconds,
   VERIFIED_INFO,
   VerifiedCell,
 } from './CoverageFreshness';
@@ -2489,6 +2490,7 @@ function BackfillCoverageTable({
                   <LiveLagCell
                     lagS={liveLagNowSeconds(r.live_lag_seconds, builtAt, stale)}
                     from={r.live_lag_from}
+                    snapshotAgeS={liveLagSnapshotAgeSeconds(builtAt)}
                   />
                   <td className="tnum text-ink-muted px-3 py-2 text-right">
                     {r.entries.toLocaleString('en-US')}

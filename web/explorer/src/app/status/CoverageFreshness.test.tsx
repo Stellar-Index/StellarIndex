@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 
-import {
-  LIVE_LAG_SNAPSHOT_GRACE_S,
-  LiveLagCell,
-  liveLagNowSeconds,
-} from './CoverageFreshness';
+import { LiveLagCell, liveLagNowSeconds } from './CoverageFreshness';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
 const builtAgo = (s: number) =>
@@ -18,21 +14,15 @@ describe('liveLagNowSeconds', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('reads the served lag unchanged at snapshot age 0 and at one refresh interval', () => {
+  it('reads the served lag unchanged within one refresh interval', () => {
     expect(liveLagNowSeconds(4, builtAgo(0), false)).toBe(4);
+    expect(liveLagNowSeconds(4, builtAgo(10), false)).toBe(4);
     expect(liveLagNowSeconds(4, builtAgo(15), false)).toBe(4);
-    expect(
-      liveLagNowSeconds(4, builtAgo(LIVE_LAG_SNAPSHOT_GRACE_S), false),
-    ).toBe(4);
   });
 
-  it('counts only the age beyond the refresh window, so a frozen feed cannot look healthy', () => {
-    expect(
-      liveLagNowSeconds(4, builtAgo(LIVE_LAG_SNAPSHOT_GRACE_S + 20), false),
-    ).toBe(24);
-    expect(liveLagNowSeconds(4, builtAgo(600), false)).toBe(
-      4 + 600 - LIVE_LAG_SNAPSHOT_GRACE_S,
-    );
+  it('adds only the age beyond one refresh interval', () => {
+    expect(liveLagNowSeconds(4, builtAgo(20), false)).toBe(9);
+    expect(liveLagNowSeconds(4, builtAgo(600), false)).toBe(4 + 585);
   });
 
   it('is never negative or fractional for a build time ahead of the clock', () => {
@@ -48,12 +38,12 @@ describe('liveLagNowSeconds', () => {
 });
 
 describe('LiveLagCell', () => {
-  const cell = (lagS: number | null) => {
+  const cell = (lagS: number | null, snapshotAgeS?: number) => {
     render(
       <table>
         <tbody>
           <tr>
-            <LiveLagCell lagS={lagS} />
+            <LiveLagCell lagS={lagS} snapshotAgeS={snapshotAgeS} />
           </tr>
         </tbody>
       </table>,
@@ -71,6 +61,12 @@ describe('LiveLagCell', () => {
 
   it('flags red from 60 s', () => {
     expect(cell(60).className).toMatch(/text-bad-700/);
+  });
+
+  it('names the snapshot age in the title only once it exceeds one refresh interval', () => {
+    expect(cell(4, 10).title).not.toMatch(/As of/);
+    cleanup();
+    expect(cell(4, 600).title).toMatch(/As of 10m ago\./);
   });
 
   it('renders unmeasured as a dash', () => {

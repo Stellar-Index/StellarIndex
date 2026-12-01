@@ -223,6 +223,71 @@ func TestApplyLiveLag_OlderThanIngestWindowFallsBackToLake(t *testing.T) {
 	}
 }
 
+func TestApplyLiveLag_StaleIngestRowYieldsToExactLakeRow(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	log := ingestLogThrough(base, 1, 600) // the ingest log stalled 400 ledgers behind
+	cursors := []timescale.Cursor{{Source: "projector", Sub: "soroswap", LastLedger: 1_000}}
+	now := base.Add(1_000*5*time.Second + 3*time.Second)
+
+	t.Run("exact lake row wins", func(t *testing.T) {
+		rows := liveLagRows("soroswap")
+		lake := &fakeCloseLookup{base: base, maxLanded: 1_000}
+		if err := applyLiveLag(context.Background(), rows, cursors, log, lake, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := rows[0].LiveLagSeconds; got == nil || *got != 3 {
+			t.Errorf("live_lag_seconds = %v, want 3 from the lake's ledger 1000", got)
+		}
+	})
+	t.Run("lake error keeps the ingest row", func(t *testing.T) {
+		rows := liveLagRows("soroswap")
+		lake := &fakeCloseLookup{err: errors.New("lake down")}
+		if err := applyLiveLag(context.Background(), rows, cursors, log, lake, now); err == nil {
+			t.Error("err = nil, want the lake failure reported")
+		}
+		if got := rows[0].LiveLagSeconds; got == nil || *got != 400*5+3 {
+			t.Errorf("live_lag_seconds = %v, want %d from ledger 600", got, 400*5+3)
+		}
+	})
+	t.Run("older lake row never replaces a newer ingest row", func(t *testing.T) {
+		rows := liveLagRows("soroswap")
+		full := ingestLogThrough(base, 1, 999)
+		lake := &fakeCloseLookup{base: base, maxLanded: 990}
+		if err := applyLiveLag(context.Background(), rows, cursors, full, lake, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := rows[0].LiveLagSeconds; got == nil || *got != 5+3 {
+			t.Errorf("live_lag_seconds = %v, want 8 from ledger 999", got)
+		}
+	})
+	t.Run("neither resolves is absent", func(t *testing.T) {
+		rows := liveLagRows("soroswap")
+		empty := &fakeIngestLog{base: base, window: 512}
+		if err := applyLiveLag(context.Background(), rows, cursors, empty, &fakeCloseLookup{base: base}, now); err != nil {
+			t.Fatal(err)
+		}
+		if rows[0].LiveLagSeconds != nil {
+			t.Error("live lag served with no close time")
+		}
+	})
+}
+
+func TestApplyLiveLag_MeasuresAgainstThePassedInstant(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	log := ingestLogThrough(base, 1, 1_000)
+	cursors := []timescale.Cursor{{Source: "projector", Sub: "soroswap", LastLedger: 1_000}}
+	closed := base.Add(1_000 * 5 * time.Second)
+	for _, offset := range []time.Duration{0, 4 * time.Second, 11 * time.Second} {
+		rows := liveLagRows("soroswap")
+		if err := applyLiveLag(context.Background(), rows, cursors, log, nil, closed.Add(offset)); err != nil {
+			t.Fatal(err)
+		}
+		if got := rows[0].LiveLagSeconds; got == nil || *got != int64(offset/time.Second) {
+			t.Errorf("offset %v: live_lag_seconds = %v, want %d", offset, got, int64(offset/time.Second))
+		}
+	}
+}
+
 func TestApplyLiveLag_IngestFailureAndGapsStayAbsentOrOverstated(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cursors := []timescale.Cursor{{Source: "projector", Sub: "soroswap", LastLedger: 1_000}}
@@ -306,7 +371,7 @@ func TestApplyLiveLag_UnmeasuredStaysAbsent(t *testing.T) {
 	t.Run("cursor read failed", func(t *testing.T) {
 		rows := liveLagRows("sdex")
 		s := &Server{Explorer: nil}
-		s.overlayLiveLag(context.Background(), rows, nil)
+		s.overlayLiveLag(context.Background(), rows, nil, base)
 		if rows[0].LiveLagSeconds != nil {
 			t.Error("live lag served without cursors")
 		}

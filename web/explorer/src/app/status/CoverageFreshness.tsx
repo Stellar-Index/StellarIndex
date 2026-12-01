@@ -120,35 +120,45 @@ export function VerifiedCell(s: VerifiedState) {
   );
 }
 
-// The page refreshes the snapshot every INGESTION_POLL_MS and the API caches
-// it for 15 s, so a snapshot up to this old is the current reading, not a
-// missed refresh.
+// The page refreshes the snapshot every INGESTION_POLL_MS, so a snapshot up to
+// one interval old is the current reading, not a missed refresh.
 export const INGESTION_POLL_MS = 15_000;
-export const LIVE_LAG_SNAPSHOT_GRACE_S = 30;
+const SNAPSHOT_GRACE_S = INGESTION_POLL_MS / 1000;
 
-// liveLagNowSeconds is the served lag, as measured when the snapshot was
-// built. Within the refresh window that reading stands; past it the page has
-// missed refreshes and the snapshot's extra age counts as lag, so a frozen
-// feed cannot keep a source looking healthy. Null when unmeasured, the
-// snapshot is flagged stale, or its build time is unknown.
+// liveLagSnapshotAgeSeconds is how old the snapshot is; null when its build
+// time is unknown.
+export function liveLagSnapshotAgeSeconds(builtAt: string): number | null {
+  const t = new Date(builtAt).getTime();
+  return Number.isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000);
+}
+
+// liveLagNowSeconds is the served lag plus however much older the snapshot is
+// than one refresh interval, so a frozen feed or missed refreshes cannot keep
+// a source looking healthy. Null when unmeasured, the snapshot is flagged
+// stale, or its build time is unknown.
 export function liveLagNowSeconds(
   lagS: number | undefined,
   builtAt: string,
   stale: boolean,
 ): number | null {
-  const t = new Date(builtAt).getTime();
-  if (stale || lagS == null || Number.isNaN(t)) return null;
-  const ageS = Math.max(0, (Date.now() - t) / 1000);
-  return Math.floor(lagS + Math.max(0, ageS - LIVE_LAG_SNAPSHOT_GRACE_S));
+  const ageS = liveLagSnapshotAgeSeconds(builtAt);
+  if (stale || lagS == null || ageS == null) return null;
+  return Math.floor(lagS + Math.max(0, ageS - SNAPSHOT_GRACE_S));
 }
 
 export function LiveLagCell({
   lagS,
   from,
+  snapshotAgeS,
 }: {
   lagS: number | null;
   from?: 'projector' | 'ingest';
+  snapshotAgeS?: number | null;
 }) {
+  const asOf =
+    snapshotAgeS != null && snapshotAgeS > SNAPSHOT_GRACE_S
+      ? ` As of ${formatDurationShort(snapshotAgeS)} ago.`
+      : '';
   const tone =
     lagS == null || lagS < 15
       ? 'text-ink-muted'
@@ -161,9 +171,9 @@ export function LiveLagCell({
       title={
         lagS == null
           ? 'Not measured.'
-          : from === 'ingest'
-            ? 'Written in the ingest pass; lag of the ingest cursor.'
-            : 'Lag of this source’s projector cursor.'
+          : (from === 'ingest'
+              ? 'Written in the ingest pass; lag of the ingest cursor.'
+              : 'Lag of this source’s projector cursor.') + asOf
       }
     >
       {lagS == null ? '—' : formatDurationShort(lagS)}
