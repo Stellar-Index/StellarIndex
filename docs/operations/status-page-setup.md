@@ -1,6 +1,6 @@
 ---
 title: Public status page at `status.stellarindex.io`
-last_verified: 2026-09-29
+last_verified: 2026-12-01
 status: operator runbook
 ---
 
@@ -12,9 +12,12 @@ The live page is `https://stellarindex.io/status`: an explorer route,
 `stellarindex.io` (Cloudflare git integration on push to `main`;
 `.github/workflows/explorer-deploy.yml` is the `workflow_dispatch` fallback).
 `status.stellarindex.io` (Pages project `stellarindex-status`, [README](../../deploy/status-page/README.md))
-is the same explorer build with `/` rewritten to `/status/`; it sets
-`EXPLORER_BUILD_OFFLINE=1`, so incident history is baked from
-`internal/incidents/data` and it still publishes when the API is down.
+serves the status surface and nothing else: `/` (the status page, 200),
+`/status/…`, `/incident/*` (301 to `/status/incident/…`) and the assets those
+pages load. Every other path 301s to the same path and query on
+`stellarindex.io`, so site navigation from the status page lands on the main
+site. [`scripts/ci/status-pages-redirects.sh`](../../scripts/ci/status-pages-redirects.sh)
+reduces an explorer export to that surface and writes the `_redirects`.
 The Upptime and cstate predecessors (`deploy/status-page/cstate/`) no longer exist.
 
 ## Architecture (current)
@@ -101,5 +104,20 @@ The page has two incident feeds, and only one is editorial:
 
 `ci.yml`'s `web/explorer` job runs `pnpm typecheck`, `pnpm lint`, `pnpm test` and
 a trivy scan of `pnpm-lock.yaml` on every PR/push touching `web/explorer/`; the
-status route is covered there. `.github/workflows/status-page.yml` builds the explorer for
-`status.stellarindex.io` and deploys the `stellarindex-status` project.
+status route is covered there, and `repo-gates` runs
+`scripts/ci/status-pages-redirects-test.sh`.
+
+`.github/workflows/status-page.yml` deploys the `stellarindex-status` project.
+Every mainnet run of `explorer-deploy.yml` (including the one `deploy.yml`
+dispatches after an r1 release) dispatches it with `export_run_id`, so the
+status host publishes the export the site just published. Run by hand without
+`export_run_id`, it builds its own export with `EXPLORER_BUILD_OFFLINE=1`
+(no build-time API call, so it publishes during an outage). Both paths assert
+the `status-<environment>` approval gate.
+
+Cloudflare Pages applies a `_redirects` rule even where an asset exists, so
+the generated file lists 200 rules for every kept path above the catch-all
+`/*  https://stellarindex.io/:splat  301`, and the script fails if a kept file
+would be shadowed or a rule limit (2,000 static, 100 dynamic) exceeded. Pages
+Functions bypass `_redirects`, so the build's `_routes.json` routes only
+`/client-errors` (the error beacon) to Functions. `robots.txt` names no sitemap.

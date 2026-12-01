@@ -278,7 +278,7 @@ project_create_or_update \
 project_create_or_update \
   "stellarindex-status" \
   "web/explorer" \
-  "pnpm install --frozen-lockfile && pnpm build && bash ../../scripts/ci/status-pages-redirects.sh out" \
+  "pnpm install --frozen-lockfile && pnpm build && bash ../../scripts/ci/status-pages-redirects.sh out https://$APEX_DOMAIN" \
   "out" \
   "NEXT_PUBLIC_API_BASE_URL=https://api.$APEX_DOMAIN" \
   "NEXT_PUBLIC_NETWORK=mainnet" \

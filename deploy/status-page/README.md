@@ -12,7 +12,9 @@ not. Live component health is at `stellarindex.io/status` — see
   renders active and recent incidents from `internal/incidents/data`
   at build time; live panels fetch the API client-side.
 - [`scripts/ci/status-pages-redirects.sh`](../../scripts/ci/status-pages-redirects.sh)
-  rewrites `/` to `/status/` (200) and 301s `/incident/*` to `/status/incident/:splat`.
+  keeps only the status surface, serves `/` from `/status/` (200), 301s
+  `/incident/*` to `/status/incident/:splat` and every other path to
+  `https://stellarindex.io`.
 
 ## Hosting
 
@@ -20,7 +22,7 @@ Cloudflare Pages project `stellarindex-status` with custom
 domain `status.stellarindex.io`. Bootstrap config managed by
 [`scripts/ops/cf-pages-bootstrap.sh`](../../scripts/ops/cf-pages-bootstrap.sh):
 - Root: `web/explorer`
-- Build command: `pnpm install --frozen-lockfile && pnpm build && bash ../../scripts/ci/status-pages-redirects.sh out`
+- Build command: `pnpm install --frozen-lockfile && pnpm build && bash ../../scripts/ci/status-pages-redirects.sh out https://stellarindex.io`
 - Output: `out`
 - Env: `NODE_VERSION=20`, `PNPM_VERSION=10`, `NEXT_PUBLIC_API_BASE_URL`,
   `NEXT_PUBLIC_NETWORK=mainnet`, `EXPLORER_BUILD_OFFLINE=1`

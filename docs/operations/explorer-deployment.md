@@ -231,10 +231,11 @@ See also [cdn-setup.md](cdn-setup.md), [v1-launch-plan.md](v1-launch-plan.md#1-l
 > domain**. It refuses to run unless `CF_BOOTSTRAP_I_UNDERSTAND=1` is set.
 > Treat this page as the procedure for standing up a NEW zone.
 
-`status.stellarindex.io` (project `stellarindex-status`) is the
-explorer build with `/` rewritten to `/status/`, incident history baked from
-`internal/incidents/data` (`EXPLORER_BUILD_OFFLINE=1`) so it publishes during an outage. `stellarindex.io/status` is the explorer's
-live-health page; `/incident/*` on the status domain 301s to it.
+`status.stellarindex.io` (project `stellarindex-status`) serves only the
+status surface of the explorer export (`/` is the status page); every other
+path 301s to `stellarindex.io`. Each mainnet `explorer-deploy.yml` run
+publishes it from the same export; see
+[status-page-setup.md](status-page-setup.md#ci--deploy).
 
 | Surface | Project | Domain |
 |---|---|---|

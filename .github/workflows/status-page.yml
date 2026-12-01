@@ -1,13 +1,19 @@
 ---
-# Manual-trigger Cloudflare Pages deploy for status.stellarindex.io: the
-# explorer's own build (same chrome) on a separate Pages project, so the
-# status page stays up when the explorer project or its deploy breaks.
-# `/` serves the explorer's /status page; the incident history is baked in
-# at build time and the live panels degrade when the API is down.
+# Cloudflare Pages deploy for status.stellarindex.io (project
+# stellarindex-status), separate from the explorer project so the status page
+# stays up when the explorer project or its deploy breaks.
+# scripts/ci/status-pages-redirects.sh reduces an explorer export to the status
+# surface: `/` serves the explorer's /status page, and every other path 301s to
+# the same path on https://stellarindex.io. The incident history is baked in at
+# build time and the live panels degrade when the API is down.
 #
-# The recommended publish path is Cloudflare's git integration (configured
-# by scripts/ops/cf-pages-bootstrap.sh). This workflow is the hotfix /
-# git-paused fallback, as docs-deploy.yml and explorer-deploy.yml are.
+# Two ways in, both workflow_dispatch:
+#   - explorer-deploy.yml dispatches it after each mainnet explorer publish
+#     with `export_run_id`, so it publishes that run's export and the status
+#     host never lags the site.
+#   - by hand with no `export_run_id`: builds its own export
+#     (EXPLORER_BUILD_OFFLINE=1, so it publishes while the API is down), e.g.
+#     to post an incident.
 #
 # Required secrets (set once in repo settings):
 #   - CLOUDFLARE_API_TOKEN  — token with Pages:Edit on
@@ -31,6 +37,10 @@ on:
         description: "NEXT_PUBLIC_API_BASE_URL bake-in (default https://api.stellarindex.io)"
         required: false
         default: "https://api.stellarindex.io"
+      export_run_id:
+        description: "explorer-deploy run whose explorer-export artifact to publish (blank → build here)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -38,7 +48,7 @@ permissions:
   actions: read  # GitHub gates the environments API on Actions read
 
 concurrency:
-  group: status-deploy-${{ github.event.inputs.environment }}
+  group: status-deploy-${{ inputs.environment }}
   cancel-in-progress: true
 
 jobs:
@@ -46,7 +56,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
-      name: status-${{ github.event.inputs.environment }}
+      name: status-${{ inputs.environment }}
+    env:
+      SITE_ORIGIN: https://stellarindex.io
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -56,22 +68,27 @@ jobs:
         # Same gate as explorer-deploy.yml: this job holds
         # CLOUDFLARE_API_TOKEN and publishes production Pages. Scoped to
         # production; preview is non-public.
-        if: github.event.inputs.environment == 'production'
+        if: inputs.environment == 'production'
         env:
           GH_TOKEN: ${{ secrets.DEPLOY_PROTECTION_TOKEN || secrets.GITHUB_TOKEN }}
-          ENV_NAME: status-${{ github.event.inputs.environment }}
+          ENV_NAME: status-${{ inputs.environment }}
           REPO: ${{ github.repository }}
           APPROVAL_RELAXED: ${{ vars.DEPLOY_APPROVAL_RELAXED }}
           APPROVAL_RELAXED_UNTIL: ${{ vars.DEPLOY_APPROVAL_RELAXED_UNTIL }}
         run: bash scripts/ci/assert-deploy-gate.sh "$ENV_NAME"
 
-      - name: Validate api_base_url
-        # Baked into the build; same bare-https-origin rule as
+      - name: Validate inputs
+        # api_base_url is baked into the build; same bare-https-origin rule as
         # explorer-deploy.yml's override.
         env:
-          API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+          API_BASE_URL: ${{ inputs.api_base_url }}
+          EXPORT_RUN_ID: ${{ inputs.export_run_id }}
         run: |
           set -euo pipefail
+          if [[ -n "$EXPORT_RUN_ID" && ! "$EXPORT_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::export_run_id '$EXPORT_RUN_ID' is not a run id"
+            exit 1
+          fi
           if [[ ! "$API_BASE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
             echo "::error::api_base_url '$API_BASE_URL' is not a bare https origin"
             exit 1
@@ -80,7 +97,8 @@ jobs:
       - name: Set up pnpm
         # package_json_file reads web/explorer/package.json's
         # `packageManager` pin instead of a version input that floats
-        # independently of it.
+        # independently of it. Installed on both paths: the deploy uses the
+        # lockfile's wrangler.
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
           package_json_file: web/explorer/package.json
@@ -98,21 +116,39 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build
+        if: inputs.export_run_id == ''
         working-directory: web/explorer
         env:
           NEXT_PUBLIC_NETWORK: mainnet
           EXPLORER_BUILD_OFFLINE: "1"
-          NEXT_PUBLIC_API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+          NEXT_PUBLIC_API_BASE_URL: ${{ inputs.api_base_url }}
         run: pnpm build
-      - name: Serve the status page at the root
-        run: bash scripts/ci/status-pages-redirects.sh web/explorer/out
+
+      - name: Fetch the explorer deploy's export
+        if: inputs.export_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: explorer-export
+          path: web/explorer/out
+          run-id: ${{ inputs.export_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Reduce the export to the status surface
+        run: bash scripts/ci/status-pages-redirects.sh web/explorer/out "$SITE_ORIGIN"
+
       - name: Verify build artefact
         working-directory: web/explorer
         run: |
-          test -d out || { echo "out/ missing"; exit 1; }
-          test -f out/status/index.html || { echo "out/status/index.html missing"; exit 1; }
-          # shellcheck disable=SC2012 # a log listing, not parsed
-          ls -la out/ | head
+          set -euo pipefail
+          test -f out/status/index.html || { echo "::error::out/status/index.html missing"; exit 1; }
+          grep -qxF '/  /status/  200' out/_redirects || { echo "::error::no '/ -> /status/ 200' rule"; exit 1; }
+          # The catch-all is last, so a removed route such as /assets/ 301s to the site.
+          test ! -e out/assets || { echo "::error::out/assets survived the reduction"; exit 1; }
+          last="$(tail -n 1 out/_redirects)"
+          [ "$last" = "/*  $SITE_ORIGIN/:splat  301" ] || { echo "::error::last rule is '$last', not the site catch-all"; exit 1; }
+          stray="$(find out -name '*.html' ! -path 'out/status/*' ! -path out/404.html)"
+          [ -z "$stray" ] || { echo "::error::non-status pages remain:"; echo "$stray"; exit 1; }
+          echo "$(find out -type f | wc -l) files, $(wc -l < out/_redirects) redirect rules"
 
       - name: Resolve deploy branch
         # The Pages branch label is the production switch, so it must agree
@@ -121,7 +157,7 @@ jobs:
         # command line. Refs pass through the runner's GITHUB_REF /
         # GITHUB_REF_NAME, never a `${{ }}` interpolated into the shell.
         env:
-          DEPLOY_ENVIRONMENT: ${{ github.event.inputs.environment }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
         run: bash scripts/ci/resolve-pages-branch.sh
 
       - name: Deploy to Cloudflare Pages

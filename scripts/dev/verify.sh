@@ -212,6 +212,7 @@ echo "=== Vet (linux/arm64 cross) ===" && GOOS=linux GOARCH=arm64 go vet ./inter
 echo "=== golangci config schema ===" && go run ./scripts/ci/lint-golangci-config
 echo "=== Agents file ===" && ./scripts/ci/lint-agents-file.sh
 echo "=== Agents file self-test ===" && ./scripts/ci/lint-agents-file-test.sh
+echo "=== status hostname redirects self-test ===" && ./scripts/ci/status-pages-redirects-test.sh
 echo "=== Repo budget ===" && ./scripts/ci/lint-repo-budget.sh
 echo "=== Repo budget self-test ===" && ./scripts/ci/lint-repo-budget-test.sh
 echo "=== Remote /tmp staging ===" && ./scripts/ci/lint-remote-tmp-staging.sh
