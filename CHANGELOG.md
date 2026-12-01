@@ -20,6 +20,24 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.159.0] - 2026-12-02
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Changed
+
+- **explorer:** `/divergences` shows the Δ% history chart first, with a pair picker in its header listing every pair on the board and its number of reference sources. A failed refresh keeps the last chart and says it could not refresh. Series points are sorted and de-duplicated before they reach the chart.
+- **ci:** the status hostname serves only the status and incident pages; every other path redirects to the same path on the main site. The status build is produced from the explorer deploy's own export, checked for provenance, deployed to a candidate label and smoked before the production label, and the daily crawl fails when it is older than the site.
+
+### Fixed
+
+- **api:** `GET /v1/diagnostics/ingestion` computes each source's `live_lag_seconds` from the close time of the ledger it has processed, read from `ledger_ingest_log`, instead of the newest lake ledger at or before it. The figure never under-states the lag, and the lag and `as_of` are measured against one instant. The status page polls it every 15 s and adds only the snapshot age beyond its normal serving age.
+- **api:** `GET /v1/pools?asset=` first pages in volume order are cut from one cached, indexed listing of every pool instead of one store scan per asset. Requests wait on its single fill, fall back to the per-asset scan when the fill fails, and the listing is warmed first after a restart. Rows, order and flags are unchanged.
+- **api:** `GET /v1/rwa/assets` no longer withholds every contract asset's price when one contract's storage-supply reading cannot complete. Valuation ends early enough to leave the directory gate its budget, each supply read waits at most 2.5 s and is unread for its own row only, and a large contract's first liveness lookup can finish in the background. A failed directory lookup still withholds every row.
+- **monitoring:** `stellarindex_decimals_guard_unconfirmed` tickets an asset whose decimals cannot be derived only when its trailing-24h USD volume reaches the price serve floor, a trade has no USD valuation, or its volume has not been read. Materiality is held for 24 hours. The runbook lists the surfaces that serve an assumed-scale price below the floor without a thin-market flag.
+- **explorer:** the home page's recent trades panel picks the first three on-chain markets, so it no longer waits on markets that have no served trade history.
+- **explorer:** donut charts draw each slice as its own arc, removing the wedge that appeared where small slices met the top of the ring.
+
 ## [v0.158.0] - 2026-12-01
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -67,18 +85,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 
 - **api:** the post-start warm no longer reports `incomplete` because some listed pairs have no chart. A 404 is not a client error for the verdict; a warm with no successful read, or with more than half of a phase's reads answered 404, reports `incomplete` (#4539).
 - **ops:** `fx-flip-check` no longer reports blend currencies as withheld when it runs shortly after 00:00 UTC (#4538).
-
-## [v0.154.0] - 2026-12-01
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248.
-
-### Changed
-
-- **api:** `/v1/chart` answers are cached until the first of their next bucket close, one view refresh interval, and 15 minutes. A replayed body, including its thin-market label, can be that old; `as_of` is the time the body was built. `market_cap` charts are not cached (#4535).
-- **api:** the post-start warm reads each listed pair's chart and reports `incomplete` when more than 2 % of its reads are rejected with a client error (#4535).
-- **ops:** `fx-flip-check` skips the base ticker, judges a peg by the rule production applies, and fails a peg whose constant is more than 2 % from any witness or more than 5 % from the stored rate (#4534).
-
-### Removed
-
-- **api, explorer, ops (breaking):** the curated RWA series read from an external query. Response fields `curated`, `curated_assets` and rows' `curator`, the enum values `third_party_curated`, `third_party_curator`, `curator_uploaded_price` and `reference_is_a_curator_price`, the `curated-rwa-sync` subcommand, the `[external.dune]` config table and the explorer panel are gone. A config that still has the table loads with a warning. `pkg/client` loses the matching exported types, among them `RWACurator` and `RWACuratedCensus` (#4536).
 
