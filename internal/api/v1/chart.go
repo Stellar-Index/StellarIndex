@@ -154,9 +154,7 @@ func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
 	r, timing := withChartTiming(r)
 	var pair canonical.Pair
 	var tfRaw, gran, priceType string
-	defer func() {
-		s.logSlowChart(r, timing, pair.Base.String(), pair.Quote.String(), tfRaw, gran, priceType)
-	}()
+	defer func() { s.logSlowChart(r, timing, &pair, tfRaw, gran, priceType) }()
 	if s.History == nil {
 		writeProblem(w, r,
 			"https://api.stellarindex.io/errors/history-unavailable",

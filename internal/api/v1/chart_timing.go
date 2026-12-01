@@ -21,6 +21,7 @@ type chartPhase int
 const (
 	chartPhasePre       chartPhase = iota // parse, scam gate, rate-limit charge
 	chartPhaseSlot                        // waiting for a rebuild slot
+	chartPhaseFlight                      // waiting for another request's build of the same key
 	chartPhaseSeries                      // the series walk, store reads included
 	chartPhaseStore                       // the store reads inside it
 	chartPhaseSubstance                   // the thin-market measurement
@@ -30,7 +31,7 @@ const (
 )
 
 var chartPhaseNames = [chartPhases]string{
-	"pre_ms", "slot_wait_ms", "series_ms", "store_ms", "substance_ms", "coverage_ms", "write_ms",
+	"pre_ms", "slot_wait_ms", "flight_wait_ms", "series_ms", "store_ms", "substance_ms", "coverage_ms", "write_ms",
 }
 
 // chartTiming is one /v1/chart request's per-phase durations, carried in its context; nil records nothing.
@@ -119,7 +120,7 @@ var chartSlowLog = &chartSlowLogLimiter{}
 
 // logSlowChart logs t's phases at WARN when the read took [chartSlowThreshold] or more; other_ms is what no phase covers.
 // request_id joins it to the access-log line, whose latency adds the middleware in front of the handler.
-func (s *Server) logSlowChart(r *http.Request, t *chartTiming, asset, quote, tfRaw, gran, priceType string) {
+func (s *Server) logSlowChart(r *http.Request, t *chartTiming, pair *canonical.Pair, tfRaw, gran, priceType string) {
 	total := time.Since(t.start)
 	if total < chartSlowThreshold || !chartSlowLog.allow(time.Now()) {
 		return
@@ -128,7 +129,7 @@ func (s *Server) logSlowChart(r *http.Request, t *chartTiming, asset, quote, tfR
 	defer t.mu.Unlock()
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 	attrs := []any{
-		"request_id", middleware.RequestIDFrom(r), "asset", asset, "quote", quote, "timeframe", tfRaw,
+		"request_id", middleware.RequestIDFrom(r), "asset", pair.Base.String(), "quote", pair.Quote.String(), "timeframe", tfRaw,
 		"granularity", gran, "price_type", priceType, "cache", t.cache, "total_ms", ms(total),
 	}
 	covered := time.Duration(0)

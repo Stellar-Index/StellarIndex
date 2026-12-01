@@ -167,7 +167,7 @@ groups:
       # handler looks up. Ratio, not count: a low-traffic cache missing 100 %
       # is fine, a hot one missing 50 % is phantom-key drift.
       #
-      # Denominator is the READ outcomes (hit|miss|stale) only: a bounded
+      # Denominator is the READ outcomes (hit|coalesced|miss|stale) only: a bounded
       # cache under key enumeration emits one `evicted` per `miss`, capping
       # miss/(miss+evicted) at 0.5. `*_redis` caches are excluded: the
       # in-memory layer in front asks every 2 min against a 60 s Redis TTL, so
@@ -177,10 +177,10 @@ groups:
           (
             sum by (cache, op) (rate(stellarindex_api_cache_ops_total{cache!~".*_redis",result="miss"}[5m]))
             /
-            sum by (cache, op) (rate(stellarindex_api_cache_ops_total{cache!~".*_redis",result=~"hit|miss|stale"}[5m]))
+            sum by (cache, op) (rate(stellarindex_api_cache_ops_total{cache!~".*_redis",result=~"hit|coalesced|miss|stale"}[5m]))
           ) > 0.5
           and
-          sum by (cache, op) (rate(stellarindex_api_cache_ops_total{cache!~".*_redis",result=~"hit|miss|stale"}[5m])) > 0.1
+          sum by (cache, op) (rate(stellarindex_api_cache_ops_total{cache!~".*_redis",result=~"hit|coalesced|miss|stale"}[5m])) > 0.1
         for: 10m
         labels:
           severity: ticket

@@ -914,11 +914,11 @@ var HTTPRequestSuccessDuration = prometheus.NewHistogramVec(
 	[]string{"method", "route"},
 )
 
-// APICacheOpsTotal counts cache-wrapper reads by op and result (hit, stale, miss, refresh_error, evicted); filter alerts to read outcomes, since `evicted` fires per admitted key.
+// APICacheOpsTotal counts cache-wrapper reads by op and result (hit, coalesced, stale, miss, refresh_error, evicted); filter alerts to read outcomes, since `evicted` fires per admitted key.
 var APICacheOpsTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_api_cache_ops_total",
-		Help: "Cache operations in API cache wrappers (in-memory and *_redis read-through), labelled by cache name + op + result (read outcomes hit|miss|stale|error, side-events refresh|refresh_error|evicted).",
+		Help: "Cache operations in API cache wrappers (in-memory and *_redis read-through), labelled by cache name + op + result (read outcomes hit|coalesced|miss|stale|error, side-events refresh|refresh_error|evicted).",
 	},
 	[]string{"cache", "op", "result"},
 )

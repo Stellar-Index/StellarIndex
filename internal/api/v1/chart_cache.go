@@ -304,17 +304,26 @@ func (s *Server) serveChartCached(
 		replayChart(w, cl.e.body, "STALE")
 		return
 	}
+	// A read that finds another request's build in flight waits for it: "coalesced", not "hit", so its wait is visible.
+	served := "hit"
 	select {
 	case <-cl.e.flight:
-	case <-r.Context().Done():
-		return
+	default:
+		served = "coalesced"
+		waitStart := time.Now()
+		select {
+		case <-cl.e.flight:
+			timing.since(chartPhaseFlight, waitStart)
+		case <-r.Context().Done():
+			return
+		}
 	}
 	if !cl.e.ok {
 		result("miss")
 		s.buildThroughSlots(w, r, c, build, c.slotWait, true)
 		return
 	}
-	result("hit")
+	result(served)
 	replayChart(w, cl.e.body, "HIT")
 }
 

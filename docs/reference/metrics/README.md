@@ -174,9 +174,9 @@ How long a cached `/v1/chart` build waited for one of the 8 rebuild slots before
 
 Counter, labels `cache`, `op`, `result`.
 
-Every read through the API cache wrappers. `cache` is the wrapper name (e.g. `markets`; Redis layers `assets_redis`, `markets_redis`, `oracle_redis`, `prices_redis` are exempt from the miss-rate alert). `op` is the cached method (`distinct_pairs` / `source_markets` / `asset_markets` / `all_pools`). `result`: `hit`, `stale` (expired value served during refresh), `miss`, `error` (Redis only), `refresh_error`, or `evicted` (bounded cache dropped its oldest entry; `observations` and `oracle` wrappers).
+Every read through the API cache wrappers. `cache` is the wrapper name (e.g. `markets`; Redis layers `assets_redis`, `markets_redis`, `oracle_redis`, `prices_redis` are exempt from the miss-rate alert). `op` is the cached method (`distinct_pairs` / `source_markets` / `asset_markets` / `all_pools`). `result`: `hit`, `coalesced` (`chart_response` only: served from another request's build of the same key, after waiting for it), `stale` (expired value served during refresh), `miss`, `error` (Redis only), `refresh_error`, or `evicted` (bounded cache dropped its oldest entry; `observations` and `oracle` wrappers).
 
-A high `result="miss"` rate despite a running prewarm means prewarm-key drift. Suggested alert: `rate(stellarindex_api_cache_ops_total{result="miss"}[5m]) / rate(stellarindex_api_cache_ops_total{result=~"hit|miss|stale"}[5m]) > 0.5` for 10 min. Keep the denominator to read outcomes, since `evicted` would skew it. A sustained `evicted` rate means churn: working set over the cap, or a key-space walk.
+A high `result="miss"` rate despite a running prewarm means prewarm-key drift. Suggested alert: `rate(stellarindex_api_cache_ops_total{result="miss"}[5m]) / rate(stellarindex_api_cache_ops_total{result=~"hit|coalesced|miss|stale"}[5m]) > 0.5` for 10 min. Keep the denominator to read outcomes, since `evicted` would skew it. A sustained `evicted` rate means churn: working set over the cap, or a key-space walk.
 
 ### `stellarindex_api_price_batch_prefetch_total`
 
