@@ -126,7 +126,7 @@ func (m *supplyTTLMemo) detachedLookup(
 	ctx context.Context, contractID string, lookup func(context.Context) (map[string]uint32, error),
 ) (found map[string]uint32, ran bool, err error) {
 	m.mu.Lock()
-	fl, leader, err := m.startLocked(contractID, lookup)
+	fl, leader, err := m.startLocked(contractID, lookup) //nolint:contextcheck // intentional detach: the lookup runs on the reader's lifecycle; the caller waits on ctx
 	m.mu.Unlock()
 	if err != nil {
 		return nil, false, err

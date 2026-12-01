@@ -240,7 +240,7 @@ func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractSt
 		}
 		prev, prevAt = r.supplyTTL.get(s.ContractID) // the joined lookup stored it
 	case r.supplyTTL.refreshDue(prevAt):
-		r.supplyTTL.refresh(s.ContractID, r.fullTTLLookup(s, tip))
+		r.supplyTTL.refresh(s.ContractID, r.fullTTLLookup(s, tip)) //nolint:contextcheck // intentional detach: the lookup runs on the reader's lifecycle, past this fill
 	}
 	liveUntil, err := r.memoTTLLookup(ctx, s, prev, tip, steps)
 	if err != nil {
