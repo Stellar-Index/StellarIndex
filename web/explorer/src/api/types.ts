@@ -14048,10 +14048,12 @@ export interface components {
                 last_aggregator_tick?: string;
                 /**
                  * @description Enabled sources that have emitted an event in the
-                 *     last 7 days (Prometheus
-                 *     `count((rate(stellarindex_source_events_total[7d]) > 0)
-                 *     and on (source) (stellarindex_source_enabled == 1))`)
-                 *     — a subset of `total_sources` by construction.
+                 *     last 7 days, or whose projector is caught up
+                 *     (lag of at most 256 ledgers, projector cycling, ledger
+                 *     ingest advancing), so a quiet on-chain contract does
+                 *     not read as a stalled source. Off-chain connectors
+                 *     count only on emitted events. A source can therefore
+                 *     be active with zero `entries_24h`. A subset of `total_sources` by construction.
                  *     Absent (not 0) when the freshness query failed; a
                  *     failed query also rolls `overall` to "degraded".
                  */
@@ -25497,7 +25499,7 @@ export interface operations {
                                 trade_count_24h: number;
                                 /**
                                  * Format: int64
-                                 * @description Trailing-24h per-source event count (trades, oracle updates, …), non-zero for every active source unlike trade_count_24h which is trades-table-only.
+                                 * @description Trailing-24h per-source event count (trades, oracle updates, …), non-zero for every source that emitted in the window (a caught-up quiet on-chain source can be active with 0), unlike trade_count_24h which is trades-table-only.
                                  */
                                 entries_24h: number;
                                 /** @description Whether the source is switched on for this deployment. false with entries_24h 0 means "off", not "failing". */

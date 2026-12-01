@@ -196,8 +196,8 @@ type StatusBackend interface {
 	// Incidents returns currently-firing alert counts by severity.
 	Incidents(ctx context.Context) (StatusIncidents, error)
 
-	// SourceEntries24h returns per-source events ingested in the trailing 24h, from the same
-	// counter (stellarindex_source_events_total) that backs active_sources. It covers on-chain
+	// SourceEntries24h returns per-source events ingested in the trailing 24h, from the
+	// event counter (stellarindex_source_events_total); a caught-up quiet on-chain source is active with none. It covers on-chain
 	// and external sources and is cheap (a Prometheus range-increase, not a trades scan).
 	// Sources with no events in the window are absent.
 	SourceEntries24h(ctx context.Context) (map[string]int64, error)
@@ -260,8 +260,26 @@ func (p *PrometheusStatusBackend) Latency(ctx context.Context) (StatusLatency, e
 // stellarindex_source_enabled, or the populations differ and the ratio can exceed 1; a feed with no gauge counts on NEITHER side.
 // Both count distinct sources: a source emitted by two binaries (ECB as the API's FX fallback) is one. TestStatusSourceCountQueries_MatchPromtoolFixture holds
 // deploy/monitoring/rule-tests/status-source-counts_test.yml to these exact strings.
+//
+// A source is active when it emitted in the last 7 days, or when it is projected and its reader is current: lag
+// <= 256 (the stellarindex_projector_lag_high bound), the projector is completing cycles (non-error outcomes; the lag gauge is only
+// written per cycle, and a failing cycle leaves it stale), and the ledgerstream cursor advanced in the last 5m (the stellarindex_ingestion_ledger_stalled signal;
+// lag is measured against that cursor, so a stalled ingest reads lag 0). A quiet contract is not a stalled
+// reader; any failed arm falls back to the event-rate rule, which off-chain connectors always use.
 const activeSourcesQuery = `count(count by (source) (
-	(rate(stellarindex_source_events_total[7d]) > 0)
+	(
+		(rate(stellarindex_source_events_total[7d]) > 0)
+		or on (source) (
+			(max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+			and on (source) (sum by (source) (rate(stellarindex_projector_runs_total{outcome!="error"}[15m])) > 0)
+			and on () (
+				(
+					max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+					- min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+				) > 0
+			)
+		)
+	)
 	and on (source) (stellarindex_source_enabled == 1)
 ))`
 
