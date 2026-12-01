@@ -58,6 +58,8 @@ func TestPoolsAssetPagesFromSnapshotMatchFilteredQuery(t *testing.T) {
 	seedGrainTrade(t, ctx, db, 620, "sdex", now.Add(-15*time.Minute), aqua, "native", "50", "5", "5")
 	seedGrainTrade(t, ctx, db, 621, "soroswap", now.Add(-15*time.Minute), aqua, usdc, "50", "5", "5")
 	seedGrainTrade(t, ctx, db, 622, "phoenix", now.Add(-15*time.Minute), aqua, "native", "50", "5", "0")
+	// crypto:XLM is an XLM alias the fold leaves unfolded, so it is its own pool but every XLM spelling's page lists it.
+	seedGrainTrade(t, ctx, db, 623, "sdex", now.Add(-15*time.Minute), "crypto:XLM", aqua, "1", "10", "2")
 	seedGrainTrade(t, ctx, db, 630, "sdex", now.Add(-10*time.Minute), "crypto:ETH", "fiat:USD", "1", "20", "20")
 	if _, err := db.ExecContext(ctx, `CALL refresh_continuous_aggregate('pools_per_source_1h', NULL, NULL)`); err != nil {
 		t.Fatalf("refresh pools_per_source_1h: %v", err)
@@ -88,12 +90,30 @@ func TestPoolsAssetPagesFromSnapshotMatchFilteredQuery(t *testing.T) {
 			}
 		}
 	}
-	for asset, n := range map[string]int{"native": 5, xlmSAC: 5, usdc: 4, aqua: 3, zero: 0} {
+	for asset, n := range map[string]int{"native": 6, xlmSAC: 6, "crypto:XLM": 6, usdc: 4, aqua: 4, zero: 0} {
 		if served[asset] != n {
 			t.Errorf("asset=%s: %d pools, want %d (fixture)", asset, served[asset], n)
 		}
 	}
 	if n := up.scans.Load(); n != 1 {
 		t.Errorf("store listing scans = %d, want 1 snapshot for every asset page", n)
+	}
+
+	// Page 2, read through the per-asset cursor path with the snapshot's page-1 cursor, continues it with no gap or repeat.
+	filter := timescale.PoolsFilter{Sources: sources, Asset: "native"}
+	all, _, err := direct.AllPools(ctx, filter, "", 100, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, next, err := cache.AllPools(ctx, filter, "", 2, order)
+	if err != nil || next == "" {
+		t.Fatalf("page 1: next %q err %v, want a cursor", next, err)
+	}
+	second, _, err := cache.AllPools(ctx, filter, next, 100, order)
+	if err != nil {
+		t.Fatalf("page 2: %v", err)
+	}
+	if got := append(first, second...); !reflect.DeepEqual(got, all) {
+		t.Errorf("page 1 + page 2 =\n %+v\nwant the one-page listing\n %+v", got, all)
 	}
 }

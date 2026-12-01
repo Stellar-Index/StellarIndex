@@ -38,6 +38,9 @@ type CachedMarketsReader struct {
 
 	// sparks caches the per-listing sparkline batch, which adds ~200 ms to a /v1/markets page on r1.
 	sparks *swrCache[map[string][]timescale.PairVolumePoint]
+
+	// snapshotWait is [poolsSnapshotWait]; a field so a test can hold an asset page on a gated snapshot fill.
+	snapshotWait time.Duration
 }
 
 // marketsCacheMaxEntries bounds the map: keys carry client-controlled parts (cursor, q, asset ids), so uncapped one caller could exhaust
@@ -75,6 +78,8 @@ type marketsCacheEntry struct {
 	pairs  []Market
 	pools  []Pool
 	cursor string
+	// poolIndex is the pools snapshot's [poolsLegIndex]; nil on every other entry.
+	poolIndex map[string][]int32
 
 	// err is set by the leader before close(flight) on a failing upstream call. Waiters hold the
 	// SAME entry they joined, so even after the leader removes it from the map (errors are not
@@ -109,6 +114,8 @@ func NewCachedMarketsReader(upstream MarketsReader, ttl time.Duration) *CachedMa
 		fills:     make(chan struct{}, marketsFillSlots),
 		refreshes: make(chan struct{}, marketsHeadRefreshSlots),
 		sparks:    newSWRCache[map[string][]timescale.PairVolumePoint](nil, "markets", "api-markets-sparkline-fill", ttl, marketsSparklineMaxEntries),
+
+		snapshotWait: poolsSnapshotWait,
 	}
 }
 
@@ -312,7 +319,15 @@ func (c *CachedMarketsReader) AllPoolsStale(ctx context.Context, filter timescal
 		return rows, next, time.Time{}, false, err
 	}
 	if poolsSnapshotServes(filter, cursor, limit, order) {
-		return c.poolsFromSnapshot(ctx, filter, limit, order)
+		if filter.Asset == "" {
+			return c.poolsFromSnapshot(ctx, filter, limit, order)
+		}
+		if rows, next, at, stale, ok := c.assetPoolsFromSnapshot(ctx, filter, limit, order); ok {
+			return rows, next, at, stale, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, "", time.Time{}, false, err
+		}
 	}
 	fetch := headLimit(cursor, limit)
 	key := newCacheKey("AllPools").
@@ -320,61 +335,11 @@ func (c *CachedMarketsReader) AllPoolsStale(ctx context.Context, filter timescal
 		str(filter.Base).str(filter.Quote).str(filter.Asset).
 		str(cursor).int(fetch).order(int(order)).build()
 	head := filter.Base == "" && filter.Quote == "" && filter.Asset == "" && marketsHeadKey(cursor, fetch, filter.Sources...)
-	return c.fetchPools(ctx, "all_pools", key, marketsKeyClassOf(head, filter.Sources...), func(ctx context.Context) ([]Pool, string, error) {
+	return c.fetchPools(ctx, "all_pools", key, marketsKeyClassOf(head, filter.Sources...), marketsPageFill(func(ctx context.Context) ([]Pool, string, error) {
 		return c.upstream.AllPools(ctx, filter, cursor, fetch, order)
-	}, func(rows []Pool, next string) ([]Pool, string) {
-		return sliceHead(slices.Clone(rows), next, limit, func(p Pool) string { return poolCursor(order, p) })
+	}), func(p marketsPage[Pool]) ([]Pool, string) {
+		return sliceHead(slices.Clone(p.rows), p.cursor, limit, func(p Pool) string { return poolCursor(order, p) })
 	})
-}
-
-// poolsSnapshotServes reports a request cut from the DEX-wide pools snapshot: a first volume-ordered page of every DEX, unfiltered
-// or by asset. Ties and pagination match the store's because the store's order is total and the snapshot keeps it.
-func poolsSnapshotServes(filter timescale.PoolsFilter, cursor string, limit int, order timescale.MarketsOrder) bool {
-	return cursor == "" && order == timescale.MarketsOrderVolume24hDesc && limit >= 1 && limit <= 500 &&
-		filter.Base == "" && filter.Quote == "" && marketsKeyClassOf(true, filter.Sources...) == marketsKeyDexHead
-}
-
-// poolsFromSnapshot serves a [poolsSnapshotServes] request from one cached every-row listing, so each asset's page costs an in-memory
-// filter rather than its own scan and every asset shares one fill and one refresh.
-func (c *CachedMarketsReader) poolsFromSnapshot(ctx context.Context, filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, error) {
-	sources := filter.Sources
-	key := newCacheKey("AllPools").strSet(sources).str("").str("").str("").str("").int(timescale.PoolsLimitAll).order(int(order)).build()
-	match := poolsAssetMatch(filter.Asset)
-	return c.fetchPools(ctx, "all_pools", key, marketsKeyDexHead, func(ctx context.Context) ([]Pool, string, error) {
-		return c.upstream.AllPools(ctx, timescale.PoolsFilter{Sources: sources}, "", timescale.PoolsLimitAll, order)
-	}, func(rows []Pool, _ string) ([]Pool, string) {
-		out := make([]Pool, 0, min(limit, len(rows)))
-		for _, p := range rows {
-			if !match(p) {
-				continue
-			}
-			if len(out) == limit {
-				return out, poolCursor(order, out[limit-1])
-			}
-			out = append(out, p)
-		}
-		return out, ""
-	})
-}
-
-// poolsAssetMatch is the store's asset predicate (either leg in the asset's alias forms) over served rows; "" matches every row.
-func poolsAssetMatch(asset string) func(Pool) bool {
-	if asset == "" {
-		return func(Pool) bool { return true }
-	}
-	forms := []string{asset}
-	if a, err := canonical.ParseAsset(asset); err == nil {
-		forms = canonical.AssetAliasStrings(a)
-	}
-	set := make(map[string]bool, len(forms))
-	for _, f := range forms {
-		set[f] = true
-	}
-	return func(p Pool) bool { return set[p.Base] || set[p.Quote] }
-}
-
-func poolCursor(order timescale.MarketsOrder, p Pool) string {
-	return timescale.PageCursor(order, p.Source+"|"+p.Base+"|"+p.Quote, p.Volume24hUSD)
 }
 
 // marketsHeadLimit is the single first-page slot per listing: every first page up to it is sliced from one scan, since the
@@ -519,13 +484,15 @@ func (c *CachedMarketsReader) settleFailedFillLocked(op, key string, entry *mark
 type marketsPage[T any] struct {
 	rows   []T
 	cursor string
+	// index is set only by the pools snapshot fill; see [poolsLegIndex].
+	index map[string][]int32
 }
 
 // marketsPageFill adapts a (rows, cursor, err) upstream to runDetachedFill.
 func marketsPageFill[T any](upstream func(context.Context) ([]T, string, error)) func(context.Context) (marketsPage[T], error) {
 	return func(ctx context.Context) (marketsPage[T], error) {
 		rows, cursor, err := upstream(ctx)
-		return marketsPage[T]{rows, cursor}, err
+		return marketsPage[T]{rows: rows, cursor: cursor}, err
 	}
 }
 
@@ -546,29 +513,34 @@ func (c *CachedMarketsReader) settlePairs(op, key string, entry *marketsCacheEnt
 }
 
 // fetchPools mirrors fetchPairs (SWR included) for AllPools; the ~8s per-source scan can't be made cheap, so SWR moves it off the request
-// path. view cuts the served page from the stored rows, which it must not write; it runs outside the mutex for the same reason a clone does.
+// path. view cuts the served page from the stored page, which it must not write; it runs outside the mutex for the same reason a clone
+// does. The snapshot's fills report under their own fill name so its duration is visible apart from the per-key scans.
 func (c *CachedMarketsReader) fetchPools(
 	ctx context.Context,
 	op, key string,
 	class marketsKeyClass,
-	upstream func(context.Context) ([]Pool, string, error),
-	view func(rows []Pool, next string) ([]Pool, string),
+	upstream func(context.Context) (marketsPage[Pool], error),
+	view func(marketsPage[Pool]) ([]Pool, string),
 ) ([]Pool, string, time.Time, bool, error) {
+	fill := "api-markets-pools-refresh"
+	if op == poolsSnapshotOp {
+		fill = "api-markets-pools-snapshot-fill"
+	}
 	c.mu.Lock()
 	e, ok := c.entries[key]
 
 	// (A) Fresh hit.
 	if ok && e.flight == nil && c.now().Sub(e.at) < c.ttl {
-		out, next, at := e.pools, e.cursor, e.at
+		page, at := e.poolsPage(), e.at
 		c.mu.Unlock()
 		obs.APICacheOpsTotal.WithLabelValues("markets", op, "hit").Inc()
-		out, next = view(out, next)
+		out, next := view(page)
 		return out, next, at, false, nil
 	}
 
 	// (A') Stale-while-revalidate.
 	if ok && !e.at.IsZero() {
-		out, next, at := e.pools, e.cursor, e.at
+		page, at := e.poolsPage(), e.at
 		if slots := c.refreshSlots(class.head()); e.flight == nil && trySlot(slots) {
 			done := make(chan struct{})
 			e.flight, e.flightAt = done, c.now()
@@ -577,14 +549,14 @@ func (c *CachedMarketsReader) fetchPools(
 			c.mu.Unlock()
 			obs.APICacheOpsTotal.WithLabelValues("markets", op, "stale").Inc()
 			//nolint:gosec,contextcheck // G118 / contextcheck: intentional detached fill; see runDetachedFill.
-			go runDetachedFill(c.logger, "api-markets-pools-refresh", marketsRefreshBudget, done, holdingSlot(slots, marketsPageFill(upstream)), c.settlePools(op, key, entry))
-			out, next = view(out, next)
+			go runDetachedFill(c.logger, fill, marketsRefreshBudget, done, holdingSlot(slots, upstream), c.settlePools(op, key, entry))
+			out, next := view(page)
 			return out, next, at, stale, nil
 		}
 		stale := c.marketsServedStaleLocked(ctx, e)
 		c.mu.Unlock()
 		obs.APICacheOpsTotal.WithLabelValues("markets", op, "stale").Inc()
-		out, next = view(out, next)
+		out, next := view(page)
 		return out, next, at, stale, nil
 	}
 
@@ -597,7 +569,7 @@ func (c *CachedMarketsReader) fetchPools(
 	}
 	if leader {
 		//nolint:gosec,contextcheck // G118 / contextcheck: intentional detached fill; see runDetachedFill.
-		go runDetachedFill(c.logger, "api-markets-pools-refresh", marketsRefreshBudget, entry.flight, holdingSlot(slots, marketsPageFill(upstream)), c.settlePools(op, key, entry))
+		go runDetachedFill(c.logger, fill, marketsRefreshBudget, entry.flight, holdingSlot(slots, upstream), c.settlePools(op, key, entry))
 	}
 	ch := entry.flight
 	c.mu.Unlock()
@@ -607,7 +579,7 @@ func (c *CachedMarketsReader) fetchPools(
 	select {
 	case <-ch:
 		c.mu.Lock()
-		rows, cursor, at, err := entry.pools, entry.cursor, entry.at, entry.err
+		page, at, err := entry.poolsPage(), entry.at, entry.err
 		c.mu.Unlock()
 		if err != nil {
 			if !leader {
@@ -618,11 +590,16 @@ func (c *CachedMarketsReader) fetchPools(
 		if !leader {
 			obs.APICacheOpsTotal.WithLabelValues("markets", op, "hit").Inc()
 		}
-		rows, cursor = view(rows, cursor)
+		rows, cursor := view(page)
 		return rows, cursor, at, false, nil
 	case <-ctx.Done():
 		return nil, "", time.Time{}, false, ctx.Err()
 	}
+}
+
+// poolsPage is the entry's stored pools page; caller holds c.mu.
+func (e *marketsCacheEntry) poolsPage() marketsPage[Pool] {
+	return marketsPage[Pool]{rows: e.pools, cursor: e.cursor, index: e.poolIndex}
 }
 
 // settlePools is settlePairs for the Pool return type.
@@ -637,6 +614,7 @@ func (c *CachedMarketsReader) settlePools(op, key string, entry *marketsCacheEnt
 		entry.at = c.now()
 		entry.pools = page.rows
 		entry.cursor = page.cursor
+		entry.poolIndex = page.index
 		entry.flight, entry.refreshFailed = nil, false
 	}
 }

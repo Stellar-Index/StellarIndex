@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,12 +27,19 @@ const (
 )
 
 // orderedPoolsReader serves a fixed listing in the store's volume order (volume desc, null as 0, then source|base|quote asc) and
-// applies the store's filters: a sources set, and an asset matching either leg in its alias forms. AllPools blocks on gate when set.
+// applies the store's filters: a sources set, and an asset matching either leg in its alias forms. Snapshot reads (PoolsLimitAll)
+// count in snapCalls, block on gate when set and fail with snapErr; every other read counts in pageCalls.
 type orderedPoolsReader struct {
 	fakeMarketsReader
-	rows  []Pool
-	calls atomic.Int64
-	gate  chan struct{}
+	rows      []Pool
+	snapCalls atomic.Int64
+	pageCalls atomic.Int64
+	gate      chan struct{}
+	snapErr   error
+}
+
+func (r *orderedPoolsReader) calls() (snap, page int64) {
+	return r.snapCalls.Load(), r.pageCalls.Load()
 }
 
 func newOrderedPoolsReader() *orderedPoolsReader {
@@ -43,6 +51,8 @@ func newOrderedPoolsReader() *orderedPoolsReader {
 		{Source: "sdex", Base: snapAQUA, Quote: "native", Volume24hUSD: vol("50")},
 		{Source: "soroswap", Base: snapAQUA, Quote: snapUSDC, Volume24hUSD: vol("50")},
 		{Source: "comet", Base: "crypto:XLM", Quote: snapUSDC, Volume24hUSD: vol("7")},
+		// Both legs are XLM forms: the merge must list it once.
+		{Source: "aquarius", Base: "crypto:XLM", Quote: "native", Volume24hUSD: vol("7")},
 		{Source: "phoenix", Base: snapAQUA, Quote: "native"},
 		{Source: "sdex", Base: snapAQUA, Quote: snapUSDC},
 	}
@@ -66,12 +76,19 @@ func newOrderedPoolsReader() *orderedPoolsReader {
 }
 
 func (r *orderedPoolsReader) AllPools(ctx context.Context, filter timescale.PoolsFilter, _ string, limit int, order timescale.MarketsOrder) ([]Pool, string, error) {
-	r.calls.Add(1)
-	if r.gate != nil {
-		select {
-		case <-r.gate:
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
+	if limit != timescale.PoolsLimitAll {
+		r.pageCalls.Add(1)
+	} else {
+		r.snapCalls.Add(1)
+		if r.gate != nil {
+			select {
+			case <-r.gate:
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			}
+		}
+		if r.snapErr != nil {
+			return nil, "", r.snapErr
 		}
 	}
 	var forms []string
@@ -128,8 +145,8 @@ func TestPoolsSnapshot_MatchesFilteredListing(t *testing.T) {
 	if nonEmpty == 0 {
 		t.Fatal("every page was empty; the comparison is vacuous")
 	}
-	if n := up.calls.Load(); n != 1 {
-		t.Errorf("upstream AllPools ran %d times, want 1 snapshot scan for every asset and limit", n)
+	if snap, page := up.calls(); snap != 1 || page != 0 {
+		t.Errorf("upstream ran %d snapshot and %d per-key scans, want 1 snapshot scan for every asset and limit", snap, page)
 	}
 	if got, _, _ := direct.AllPools(ctx, timescale.PoolsFilter{Asset: snapZero}, "", 100, order); len(got) != 0 {
 		t.Fatalf("fixture: %s should have no pools, got %d", snapZero, len(got))
@@ -143,6 +160,7 @@ func TestPoolsSnapshot_ConcurrentColdAssetsShareOneScan(t *testing.T) {
 	up := newOrderedPoolsReader()
 	up.gate = make(chan struct{})
 	c := NewCachedMarketsReader(up, time.Minute)
+	c.snapshotWait = time.Minute // hold every page on the one fill rather than its per-asset fallback
 	direct := newOrderedPoolsReader()
 
 	const n = 64
@@ -178,8 +196,55 @@ func TestPoolsSnapshot_ConcurrentColdAssetsShareOneScan(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
-	if got := up.calls.Load(); got != 1 {
-		t.Errorf("listing query ran %d times for %d cold asset pages, want 1", got, n)
+	if snap, page := up.calls(); snap != 1 || page != 0 {
+		t.Errorf("%d cold asset pages ran %d snapshot and %d per-asset scans, want 1 and 0", n, snap, page)
+	}
+}
+
+// When the snapshot cannot answer cleanly (its cold fill has not landed within snapshotWait, the fill fails, or the stored copy
+// is past its stale bound after a failed refresh), an asset page takes its own per-asset scan and answers exactly as before.
+func TestPoolsSnapshot_UnavailableFallsBackToPerAssetScan(t *testing.T) {
+	order := timescale.MarketsOrderVolume24hDesc
+	cases := map[string]func(up *orderedPoolsReader, c *CachedMarketsReader){
+		"fill blocked": func(up *orderedPoolsReader, c *CachedMarketsReader) {
+			up.gate = make(chan struct{})
+			c.snapshotWait = 5 * time.Millisecond
+		},
+		"fill fails": func(up *orderedPoolsReader, _ *CachedMarketsReader) { up.snapErr = errors.New("scan failed") },
+		"past stale bound": func(_ *orderedPoolsReader, c *CachedMarketsReader) {
+			if _, _, err := c.AllPools(context.Background(), timescale.PoolsFilter{Sources: DexSourceNames()}, "", 1, order); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			for _, e := range c.entries {
+				e.at, e.refreshFailed = e.at.Add(-time.Hour), true
+			}
+			c.mu.Unlock()
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			up := newOrderedPoolsReader()
+			c := NewCachedMarketsReader(up, time.Minute)
+			setup(up, c)
+			snapBefore, _ := up.calls()
+			ctx, rep := withReadReport(context.Background())
+			filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: "native"}
+			got, next, _, stale, err := c.AllPoolsStale(ctx, filter, "", 2, order)
+			if up.gate != nil {
+				close(up.gate)
+			}
+			if err != nil {
+				t.Fatalf("asset page failed with the snapshot unavailable: %v", err)
+			}
+			want, wantNext, _ := newOrderedPoolsReader().AllPools(context.Background(), filter, "", 2, order)
+			if !reflect.DeepEqual(got, want) || next != wantNext || stale || rep.degradedReason() != "" {
+				t.Errorf("got %+v next %q stale %v degraded %q, want %+v next %q clean", got, next, stale, rep.degradedReason(), want, wantNext)
+			}
+			if snap, page := up.calls(); page != 1 || snap-snapBefore > 1 {
+				t.Errorf("ran %d snapshot and %d per-asset scans, want at most 1 snapshot attempt and 1 per-asset scan", snap-snapBefore, page)
+			}
+		})
 	}
 }
 
@@ -209,7 +274,7 @@ func TestPoolsSnapshot_PrewarmKeyServesHandlerAssetPages(t *testing.T) {
 			t.Errorf("asset=%s: served %d rows, want %d", asset, len(env.Data), len(want))
 		}
 	}
-	if n := up.calls.Load(); n != 1 {
-		t.Errorf("listing query ran %d times, want only the prewarm's 1", n)
+	if snap, page := up.calls(); snap != 1 || page != 0 {
+		t.Errorf("ran %d snapshot and %d per-asset scans, want only the prewarm's snapshot", snap, page)
 	}
 }

@@ -122,7 +122,9 @@ func (r CachedMarketsReader) GetPairsVolumeHistory24hBatch(ctx context.Context, 
 func (r CachedMarketsReader) AllPools(ctx context.Context, filter timescale.PoolsFilter, cursor string, limit int, order timescale.MarketsOrder) ([]v1.Pool, string, error) {
 	// Pools queries are heavy (group by source × pair); cache follows the same TTL as the markets list. Cache key includes the
 	// filter so pools-with-DEX-filter, pools-by-pair, and unfiltered pools don't collide.
-	if r.RDB == nil {
+	// The every-row snapshot (~8 MB of JSON) stays in-process: it is one key the API cache already holds, and a Redis copy would hand
+	// its refresh rows up to CatalogueListTTL older than the observed-at the API stamps on them.
+	if r.RDB == nil || limit == timescale.PoolsLimitAll {
 		return r.Inner.AllPools(ctx, filter, cursor, limit, order)
 	}
 	cacheKey := cachekeys.MarketsListPools(cursor, limit, marketsOrderKey(order), filter.Sources, filter.Base, filter.Quote, filter.Asset)

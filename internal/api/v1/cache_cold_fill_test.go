@@ -154,8 +154,8 @@ func TestColdFill_MarketsPools_LeaderCancelSparesWaiter(t *testing.T) {
 		return []Pool{{Source: "soroswap"}}, "", nil
 	}
 	get := func(ctx context.Context) ([]Pool, error) {
-		rows, _, _, _, err := c.fetchPools(ctx, "all_pools", "k", marketsKeyClient, upstream,
-			func(rows []Pool, next string) ([]Pool, string) { return slices.Clone(rows), next })
+		rows, _, _, _, err := c.fetchPools(ctx, "all_pools", "k", marketsKeyClient, marketsPageFill(upstream),
+			func(p marketsPage[Pool]) ([]Pool, string) { return slices.Clone(p.rows), p.cursor })
 		return rows, err
 	}
 	assertLeaderCancelSparesWaiter(t, g, get,
