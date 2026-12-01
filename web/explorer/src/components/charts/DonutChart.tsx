@@ -47,10 +47,13 @@ export const CATEGORICAL_PALETTE = [
   'var(--color-chart-tail)',
 ];
 
+// Fixed precision; Number() folds "-0.000" into 0.
+const coord = (n: number) => String(Number(n.toFixed(3)));
+
 /**
  * DonutChart — a crisp SVG donut for categorical breakdowns (the "pie"
  * complement to the time-series lightweight-charts). Segments are drawn
- * with stroke-dasharray on stacked circles (sharp at any size), with a
+ * as open stroked arcs (sharp at any size, radial edges), with a
  * center total and a clickable legend. Slices are rendered largest-first;
  * pass pre-sorted data or let it sort by value.
  */
@@ -90,26 +93,30 @@ export function DonutChart({
   }
 
   const r = (size - thickness) / 2;
-  const c = 2 * Math.PI * r;
   const cx = size / 2;
   const cy = size / 2;
 
-  // Prefix-sum the cumulative fraction up front so the .map() callback
-  // stays pure (no external accumulator mutated inside the map).
-  const cumulativeBefore: number[] = [];
+  // Boundary i is the cumulative fraction before slice i; the last boundary
+  // reuses the first point so the ring closes on exactly the start coordinate.
+  const pointAt = (f: number) => {
+    const a = 2 * Math.PI * f;
+    return `${coord(cx + r * Math.sin(a))} ${coord(cy - r * Math.cos(a))}`;
+  };
+  const boundaries: string[] = [];
   let running = 0;
   for (const s of slices) {
-    cumulativeBefore.push(running);
+    boundaries.push(pointAt(running));
     running += s.value / total;
   }
+  boundaries.push(boundaries[0]);
+
   const segs = slices.map((s, i) => {
     const frac = s.value / total;
     return {
       ...s,
       color: s.color ?? CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
       frac,
-      dash: frac * c,
-      offset: -cumulativeBefore[i] * c,
+      arc: `M ${boundaries[i]} A ${coord(r)} ${coord(r)} 0 ${frac > 0.5 ? 1 : 0} 1 ${boundaries[i + 1]}`,
       pct:
         exactTotal != null
           ? (ratioPct(s.decimal, exactTotal) ?? frac * 100)
@@ -131,33 +138,46 @@ export function DonutChart({
           .join(', ')}`}
         className="shrink-0"
       >
-        <g transform={`rotate(-90 ${cx} ${cy})`}>
-          {/* track */}
-          <circle
-            cx={cx}
-            cy={cy}
-            r={r}
-            fill="none"
-            stroke="rgba(148,163,184,0.18)"
-            strokeWidth={thickness}
-          />
-          {segs.map((s) => (
+        {/* track */}
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r}
+          fill="none"
+          stroke="rgba(148,163,184,0.18)"
+          strokeWidth={thickness}
+        />
+        {segs.map((s) => {
+          const key = s.id ?? s.label;
+          const title = (
+            <title>{`${s.label}: ${formatValue(s.value)} (${s.pct.toFixed(1)}%)`}</title>
+          );
+          // An arc cannot span a full turn, so a lone slice is a plain ring.
+          return segs.length === 1 ? (
             <circle
-              key={s.id ?? s.label}
+              key={key}
               cx={cx}
               cy={cy}
               r={r}
               fill="none"
               stroke={s.color}
               strokeWidth={thickness}
-              strokeDasharray={`${s.dash} ${c - s.dash}`}
-              strokeDashoffset={s.offset}
+            >
+              {title}
+            </circle>
+          ) : (
+            <path
+              key={key}
+              d={s.arc}
+              fill="none"
+              stroke={s.color}
+              strokeWidth={thickness}
               strokeLinecap="butt"
             >
-              <title>{`${s.label}: ${formatValue(s.value)} (${s.pct.toFixed(1)}%)`}</title>
-            </circle>
-          ))}
-        </g>
+              {title}
+            </path>
+          );
+        })}
         {centerLabel && (
           <text
             x={cx}
