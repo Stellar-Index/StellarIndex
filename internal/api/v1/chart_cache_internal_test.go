@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -220,6 +221,100 @@ func TestChartCache_GraceReplaysWhileOneRebuildRuns(t *testing.T) {
 	eventually(t, "the rebuilt body", func() bool { return f.get().Body.String() == chartCacheRebuiltBody })
 	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "HIT" || f.runs.Load() != 2 {
 		t.Errorf("after the rebuild: cache=%q runs %d, want a HIT of the one rebuild", got.Header().Get("X-Stellarindex-Cache"), f.runs.Load())
+	}
+}
+
+// chartCacheEntryState reads key's entry under the cache lock.
+func (f *chartCacheFixture) entryState(key string) (body string, refreshing bool) {
+	f.c.mu.Lock()
+	defer f.c.mu.Unlock()
+	if e, ok := f.c.entries[key]; ok {
+		return string(e.body), e.refreshing
+	}
+	return "", false
+}
+
+var chartCacheTestKey = chartCacheKey(canonical.Pair{Base: canonical.NativeAsset(), Quote: defaultPriceQuote}, "24h", "1h", "vwap")
+
+// TestChartCache_FailedRebuildKeepsTheBodyUntilGraceEnds: a rebuild that fails leaves the prior body replayed, the next reader
+// in the grace starts another, and past the grace a reader builds inline and gets the failure.
+func TestChartCache_FailedRebuildKeepsTheBodyUntilGraceEnds(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get()
+	f.set("13:00:10")
+	f.setAnswer(func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	f.get()
+	eventually(t, "the failed rebuild", func() bool { _, r := f.entryState(chartCacheTestKey); return f.runs.Load() == 2 && !r })
+	if got := f.get(); got.Body.String() != chartCacheTestBody || got.Header().Get("X-Stellarindex-Cache") != "STALE" {
+		t.Errorf("after a failed rebuild: cache=%q, want the prior body", got.Header().Get("X-Stellarindex-Cache"))
+	}
+	eventually(t, "the retried rebuild", func() bool { _, r := f.entryState(chartCacheTestKey); return f.runs.Load() == 3 && !r })
+	f.set("13:01:00")
+	if got := f.get(); got.Code != http.StatusServiceUnavailable || got.Header().Get("X-Stellarindex-Cache") != "" {
+		t.Errorf("past the grace: %d cache=%q, want the inline build's 503", got.Code, got.Header().Get("X-Stellarindex-Cache"))
+	}
+}
+
+// TestChartCache_PanickingRebuildReleasesItsSlot: a rebuild that panics frees its slot and its refreshing marker, so the
+// process survives and the next reader in the grace rebuilds.
+func TestChartCache_PanickingRebuildReleasesItsSlot(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.s.logger = slog.New(slog.DiscardHandler)
+	f.get()
+	f.set("13:00:10")
+	f.setAnswer(func(http.ResponseWriter) { panic("boom") })
+	f.get()
+	eventually(t, "the panicked rebuild to unwind", func() bool {
+		_, r := f.entryState(chartCacheTestKey)
+		return f.runs.Load() == 2 && !r && len(f.c.slots) == 0
+	})
+	f.setAnswer(nil)
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "STALE" {
+		t.Errorf("after the panic: cache=%q, want the prior body", got.Header().Get("X-Stellarindex-Cache"))
+	}
+	eventually(t, "a rebuild after the panic", func() bool { return f.runs.Load() == 3 })
+}
+
+// TestChartCache_PrewarmInTheGraceRebuildsInline: a prewarm landing in the grace rebuilds itself and serves the new body,
+// which readers then hit.
+func TestChartCache_PrewarmInTheGraceRebuildsInline(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get()
+	f.set("13:00:10")
+	f.setAnswer(func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(chartCacheRebuiltBody))
+	})
+	if got := f.serve(chartCachePrewarmRequest(t)); got.Body.String() != chartCacheRebuiltBody || f.runs.Load() != 2 {
+		t.Fatalf("prewarm in the grace: runs %d body %q, want its own rebuild", f.runs.Load(), got.Body.String())
+	}
+	if got := f.get(); got.Body.String() != chartCacheRebuiltBody || got.Header().Get("X-Stellarindex-Cache") != "HIT" {
+		t.Errorf("after the prewarm: cache=%q body %q, want a HIT of its rebuild", got.Header().Get("X-Stellarindex-Cache"), got.Body.String())
+	}
+}
+
+// TestChartCache_ExclusionInTheGraceStopsTheReplay: once a source exclusion is set, the stale body is not replayed.
+func TestChartCache_ExclusionInTheGraceStopsTheReplay(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get()
+	f.set("13:00:10")
+	f.s.Exclusions = rtExclusions(time.Now(), "native")
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "" || f.runs.Load() != 2 {
+		t.Errorf("under an exclusion in the grace: cache=%q runs %d, want a build", got.Header().Get("X-Stellarindex-Cache"), f.runs.Load())
+	}
+}
+
+// TestChartCache_GoneClientBuildsNothing: a reader whose client left while it waited for a slot does not build.
+func TestChartCache_GoneClientBuildsNothing(t *testing.T) {
+	f := newChartCacheFixture(t)
+	for range chartRebuildSlots {
+		f.c.slots <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	f.serve(httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/chart?asset=native", nil))
+	if got := f.runs.Load(); got != 0 {
+		t.Errorf("built %d times for a gone client, want none", got)
 	}
 }
 

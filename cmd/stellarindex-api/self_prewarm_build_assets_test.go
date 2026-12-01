@@ -381,6 +381,51 @@ func TestBuildWarmer_NotFoundIsAnsweredWhateverItsShare(t *testing.T) {
 	}
 }
 
+// testAssetListing is an asset listing of n rows A0..A(n-1).
+func testAssetListing(n int) string {
+	var rows strings.Builder
+	rows.WriteString(`{"data":[`)
+	for i := range n {
+		if i > 0 {
+			rows.WriteByte(',')
+		}
+		fmt.Fprintf(&rows, `{"asset_id":"A%d"}`, i)
+	}
+	rows.WriteString(`]}`)
+	return rows.String()
+}
+
+// TestBuildWarmer_AllNotFoundIsIncomplete: a warm in which nothing answered 200 is not done on 0 of 0, and a phase whose reads
+// are mostly 404 (the warm's spellings no longer resolving, not a few unpriced pairs) warns with its counts.
+func TestBuildWarmer_AllNotFoundIsIncomplete(t *testing.T) {
+	script := map[string][]any{}
+	for _, p := range testBuildReads {
+		script[p] = []any{http.StatusNotFound}
+	}
+	state, logs, _ := runWarm(t, &fakeAPI{script: script})
+	if state != v1.BuildWarmIncomplete {
+		t.Fatalf("state %q with every read 404, want incomplete; log:\n%s", state, logs)
+	}
+	for _, listing := range []string{"assetListing", "marketListing"} {
+		if want := `level=WARN msg="explorer build warm: most reads not found" listing=` + listing + ` not_found=4 paths=4 status="404=4"`; !strings.Contains(logs, want) {
+			t.Errorf("%s: %q not logged:\n%s", listing, want, logs)
+		}
+	}
+}
+
+// TestBuildWarmer_ProductionNotFoundShareIsDone: 85 of 500 reads 404, as the market reads did at the v0.154.0 deploy, is done
+// and warns nothing.
+func TestBuildWarmer_ProductionNotFoundShareIsDone(t *testing.T) {
+	script := map[string][]any{explorerBuildWarmSet["assetListing"]: {testAssetListing(250)}}
+	for i := range 85 {
+		script[fmt.Sprintf("/v1/assets/A%d", i)] = []any{http.StatusNotFound}
+	}
+	state, logs, _ := runWarm(t, &fakeAPI{script: script})
+	if state != v1.BuildWarmDone || strings.Contains(logs, "level=WARN") {
+		t.Fatalf("state %q, want done with no warning; log:\n%s", state, logs)
+	}
+}
+
 // TestBuildWarmer_AFewClientErrorsAreDone: five 400s among about 500 reads (1 %) leave the warm done.
 func TestBuildWarmer_AFewClientErrorsAreDone(t *testing.T) {
 	var rows strings.Builder

@@ -276,21 +276,23 @@ func (s *Server) serveChartCached(
 	switch {
 	case cl.leader:
 		c.count("miss")
-		s.buildChartEntry(w, r, c, key, cl.e, expiry, build, c.slotWait)
+		s.buildChartEntry(w, r, c, key, cl.e, expiry, build, c.slotWait, true)
 		return
 	case cl.stale && cl.refresh && isPrewarmRequest(r):
 		c.count("refresh")
 		defer c.refreshed(cl.e)
-		s.buildChartEntry(w, r, c, key, &chartCacheEntry{flight: make(chan struct{})}, expiry, build, c.slotWait)
+		s.buildChartEntry(w, r, c, key, &chartCacheEntry{flight: make(chan struct{})}, expiry, build, c.slotWait, true)
 		return
 	case cl.stale:
 		if cl.refresh {
 			c.count("refresh")
-			go func(detached context.Context) {
+			// The clone is taken here, before the reader's handler returns and its request is recycled. No server-wide
+			// shutdown context reaches this package, so a rebuild in flight at shutdown ends on [chartRefreshBudget].
+			go func(detached *http.Request) {
 				// refreshChartEntry's own defers release the refreshing marker and settle its entry while a panic unwinds.
 				defer worker.Recover(s.logger, "api-chart-cache-refresh")
-				s.refreshChartEntry(detached, r, c, key, cl.e, expiry, build)
-			}(context.WithoutCancel(r.Context()))
+				s.refreshChartEntry(detached, c, key, cl.e, expiry, build)
+			}(r.Clone(context.WithoutCancel(r.Context())))
 		}
 		c.count("stale")
 		replayChart(w, cl.e.body, "STALE")
@@ -299,12 +301,11 @@ func (s *Server) serveChartCached(
 	select {
 	case <-cl.e.flight:
 	case <-r.Context().Done():
-		build(w, r)
 		return
 	}
 	if !cl.e.ok {
 		c.count("miss")
-		s.buildThroughSlots(w, r, c, build, c.slotWait)
+		s.buildThroughSlots(w, r, c, build, c.slotWait, true)
 		return
 	}
 	c.count("hit")
@@ -318,10 +319,12 @@ func replayChart(w http.ResponseWriter, body []byte, state string) {
 	_, _ = w.Write(body)
 }
 
-// buildThroughSlots runs build holding one of c's rebuild slots, or without one once wait has passed: a boundary cannot fan
-// out into more than [chartRebuildSlots] concurrent builds, and no reader is held past wait for a slot.
+// buildThroughSlots runs build holding one of c's rebuild slots, so a boundary cannot fan out into more than
+// [chartRebuildSlots] concurrent builds. Past wait without a slot, a reader (must) builds without one, so none is held
+// longer, and a background rebuild gives up. Nothing is built once r's context has ended: its client is gone.
 func (s *Server) buildThroughSlots(
-	w http.ResponseWriter, r *http.Request, c *chartResponseCache, build func(http.ResponseWriter, *http.Request), wait time.Duration,
+	w http.ResponseWriter, r *http.Request, c *chartResponseCache, build func(http.ResponseWriter, *http.Request),
+	wait time.Duration, must bool,
 ) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
@@ -330,7 +333,14 @@ func (s *Server) buildThroughSlots(
 		defer func() { <-c.slots }()
 	case <-t.C:
 		c.count("slot_timeout")
+		if !must {
+			return
+		}
 	case <-r.Context().Done():
+		return
+	}
+	if r.Context().Err() != nil {
+		return
 	}
 	build(w, r)
 }
@@ -338,35 +348,40 @@ func (s *Server) buildThroughSlots(
 // buildChartEntry builds e through the slots and settles it: a clean body is kept until expiry(at, its grain).
 func (s *Server) buildChartEntry(
 	w http.ResponseWriter, r *http.Request, c *chartResponseCache, key string, e *chartCacheEntry,
-	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request), wait time.Duration,
+	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request),
+	wait time.Duration, must bool,
 ) {
 	at := c.now()
 	rec := &chartRecorder{ResponseWriter: w}
 	var body []byte
 	var expiresAt time.Time
 	defer func() { c.settle(key, e, body, at, expiresAt) }()
-	s.buildThroughSlots(rec, r, c, build, wait)
+	s.buildThroughSlots(rec, r, c, build, wait, must)
 	// A build its caller abandoned may have cut its reads short.
 	if gran, ok := rec.clean(); ok && r.Context().Err() == nil && s.exclusionsEmpty(r) {
 		body, expiresAt = rec.body.Bytes(), expiry(at, gran)
 	}
 }
 
-// chartRefreshBudget bounds a background rebuild, slot wait included; the build's own reads stop at 8 s.
-const chartRefreshBudget = 10 * time.Second
+// chartRefreshBudget bounds a background rebuild, slot wait included; the build's own reads stop at 8 s, and the slot wait
+// is the remainder, chartRefreshSlotWait.
+const (
+	chartRefreshBudget   = 10 * time.Second
+	chartRefreshSlotWait = 2 * time.Second
+)
 
-// refreshChartEntry rebuilds key behind stale's body, detached from the reader that started it: its abort must not cut the
-// rebuild short (detached is its context without cancellation). The new body replaces stale only if clean; otherwise stale
-// stays until its grace ends.
+// refreshChartEntry rebuilds key behind stale's body, detached from the reader that started it (detached is that reader's
+// request without cancellation): its abort must not cut the rebuild short. The new body replaces stale only if clean;
+// otherwise stale stays until its grace ends, and the next reader in it starts another.
 func (s *Server) refreshChartEntry(
-	detached context.Context, r *http.Request, c *chartResponseCache, key string, stale *chartCacheEntry,
+	detached *http.Request, c *chartResponseCache, key string, stale *chartCacheEntry,
 	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request),
 ) {
 	defer c.refreshed(stale)
-	ctx, cancel := context.WithTimeout(detached, chartRefreshBudget)
+	ctx, cancel := context.WithTimeout(detached.Context(), chartRefreshBudget)
 	defer cancel()
-	s.buildChartEntry(&discardWriter{h: http.Header{}}, r.Clone(ctx), c, key, &chartCacheEntry{flight: make(chan struct{})},
-		expiry, build, chartRefreshBudget)
+	s.buildChartEntry(&discardWriter{h: http.Header{}}, detached.WithContext(ctx), c, key,
+		&chartCacheEntry{flight: make(chan struct{})}, expiry, build, chartRefreshSlotWait, false)
 }
 
 // discardWriter is the client of a background rebuild: nobody reads its answer but the cache.
