@@ -25439,7 +25439,7 @@ export interface operations {
                                 processed_ledger?: number;
                                 /**
                                  * Format: int64
-                                 * @description Seconds between the response's as_of and the close time of processed_ledger (the newest landed lake ledger at or before it, so a trailing lake over-states, never under-states). Not the time since the source's last event. Absent, never 0, when unmeasured.
+                                 * @description Seconds between the response's build time and the close time of processed_ledger, read from the ingest log (when the log lacks that ledger, the newest earlier ledger it holds, then the lake, so a fallback over-states, never under-states). Not the time since the source's last event. Absent, never 0, when unmeasured.
                                  */
                                 live_lag_seconds?: number;
                                 /**
