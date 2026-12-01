@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -131,26 +132,57 @@ type ContractStorageSupplyReader interface {
 
 // ContractStorageSupply sums a token's supply from its Soroban storage (a LOWER BOUND the caller must carry to the wire, TTL-judged at the lake tip, taking precedence over events, never added to them); zero balances is not a supply.
 func (r *ExplorerReader) ContractStorageSupply(ctx context.Context, contractID string) (ContractStorageSupply, error) {
+	var steps fillSteps
+	out, err := r.contractStorageSupply(ctx, contractID, &steps)
+	if err != nil {
+		return ContractStorageSupply{}, fmt.Errorf("%w [%s]", err, steps.String())
+	}
+	return out, nil
+}
+
+// fillSteps records the elapsed time of each query step so a deadline failure says where the budget went.
+type fillSteps struct {
+	entries int
+	parts   []string
+}
+
+// run times fn under name, recording it even when fn fails (the failing step is the one that matters).
+func (f *fillSteps) run(name string, fn func() error) error {
+	t0 := time.Now()
+	err := fn()
+	f.parts = append(f.parts, fmt.Sprintf("%s=%dms", name, time.Since(t0).Milliseconds()))
+	return err
+}
+
+func (f *fillSteps) String() string {
+	return fmt.Sprintf("entries=%d %s", f.entries, strings.Join(f.parts, " "))
+}
+
+func (r *ExplorerReader) contractStorageSupply(ctx context.Context, contractID string, steps *fillSteps) (ContractStorageSupply, error) {
 	prefix, err := contractDataKeyPrefix(contractID)
 	if err != nil {
 		return ContractStorageSupply{}, err
 	}
-	rows, err := r.conn.Query(ctx, contractStorageSupplyQuery,
-		prefix,
-		markerOffset, wideMarkerChars, []string{balanceKeyMarker, holderCountKeyMarker},
-		markerOffset, len(instanceKeyMarker), instanceKeyMarker,
-		maxContractStorageBalanceEntries+1,
-	)
-	if err != nil {
-		return ContractStorageSupply{}, fmt.Errorf("clickhouse: contract storage supply %s: %w", contractID, err)
-	}
-	defer func() { _ = rows.Close() }()
-
 	out := ContractStorageSupply{ContractID: contractID, Total: new(big.Int)}
-	deferred, err := out.scanInstanceFirst(rows)
+	var deferred []storageRow
+	err = steps.run("entries_read", func() error {
+		rows, err := r.conn.Query(ctx, contractStorageSupplyQuery,
+			prefix,
+			markerOffset, wideMarkerChars, []string{balanceKeyMarker, holderCountKeyMarker},
+			markerOffset, len(instanceKeyMarker), instanceKeyMarker,
+			maxContractStorageBalanceEntries+1,
+		)
+		if err != nil {
+			return fmt.Errorf("clickhouse: contract storage supply %s: %w", contractID, err)
+		}
+		defer func() { _ = rows.Close() }()
+		deferred, err = out.scanInstanceFirst(rows)
+		return err
+	})
 	if err != nil {
 		return ContractStorageSupply{}, err
 	}
+	steps.entries = len(deferred)
 	for _, row := range deferred {
 		if err := out.apply(row.keyB64, row.entryB64, row.ledger); err != nil {
 			return ContractStorageSupply{}, err
@@ -166,7 +198,7 @@ func (r *ExplorerReader) ContractStorageSupply(ctx context.Context, contractID s
 			"%w: %s (no contract instance entry captured, so the Stellar-Asset-Contract check could not be run)",
 			ErrStorageSupplyNoInstance, contractID)
 	}
-	if err := r.settleLapsedBalances(ctx, &out); err != nil {
+	if err := r.settleLapsedBalances(ctx, &out, steps); err != nil {
 		return ContractStorageSupply{}, err
 	}
 	return out, nil
@@ -182,21 +214,24 @@ type heldBalance struct {
 
 // settleLapsedBalances reads every summed balance's live_until and the lake tip
 // it is judged at, then hands both to [ContractStorageSupply.settle].
-func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractStorageSupply) error {
+func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractStorageSupply, steps *fillSteps) error {
 	if len(s.balances) == 0 {
 		return nil
 	}
-	tip, err := r.LakeTipLedger(ctx)
-	if err != nil {
+	var tip uint32
+	if err := steps.run("tip_read", func() (err error) { tip, err = r.LakeTipLedger(ctx); return }); err != nil {
 		return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
 	}
 	keys := make([]string, len(s.balances))
 	for i, b := range s.balances {
 		keys[i] = b.keyB64
 	}
-	liveUntil, err := resolveTTLLiveUntil(ctx, r.conn, keys)
-	if err != nil {
+	if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
 		return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
+	}
+	var liveUntil map[string]uint32
+	if err := steps.run("ttl_lookup", func() (err error) { liveUntil, err = ttlLiveUntilBatch(ctx, r.conn, keys); return }); err != nil {
+		return fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", s.ContractID, err)
 	}
 	s.settle(liveUntil, tip)
 	return nil
