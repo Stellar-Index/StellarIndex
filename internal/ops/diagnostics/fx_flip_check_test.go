@@ -37,6 +37,12 @@ func (f fakeFlipStore) LatestFXQuotes(context.Context, time.Time) ([]timescale.F
 
 func flipFixtureServer(t *testing.T) *frankfurter.V2 {
 	t.Helper()
+	return flipFixtureServerWith(t, "")
+}
+
+// flipFixtureServerWith serves the captured fixtures with extra blend records (JSON objects, comma-terminated) prepended.
+func flipFixtureServerWith(t *testing.T, extraBlend string) *frankfurter.V2 {
+	t.Helper()
 	read := func(p string) []byte {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -44,8 +50,9 @@ func flipFixtureServer(t *testing.T) *frankfurter.V2 {
 		}
 		return b
 	}
+	rates := strings.Replace(string(read("../../sources/external/frankfurter/testdata/v2_rates_range_providers.json")), "[", "["+extraBlend, 1)
 	bodies := map[string][]byte{
-		"/rates":               read("../../sources/external/frankfurter/testdata/v2_rates_range_providers.json"),
+		"/rates":               []byte(rates),
 		"/providers/ECB/rates": read("../../sources/external/forex/testdata/frankfurter_ecb_eur.json"),
 		"/providers":           read("../../sources/external/frankfurter/testdata/v2_providers.json"),
 	}
@@ -95,5 +102,29 @@ func TestFXFlipProblems_FlagsAnUncoveredTickerOnly(t *testing.T) {
 	if problems, _ := fxFlipProblems(context.Background(), store, nil, io.Discard, time.Now(), nil); len(problems) != registry+1 ||
 		!strings.Contains(problems[registry], "schema") {
 		t.Errorf("old schema: problems %q", problems)
+	}
+}
+
+// TestFXFlipProblems_JustAfterMidnight: with the newest value date published for only some tickers, as just after UTC
+// midnight, a blend ticker resolves from its own newest cell, as the serving resolver does, and is not reported unresolved.
+func TestFXFlipProblems_JustAfterMidnight(t *testing.T) {
+	from := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := fakeFlipStore{
+		version: fxFlipMinSchema,
+		policies: []domain.FXSourcePolicy{
+			{Ticker: "EUR", EffectiveFrom: from, Kind: forex.PolicyProvider, ProviderKey: "ECB", Citation: "c"},
+			{Ticker: "TJS", EffectiveFrom: from, Kind: forex.PolicyBlend, SettleHours: 24, Citation: "c"},
+		},
+		stored: []timescale.FXQuote{{Ticker: "EUR", RateUSDText: "0.9"}, {Ticker: "TJS", RateUSDText: "9.2668"}},
+	}
+	partial := `{"date":"2026-11-30","base":"USD","quote":"TJS","rate":9.2668},{"date":"2026-12-01","base":"USD","quote":"GBP","rate":0.761},`
+	problems, err := fxFlipProblems(context.Background(), store, flipFixtureServerWith(t, partial), io.Discard, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		if strings.Contains(p, "TJS") {
+			t.Errorf("problem %q: TJS must resolve from its 30 Nov cell", p)
+		}
 	}
 }

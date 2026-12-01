@@ -89,12 +89,12 @@ func TestFrankfurterProvider_ProviderSeriesStaleAfterFiveDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, day := range []string{"2026-11-26", "2026-12-01"} { // BDL's newest observation date, and exactly five days on
-		resolved, unresolved := p.resolvedAt(day, true)
+		resolved, unresolved := p.resolvedAt(day, resolveLive)
 		if _, ok := resolved["LBP"]; !ok {
 			t.Errorf("%s: LBP unresolved %v, want it resolved", day, unresolved)
 		}
 	}
-	resolved, unresolved := p.resolvedAt("2026-12-02", true)
+	resolved, unresolved := p.resolvedAt("2026-12-02", resolveLive)
 	if _, ok := resolved["LBP"]; ok || !slices.Contains(unresolved, "LBP: "+errProviderStale.Error()) {
 		t.Errorf("six days on: LBP resolved=%v unresolved=%v, want withheld as %q", ok, unresolved, errProviderStale)
 	}
