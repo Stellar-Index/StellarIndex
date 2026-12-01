@@ -771,6 +771,7 @@ func run(cfgPath string, dryRun bool) error { //nolint:gocognit,funlen,gocyclo /
 			phoenixTVLReserves = er
 			cometTVLReserves = er
 			sdexOfferBook = er
+			startDerivedIndexWatermarks(rootCtx, &bgWG, logger, er)
 			logger.Info("explorer reader wired (ClickHouse lake, ADR-0038)", "addr", addr)
 		}
 	}

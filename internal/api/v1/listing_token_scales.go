@@ -76,7 +76,7 @@ func (s *Server) readListingScales(ctx context.Context, rows []AssetDetail) *lis
 	}
 	got, err := br.TokenDecimalsBatch(ctx, ids)
 	if err != nil {
-		s.logger.Warn("listing token decimals read failed; the page's soroban scales are unresolved", "contracts", len(ids), "err", err)
+		s.logReadFailure(ctx, err, "listing token decimals read failed; the page's soroban scales are unresolved", "contracts", len(ids))
 		ls.err = err
 		return ls
 	}

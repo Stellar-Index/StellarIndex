@@ -231,10 +231,14 @@ groups:
       - alert: stellarindex_api_degraded_responses_high
         expr: |
           (
-            sum by (route) (rate(stellarindex_api_flagged_responses_total{flag="degraded"}[15m]))
-              / sum by (route) (rate(http_requests_total[15m]))
+            sum by (route) (rate(stellarindex_api_degraded_responses_total{reason!="request_cancelled"}[15m]))
+              / clamp_min(
+                  sum by (route) (rate(http_requests_total[15m]))
+                    - (sum by (route) (rate(stellarindex_api_degraded_responses_total{reason="request_cancelled"}[15m]))
+                       or sum by (route) (rate(http_requests_total[15m])) * 0),
+                  1e-9)
           ) > 0.5
-          and sum by (route) (rate(stellarindex_api_flagged_responses_total{flag="degraded"}[15m])) > 0.01
+          and sum by (route) (rate(stellarindex_api_degraded_responses_total{reason!="request_cancelled"}[15m])) > 0.01
         for: 30m
         labels:
           severity: ticket
@@ -1056,8 +1060,12 @@ groups:
       # 5xx-based SLO never sees. Same probe exclusion on both sides of the ratio.
       - alert: stellarindex_api_degraded_responses_sustained
         expr: |
-          sum by (route) (rate(stellarindex_api_flagged_responses_total{flag="degraded"}[15m]))
-            / sum by (route) (rate(http_requests_total[15m])) > 0.1
+          sum by (route) (rate(stellarindex_api_degraded_responses_total{reason!="request_cancelled"}[15m]))
+            / clamp_min(
+                sum by (route) (rate(http_requests_total[15m]))
+                  - (sum by (route) (rate(stellarindex_api_degraded_responses_total{reason="request_cancelled"}[15m]))
+                     or sum by (route) (rate(http_requests_total[15m])) * 0),
+                1e-9) > 0.1
         for: 30m
         labels:
           severity: ticket

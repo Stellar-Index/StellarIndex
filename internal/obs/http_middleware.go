@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -23,7 +24,7 @@ func HTTPMetrics(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, start: start}
 		rc := &routeCapture{}
 		ctx := context.WithValue(context.WithValue(r.Context(), routeCaptureKey{}, rc), recorderKey{}, rec)
 		// Keep the ctx-wrapped request: its Pattern is the fallback when no CaptureRoute is wired.
@@ -50,7 +51,7 @@ func HTTPMetrics(next http.Handler) http.Handler {
 		}
 
 		HTTPRequestsTotal.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
-		countFlaggedResponse(route, rec)
+		countFlaggedResponse(r.Context(), route, rec)
 
 		// A stream's elapsed time is connection lifetime, which would pin p99 at +Inf; count it
 		// but skip the duration.
@@ -163,6 +164,7 @@ func routeFromPattern(p string) string {
 // statusRecorder duplicates middleware's recorder because middleware imports obs.
 type statusRecorder struct {
 	http.ResponseWriter
+	start    time.Time
 	status   int
 	wrote    bool
 	degraded bool
@@ -191,10 +193,26 @@ func MarkResponseFlags(w http.ResponseWriter, degraded, stale bool) {
 	}
 }
 
-func countFlaggedResponse(route string, rec *statusRecorder) {
+// RequestElapsed is how long the request carried by ctx has been running, false outside [HTTPMetrics].
+func RequestElapsed(ctx context.Context) (time.Duration, bool) {
+	rec, ok := ctx.Value(recorderKey{}).(*statusRecorder)
+	if !ok {
+		return 0, false
+	}
+	return time.Since(rec.start), true
+}
+
+// countFlaggedResponse counts a degraded response whose client cancelled under [DegradedRequestCanceled], whatever cause the
+// handler named: nobody received it, so the alerts exclude that reason, but it stays visible (a read that hangs until the client
+// gives up arrives here too).
+func countFlaggedResponse(ctx context.Context, route string, rec *statusRecorder) {
 	if rec.degraded {
+		reason := rec.reasonOrOther()
+		if errors.Is(ctx.Err(), context.Canceled) {
+			reason = DegradedRequestCanceled
+		}
 		APIFlaggedResponsesTotal.WithLabelValues(route, "degraded").Inc()
-		APIDegradedResponsesTotal.WithLabelValues(route, rec.reasonOrOther()).Inc()
+		APIDegradedResponsesTotal.WithLabelValues(route, reason).Inc()
 	}
 	if rec.stale {
 		APIFlaggedResponsesTotal.WithLabelValues(route, "stale").Inc()
