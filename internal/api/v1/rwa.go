@@ -1200,7 +1200,7 @@ func (s *Server) buildRWAAssetsView(ctx context.Context) (rwaAssetsBuild, error)
 	// The contract arm fails the build as the classic arm does: degrading to zero rows would
 	// drop admitted members from the totals without a lower_bound. Both contract arms share one
 	// valuation budget; a cut (not failed) valuation is served under flags.stale.
-	vctx, cancel := context.WithTimeout(ctx, rwaContractValuationBudget)
+	vctx, cancel := withRWAValuationBudget(ctx)
 	defer cancel()
 	vctx, valReads := withReadReport(vctx) // the contract arms' peg fill reports a withheld or unjudgeable rate here
 	contractRows, degraded, err := s.rwaContractListingRows(vctx, m.contracts)

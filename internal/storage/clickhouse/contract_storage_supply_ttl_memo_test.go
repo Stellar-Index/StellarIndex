@@ -258,22 +258,33 @@ func TestSupplyTTLMemoTipRegressionMatchesFullLookup(t *testing.T) {
 }
 
 // A partial fill whose memo was evicted mid-fill must not start a new hour: with no old entry there is no full lookup to date it from.
+// Nor may it extend a memo a newer full lookup replaced mid-fill, or an older full lookup replace a newer one.
 func TestSupplyTTLMemoPartialStoreWithoutOldEntryIsDropped(t *testing.T) {
 	var m supplyTTLMemo
-	m.store("c", map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, false)
-	if m.get("c") != nil {
+	t0 := time.Unix(1_000_000, 0)
+	m.now = func() time.Time { return t0 }
+	entries := map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}
+	m.store("c", entries, t0, false)
+	if got, _ := m.get("c"); got != nil {
 		t.Fatal("a partial fill created a memo with no full lookup behind it")
 	}
-	m.store("c", map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, true)
-	if m.get("c") == nil {
+	m.store("c", entries, t0, true)
+	if got, at := m.get("c"); got == nil || !at.Equal(t0) {
 		t.Fatal("a full fill did not store")
+	}
+	newer := t0.Add(time.Minute)
+	m.store("c", map[[32]byte]supplyTTLEntry{{2}: {liveUntil: 2}}, newer, true)
+	m.store("c", entries, t0, false) // a fill that read the replaced memo
+	m.store("c", entries, t0, true)  // a full lookup that started before the newer one
+	if got, at := m.get("c"); !at.Equal(newer) || len(got) != 1 || got[[32]byte{2}].liveUntil != 2 {
+		t.Fatalf("memo at %v = %v, want the newer full lookup's", at, got)
 	}
 }
 
 func TestSupplyTTLMemoIsBoundedPerContract(t *testing.T) {
 	var m supplyTTLMemo
 	for i := range supplyTTLMemoMaxContracts + 10 {
-		m.store(strconv.Itoa(i), map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, true)
+		m.store(strconv.Itoa(i), map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, time.Now(), true)
 	}
 	if len(m.byContract) > supplyTTLMemoMaxContracts {
 		t.Fatalf("memo holds %d contracts, cap %d", len(m.byContract), supplyTTLMemoMaxContracts)
