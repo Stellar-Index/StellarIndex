@@ -2570,8 +2570,10 @@ func prewarmLight(
 	mkCtx, mkCancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer mkCancel()
 
-	// ORDER MATTERS: the /v1/assets listing keys are warmed first, because they back the
-	// explorer landing page and would otherwise queue behind the slow markets and pools reads.
+	// ORDER MATTERS. The pools snapshot is warmed first: every /v1/pools?asset= page of the explorer
+	// build waits on it after a restart. The /v1/assets listing keys come next, ahead of the slow
+	// markets reads; their 20 s budgets start after the snapshot, so its fill cannot spend them.
+	prewarmPools(mkCtx, logger, markets)
 
 	// /v1/coins backs the unified currencies listing. Its prependNative path subtracts one from
 	// limit when no filter is set, so a limit=200 request looks up the Limit: 199 key; warming
@@ -2609,7 +2611,7 @@ func prewarmLight(
 	// The prewarm args must byte-match the key the handler looks up, or the slot is phantom and
 	// every cold request still runs a 10-30 s scan. Both routes default to
 	// MarketsOrderVolume24hDesc; /v1/markets "pair" is explicit-only but also warmed. The
-	// /v1/pools half lives in prewarmPools.
+	// /v1/pools half is prewarmPools, above.
 	// One call per order fills the head slot every first page up to 200 is sliced from (the home
 	// panel's 3 through the catalogue's 200). Alphabetical order is the stable-keyset order a
 	// full-catalogue walker passes explicitly; the explorer passes order_by=volume_24h_usd_desc.
@@ -2618,7 +2620,6 @@ func prewarmLight(
 			logger.Debug("prewarm markets failed", "order", order, "err", err)
 		}
 	}
-	prewarmPools(mkCtx, logger, markets)
 
 	// Each /dexes/{source} page requests /v1/pools?source=<dex>&limit=100, a distinct cache key
 	// per source; cold, it runs a 10-30 s trades scan. Warm the limit=100 default order.
@@ -2648,7 +2649,7 @@ func prewarmLight(
 	prewarmNetworkStats(mkCtx, logger, networkStats)
 }
 
-// prewarmPools warms the unfiltered /v1/pools head slot. It is split out so a test can assert the
+// prewarmPools warms the DEX-wide /v1/pools snapshot, which also serves every ?asset= first page. It is split out so a test can assert the
 // key without the other readers. The arguments must byte-match handlePools: the registry DEX
 // source set (not nil), an empty cursor and MarketsOrderVolume24hDesc.
 func prewarmPools(ctx context.Context, logger *slog.Logger, markets *v1.CachedMarketsReader) {
