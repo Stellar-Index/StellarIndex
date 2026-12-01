@@ -120,11 +120,13 @@ def run_step(step, env_input, ref):
             env[k] = render(v, ctx)
         proc = subprocess.run(["bash", "-c", step["run"]], env=env,
                               capture_output=True, text=True)
-        branch = None
+        branch = candidate = None
         for line in out.read().splitlines():
             if line.startswith("BRANCH="):
                 branch = line[len("BRANCH="):]
-        return proc.returncode, branch
+            if line.startswith("CANDIDATE_BRANCH="):
+                candidate = line[len("CANDIDATE_BRANCH="):]
+        return proc.returncode, branch, candidate
 
 
 def branch_step(steps):
@@ -135,20 +137,33 @@ def branch_step(steps):
     return None
 
 
-def check_job(label, job, has_env_input):
+LABEL_KEYS = ("BRANCH", "CANDIDATE_BRANCH")
+
+
+def check_job(label, job, has_env_input, wf_env):
     steps = job.get("steps") or []
+    # Only the resolver may set a deploy label: an `env:` key would bypass its refusals.
+    envs = [wf_env, job.get("env") or {}] + [s.get("env") or {} for s in steps]
+    check(not any(k in e for e in envs for k in LABEL_KEYS),
+          f"{label}: no workflow, job or step env sets BRANCH or CANDIDATE_BRANCH")
     checkout = next((s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")), None)
     check(checkout is not None and "ref" not in (checkout.get("with") or {}),
           f"{label}: checkout builds the dispatching ref (no `ref:` override)")
     # A job may deploy a candidate label first; every deploy takes its label from the resolver, and the last is BRANCH.
-    cmds = [" ".join(str(s["with"]["command"]).split()) for s in steps
-            if "pages deploy" in str((s.get("with") or {}).get("command", ""))]
-    for cmd in cmds[:-1]:
+    deploys = [s for s in steps if "pages deploy" in str((s.get("with") or {}).get("command", ""))]
+    cmds = [" ".join(str(s["with"]["command"]).split()) for s in deploys]
+    for s, cmd in zip(deploys[:-1], cmds[:-1]):
         check(re.search(r"--branch[= ]\$\{\{ env\.CANDIDATE_BRANCH \}\}(\s|$)", cmd) is not None,
               f"{label}: candidate deploy passes --branch ${{{{ env.CANDIDATE_BRANCH }}}} (got {cmd!r})")
+        check(str(s.get("if", "")).strip() == "inputs.environment == 'production'",
+              f"{label}: candidate deploy runs for production only (if: {s.get('if')!r})")
     cmd = cmds[-1]
     check(re.search(r"--branch[= ]\$\{\{ env\.BRANCH \}\}(\s|$)", cmd) is not None,
           f"{label}: deploy passes --branch ${{{{ env.BRANCH }}}} (got {cmd!r})")
+    has_candidate = len(deploys) > 1
+    if has_candidate:
+        # With no condition of its own, a failed candidate smoke stops the job before the labelled deploy.
+        check("if" not in deploys[-1], f"{label}: the labelled deploy after a candidate carries no `if:`")
     step = branch_step(steps)
     check(step is not None and "scripts/ci/resolve-pages-branch.sh" in step["run"],
           f"{label}: BRANCH is resolved by scripts/ci/resolve-pages-branch.sh")
@@ -162,12 +177,18 @@ def check_job(label, job, has_env_input):
                   ("preview", "refs/heads/main", None),
                   ("preview", "refs/heads/x$(id)", None)]
     for env_input, ref, want in cases:
-        rc, got = run_step(step, env_input, ref)
+        rc, got, cand = run_step(step, env_input, ref)
         what = f"{label}: environment={env_input} ref={ref}"
         if want is None:
             check(rc != 0 and got is None, f"{what} is refused (rc={rc}, BRANCH={got})")
+            continue
+        check(rc == 0 and got == want, f"{what} deploys as {want} (rc={rc}, BRANCH={got})")
+        if not has_candidate:
+            continue
+        if env_input == "production":
+            check(cand not in (None, "", want), f"{what} candidate label is reserved, not {want} (got {cand!r})")
         else:
-            check(rc == 0 and got == want, f"{what} deploys as {want} (rc={rc}, BRANCH={got})")
+            check(cand is None, f"{what} resolves no candidate label (got {cand!r})")
 
 
 found = 0
@@ -180,7 +201,7 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yml"))):
         if any("pages deploy" in str((s.get("with") or {}).get("command", ""))
                for s in job.get("steps") or []):
             found += 1
-            check_job(f"{os.path.basename(path)}:{job_id}", job, has_env_input)
+            check_job(f"{os.path.basename(path)}:{job_id}", job, has_env_input, wf.get("env") or {})
 
 if found == 0:
     print("pages-deploy-branch-test: no `pages deploy` job found — the scan did not run")
