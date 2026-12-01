@@ -185,14 +185,17 @@ func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	build := func(w http.ResponseWriter) { s.buildChart(w, r, pair, tfRaw, tf, gran, priceType, from) }
+	build := func(w http.ResponseWriter, r *http.Request) {
+		s.buildChart(w, r, pair, tfRaw, tf, gran, priceType, from)
+	}
 	// market_cap judges the asset's liquidity and the catalogue's supply as they stand now, so it is built every time. The
 	// cache sits after the scam gate and the rate-limit charge, so a replay is gated and charged as a build is.
 	if priceType == "market_cap" {
-		build(w)
+		build(w, r)
 		return
 	}
-	// A replayed body, its thin_market label included, can be up to [chartCacheCap] old.
+	// A replayed body, its thin_market label included, is never older than [chartCacheCap] and trails a fresh read for at most
+	// [chartCacheGrace].
 	expiry := func(at time.Time, servedGran string) time.Time {
 		return chartBodyExpiry(at, pair, servedGran, tf.Duration, priceType == "twap")
 	}

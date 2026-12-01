@@ -118,19 +118,43 @@ func newChartCacheFixture(t *testing.T) *chartCacheFixture {
 }
 
 func (f *chartCacheFixture) serve(r *http.Request) *httptest.ResponseRecorder {
+	return f.serveKey(r, chartCacheKey(canonical.Pair{Base: canonical.NativeAsset(), Quote: defaultPriceQuote}, "24h", "1h", "vwap"))
+}
+
+func (f *chartCacheFixture) serveKey(r *http.Request, key string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	pair := canonical.Pair{Base: canonical.NativeAsset(), Quote: defaultPriceQuote}
 	expiry := func(at time.Time, gran string) time.Time { return chartBodyExpiry(at, pair, gran, 24*time.Hour, false) }
-	f.s.serveChartCached(rec, r, f.c, chartCacheKey(pair, "24h", "1h", "vwap"), expiry, func(w http.ResponseWriter) {
+	f.s.serveChartCached(rec, r, f.c, key, expiry, func(w http.ResponseWriter, _ *http.Request) {
 		f.runs.Add(1)
-		if f.answer != nil {
-			f.answer(w)
+		f.mu.Lock()
+		answer := f.answer
+		f.mu.Unlock()
+		if answer != nil {
+			answer(w)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(chartCacheTestBody))
 	})
 	return rec
+}
+
+func (f *chartCacheFixture) setAnswer(answer func(w http.ResponseWriter)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answer = answer
+}
+
+// eventually polls cond for up to 5 s; background rebuilds settle on their own goroutine.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (f *chartCacheFixture) get() *httptest.ResponseRecorder {
@@ -145,7 +169,7 @@ func (f *chartCacheFixture) set(at string) {
 }
 
 // TestChartCache_LivesUntilTheBucketCloses: an hourly series built at 12:58 is replayed byte for byte (as_of included) through
-// 12:59:59 and rebuilt at 13:00, when the next hourly bucket closes.
+// 12:59:59; at 13:00, when the next hourly bucket closes, it is replayed marked STALE while one rebuild runs behind it.
 func TestChartCache_LivesUntilTheBucketCloses(t *testing.T) {
 	f := newChartCacheFixture(t)
 	f.get()
@@ -155,8 +179,131 @@ func TestChartCache_LivesUntilTheBucketCloses(t *testing.T) {
 		t.Fatalf("before the close: runs %d cache=%q body %q, want the first build replayed", f.runs.Load(), got.Header().Get("X-Stellarindex-Cache"), got.Body.String())
 	}
 	f.set("13:00:00")
-	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") == "HIT" || f.runs.Load() != 2 {
-		t.Errorf("at the close: runs %d, want a rebuild", f.runs.Load())
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "STALE" {
+		t.Errorf("at the close: cache=%q, want the prior body marked STALE", got.Header().Get("X-Stellarindex-Cache"))
+	}
+	eventually(t, "the rebuild behind the close", func() bool { return f.runs.Load() == 2 })
+}
+
+const chartCacheRebuiltBody = `{"data":{"granularity":"1h","points":[{"t":"2026-11-30T12:00:00Z","p":"0.26"}]},"flags":{}}`
+
+// TestChartCache_GraceReplaysWhileOneRebuildRuns: past the close, every reader gets the prior body at once while a single
+// rebuild runs; once it lands, readers get the new body as a HIT.
+func TestChartCache_GraceReplaysWhileOneRebuildRuns(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get()
+	f.set("13:00:10")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.setAnswer(func(w http.ResponseWriter) {
+		once.Do(func() { close(entered) })
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(chartCacheRebuiltBody))
+	})
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := f.get(); got.Body.String() != chartCacheTestBody || got.Header().Get("X-Stellarindex-Cache") != "STALE" {
+				t.Errorf("in the grace: cache=%q body %q, want the prior body", got.Header().Get("X-Stellarindex-Cache"), got.Body.String())
+			}
+		}()
+	}
+	wg.Wait() // every reader answered while the rebuild is held
+	<-entered
+	if got := f.runs.Load(); got != 2 {
+		t.Errorf("%d builds for 20 readers in the grace, want one rebuild", got)
+	}
+	close(release)
+	eventually(t, "the rebuilt body", func() bool { return f.get().Body.String() == chartCacheRebuiltBody })
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "HIT" || f.runs.Load() != 2 {
+		t.Errorf("after the rebuild: cache=%q runs %d, want a HIT of the one rebuild", got.Header().Get("X-Stellarindex-Cache"), f.runs.Load())
+	}
+}
+
+// TestChartCache_GraceBounded: the grace ends [chartCacheGrace] after expiry, and never runs past [chartCacheCap] from the build.
+func TestChartCache_GraceBounded(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.get() // built 12:58, expires 13:00
+	f.set("13:01:00")
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "" || f.runs.Load() != 2 {
+		t.Errorf("a grace past expiry: cache=%q runs %d, want an inline rebuild", got.Header().Get("X-Stellarindex-Cache"), f.runs.Load())
+	}
+
+	f = newChartCacheFixture(t)
+	f.set("12:44:30")
+	f.get() // the 15-minute refresh bound ends it at 12:59:30, where the cap also ends any grace
+	f.set("12:59:40")
+	if got := f.get(); got.Header().Get("X-Stellarindex-Cache") != "" || f.runs.Load() != 2 {
+		t.Errorf("past the cap: cache=%q runs %d, want an inline rebuild", got.Header().Get("X-Stellarindex-Cache"), f.runs.Load())
+	}
+}
+
+// TestChartCache_BoundaryCapsRebuilds: when every entry closes at once, readers on all keys answer from the prior bodies and
+// at most [chartRebuildSlots] rebuilds run at a time; afterwards each key holds its own rebuilt body.
+func TestChartCache_BoundaryCapsRebuilds(t *testing.T) {
+	f := newChartCacheFixture(t)
+	const keys, readers = 40, 3
+	key := func(i int) string { return fmt.Sprintf("k%d", i) }
+	var active, peak atomic.Int32
+	f.setAnswer(func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(chartCacheTestBody))
+	})
+	for i := range keys {
+		f.serveKey(httptest.NewRequest(http.MethodGet, "/v1/chart", nil), key(i))
+	}
+	f.set("13:00:05")
+	f.setAnswer(func(w http.ResponseWriter) {
+		n := active.Add(1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		time.Sleep(5 * time.Millisecond)
+		active.Add(-1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"granularity":"1h","points":[{"t":"x"}]},"flags":{}}`))
+	})
+	var wg sync.WaitGroup
+	for i := range keys {
+		for range readers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got := f.serveKey(httptest.NewRequest(http.MethodGet, "/v1/chart", nil), key(i))
+				// A reader after its key's rebuild landed gets the new body; none builds inline.
+				if c := got.Header().Get("X-Stellarindex-Cache"); c != "STALE" && c != "HIT" {
+					t.Errorf("%s at the close: cache=%q, want a replay", key(i), c)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	eventually(t, "every key rebuilt", func() bool { return f.runs.Load() == 2*keys && active.Load() == 0 })
+	if p := peak.Load(); p > chartRebuildSlots {
+		t.Errorf("%d rebuilds in flight at once, want at most %d", p, chartRebuildSlots)
+	}
+	for i := range keys {
+		if got := f.serveKey(httptest.NewRequest(http.MethodGet, "/v1/chart", nil), key(i)); got.Header().Get("X-Stellarindex-Cache") != "HIT" ||
+			!strings.Contains(got.Body.String(), `"points":[{"t":"x"}]`) {
+			t.Errorf("%s after the rebuild: cache=%q body %q, want its rebuilt body", key(i), got.Header().Get("X-Stellarindex-Cache"), got.Body.String())
+		}
+	}
+}
+
+// TestChartCache_ColdMissWaitsBoundedForASlot: a reader with no body to replay builds inline through the slots, and when every
+// slot is busy it waits at most [chartResponseCache.slotWait] before building anyway.
+func TestChartCache_ColdMissWaitsBoundedForASlot(t *testing.T) {
+	f := newChartCacheFixture(t)
+	f.c.slotWait = 50 * time.Millisecond
+	for range chartRebuildSlots {
+		f.c.slots <- struct{}{}
+	}
+	start := time.Now()
+	got := f.get()
+	if took := time.Since(start); got.Code != http.StatusOK || f.runs.Load() != 1 || took < f.c.slotWait || took > 2*time.Second {
+		t.Errorf("cold miss with every slot busy: %d after %v (runs %d), want a build after about %v", got.Code, took, f.runs.Load(), f.c.slotWait)
 	}
 }
 
@@ -335,12 +482,12 @@ func TestChartCache_TotalBytesCapped(t *testing.T) {
 	n := chartCacheMaxBytes/len(body) + 40
 	for i := range n {
 		key := fmt.Sprintf("k%d", i)
-		e, leader := c.claim(key, false)
-		if !leader {
+		cl := c.claim(key, false)
+		if !cl.leader {
 			t.Fatalf("%s: not a leader", key)
 		}
 		// Expiries run backwards, so the newest entries are the soonest to expire.
-		c.settle(key, e, body, at.Add(time.Duration(n-i)*time.Second))
+		c.settle(key, cl.e, body, at, at.Add(time.Duration(n-i)*time.Second))
 		if c.bytes > chartCacheMaxBytes {
 			t.Fatalf("after %d stores the cache holds %d bytes, over the %d cap", i+1, c.bytes, chartCacheMaxBytes)
 		}
