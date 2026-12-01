@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -106,22 +107,119 @@ func TestCoverageFloor_ConcurrentColdProbesShareOneRead(t *testing.T) {
 	}
 }
 
-// TestCoverageFloor_LeftLeaderDoesNotFailFollowers: a probe whose first asker leaves is not cached, and an asker still waiting
-// on it reads the floor itself rather than reporting the leader's cancellation as its own failure.
+// TestCoverageFloor_LeftLeaderDoesNotFailFollowers: a probe whose first asker leaves is not cached, and an asker that joined it
+// reads the floor itself rather than reporting the leader's cancellation as its own failure. The follower joins while the
+// leader's read is held, so it shares that read (one read in flight when the leader leaves) and then needs its own.
 func TestCoverageFloor_LeftLeaderDoesNotFailFollowers(t *testing.T) {
 	pair := floorTestPair(t, "AAA")
 	day := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	r := &flightFloorReader{delay: 100 * time.Millisecond, floors: map[string]time.Time{pair.String(): day}}
+	r := &flightFloorReader{delay: 200 * time.Millisecond, floors: map[string]time.Time{pair.String(): day}}
 	s := floorTestServer(r, nil)
 	leaderCtx, leave := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); s.coverageFloor(leaderCtx, pair, spanAliasedBothDirections) }()
-	time.Sleep(20 * time.Millisecond)
-	go func() { time.Sleep(20 * time.Millisecond); leave() }()
-	f, outcome := s.coverageFloor(context.Background(), pair, spanAliasedBothDirections)
+	for r.callsFor(pair) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	followed := make(chan struct{})
+	var f time.Time
+	var outcome coverageFloorOutcome
+	go func() {
+		defer close(followed)
+		f, outcome = s.coverageFloor(context.Background(), pair, spanAliasedBothDirections)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if got := r.callsFor(pair); got != 1 {
+		t.Fatalf("the follower read the floor itself (%d reads) instead of joining the leader's", got)
+	}
+	leave()
 	<-done
+	<-followed
 	if outcome != coverageFloorFound || !f.Equal(day) {
 		t.Errorf("follower got %v %v after its leader left, want found %v", outcome, f, day)
+	}
+	if got := r.callsFor(pair); got != 2 {
+		t.Errorf("%d reads, want the leader's cut-short one and the follower's own", got)
+	}
+}
+
+// TestCoverageFloor_ProcessWideLimit: concurrent empty answers across many requests never hold more than
+// [coverageFloorProbeLimit] lookups in flight.
+func TestCoverageFloor_ProcessWideLimit(t *testing.T) {
+	r := &flightFloorReader{delay: 30 * time.Millisecond}
+	s := floorTestServer(r, nil)
+	var wg sync.WaitGroup
+	for i := range 12 {
+		var direct []canonical.Pair
+		for j := range 4 {
+			direct = append(direct, floorTestPair(t, fmt.Sprintf("C%dX%d", i, j)))
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); s.coverageFloorOf(context.Background(), coverageSet{direct: direct}) }()
+	}
+	wg.Wait()
+	if r.maxFlight > coverageFloorProbeLimit {
+		t.Errorf("%d lookups in flight across requests, want at most %d", r.maxFlight, coverageFloorProbeLimit)
+	}
+}
+
+// TestCoverageFloor_NoSlotInTimeIsFailed: a lookup that cannot get a slot before its deadline is failed (coverage unknown),
+// never absent, and is not cached as a fact about the pair.
+func TestCoverageFloor_NoSlotInTimeIsFailed(t *testing.T) {
+	pair := floorTestPair(t, "AAA")
+	r := &flightFloorReader{}
+	s := floorTestServer(r, nil)
+	gate := s.coverageFloorCache.slots()
+	for range cap(gate) {
+		gate <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, outcome := s.coverageFloor(ctx, pair, spanAliasedBothDirections); outcome != coverageFloorFailed {
+		t.Errorf("outcome %v with every slot held, want failed", outcome)
+	}
+	if r.callsFor(pair) != 0 {
+		t.Error("read the floor without a slot")
+	}
+	if _, ok := s.coverageFloorCache.lookup(coverageFloorKey(pair, spanAliasedBothDirections), time.Now()); ok {
+		t.Error("a lookup that never ran was cached")
+	}
+}
+
+// panickingFloorReader panics on every lookup.
+type panickingFloorReader struct{ erroringCoverageFloorReader }
+
+func (panickingFloorReader) EarliestBucket(context.Context, canonical.Pair, string, time.Time, time.Time) (time.Time, bool, error) {
+	panic("floor reader exploded")
+}
+
+// TestCoverageFloorOf_PanicIsUnknown: a lookup that panics leaves the floor unknown, never a found zero floor.
+func TestCoverageFloorOf_PanicIsUnknown(t *testing.T) {
+	s := floorTestServer(panickingFloorReader{}, nil)
+	if f, known := s.coverageFloorOf(context.Background(), coverageSet{direct: []canonical.Pair{floorTestPair(t, "AAA")}}); known {
+		t.Errorf("a panicked lookup read as known floor %v", f)
+	}
+}
+
+// TestCoverageFloorOf_StopsAfterAFailure: once one lookup has failed the floor is unknown, so no further lookups start.
+func TestCoverageFloorOf_StopsAfterAFailure(t *testing.T) {
+	var direct []canonical.Pair
+	failing := map[string]bool{}
+	for j := range 12 {
+		p := floorTestPair(t, fmt.Sprintf("F%d", j))
+		direct, failing[p.String()] = append(direct, p), true
+	}
+	r := &flightFloorReader{failing: failing}
+	s := floorTestServer(r, nil)
+	if _, known := s.coverageFloorOf(context.Background(), coverageSet{direct: direct}); known {
+		t.Fatal("failed lookups read as known")
+	}
+	total := 0
+	for _, p := range direct {
+		total += r.callsFor(p)
+	}
+	if total > coverageFloorProbeParallel {
+		t.Errorf("%d lookups ran after the first failure, want at most the %d already in flight", total, coverageFloorProbeParallel)
 	}
 }
 

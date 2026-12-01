@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/worker"
 )
 
 // CoverageFloorReader answers when served history for a pair BEGINS (min bucket over prices_<granularity>); [from, to) is half-open and `to` MUST be after `from`.
@@ -74,8 +76,12 @@ const (
 	coverageFloorCacheMax = 4096
 
 	// coverageFloorProbeParallel bounds one response's probes in flight. A fiat-quoted set is a dozen or so floors, which read
-	// one after another held a cold chart build ~400 ms; with the eight chart rebuild slots this keeps probes to 24 connections.
+	// one after another held a cold chart build ~400 ms.
 	coverageFloorProbeParallel = 3
+
+	// coverageFloorProbeLimit bounds every probe in the process together, about a quarter of timescale.PoolMaxOpenConns: chart,
+	// /v1/ohlc and /v1/price-at answers probe without a chart rebuild slot, so the per-response bound alone does not cap them.
+	coverageFloorProbeLimit = 6
 )
 
 // coverageFloorEpoch is the lower bound of every probe: the pubnet genesis month. Binding it as a
@@ -108,6 +114,15 @@ type coverageFloorCache struct {
 	flight  singleflight.Group
 	// now is the clock; nil is [time.Now].
 	now func() time.Time
+	// gate holds the [coverageFloorProbeLimit] probe slots; see [coverageFloorCache.slots].
+	gate     chan struct{}
+	gateOnce sync.Once
+}
+
+// slots is the process-wide probe gate, made on first use.
+func (c *coverageFloorCache) slots() chan struct{} {
+	c.gateOnce.Do(func() { c.gate = make(chan struct{}, coverageFloorProbeLimit) })
+	return c.gate
 }
 
 func (c *coverageFloorCache) clock() time.Time {
@@ -231,7 +246,14 @@ func (s *Server) coverageFloor(ctx context.Context, pair canonical.Pair, span co
 		obs.APICoverageFloorProbesTotal.WithLabelValues("hit").Inc()
 		return e.floor, e.outcome
 	}
-	ch := s.coverageFloorCache.flight.DoChan(key, func() (any, error) {
+	ch := s.coverageFloorCache.flight.DoChan(key, func() (v any, _ error) {
+		// DoChan re-panics a panic on a goroutine of its own, which would stop the process: a panicked probe learned nothing.
+		defer func() {
+			if p := recover(); p != nil {
+				worker.Report(s.logger, "api-coverage-floor-probe", p)
+				v = coverageFloorProbeResult{outcome: coverageFloorFailed}
+			}
+		}()
 		// A flight that ended between this asker's lookup and its join has stored its answer.
 		if e, ok := s.coverageFloorCache.lookup(key, s.coverageFloorCache.clock()); ok {
 			obs.APICoverageFloorProbesTotal.WithLabelValues("hit").Inc()
@@ -265,6 +287,15 @@ type coverageFloorProbeResult struct {
 func (s *Server) probeCoverageFloor(
 	ctx context.Context, key string, pair canonical.Pair, span coverageProbeSpan,
 ) (time.Time, coverageFloorOutcome, bool) {
+	// No slot before the response's deadline: unknown, and not a fact about the pair, so not cached.
+	gate := s.coverageFloorCache.slots()
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		obs.APICoverageFloorProbesTotal.WithLabelValues("error").Inc()
+		return time.Time{}, coverageFloorFailed, false
+	}
 	now := s.coverageFloorCache.clock()
 	read := s.CoverageFloor.EarliestBucket
 	switch span {
@@ -309,7 +340,8 @@ func (s *Server) probeCoverageFloor(
 }
 
 // probeCoverageSet reads every floor `set` needs, a few at a time and all within [coverageFloorProbeTimeout]: its direct pairs,
-// then each derived series' legs, in order.
+// then each derived series' legs, in order. Every result starts failed, so a lookup that panicked or never ran reads as
+// unknown; once one has failed the floor is unknown anyway, so no further lookup starts.
 func (s *Server) probeCoverageSet(ctx context.Context, set coverageSet) []coverageFloorProbeResult {
 	probeCtx, cancel := context.WithTimeout(ctx, coverageFloorProbeTimeout)
 	defer cancel()
@@ -318,8 +350,18 @@ func (s *Server) probeCoverageSet(ctx context.Context, set coverageSet) []covera
 		pairs = append(pairs, legs...)
 	}
 	results := make([]coverageFloorProbeResult, len(pairs))
+	for i := range results {
+		results[i].outcome = coverageFloorFailed
+	}
+	var failed atomic.Bool
 	forEachBounded(s.logger, len(pairs), coverageFloorProbeParallel, func(i int) {
+		if failed.Load() {
+			return
+		}
 		f, outcome := s.coverageFloor(probeCtx, pairs[i], set.span)
+		if outcome == coverageFloorFailed {
+			failed.Store(true)
+		}
 		results[i] = coverageFloorProbeResult{floor: f, outcome: outcome} // distinct indices
 	})
 	return results
