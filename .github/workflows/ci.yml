@@ -808,6 +808,8 @@ jobs:
         run: bash scripts/ci/status-export-provenance-test.sh
       - name: status-host-smoke self-test
         run: bash scripts/ci/status-host-smoke-test.sh
+      - name: resolve-pages-branch self-test
+        run: bash scripts/ci/resolve-pages-branch-test.sh
       - name: lint-remote-tmp-staging
         # No workflow may scp to a fixed /tmp path on a remote host; a
         # predictable name there can be pre-planted before a privileged run.

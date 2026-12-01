@@ -119,7 +119,10 @@ with it. A failed reduction or upload does not fail the explorer `deploy` job;
 the `status` job fails instead and names the miss. Run by hand without
 `export_run_id`, `status-page.yml` builds its own export with
 `EXPLORER_BUILD_OFFLINE=1` (no build-time API call, so it publishes during an
-outage). Both paths assert the `status-<environment>` approval gate.
+outage). Both paths assert the `status-<environment>` approval gate. A manual
+dispatch with the id of an older successful `main` run republishes that older
+build: it still needs the environment approval, and the daily site crawl
+flags the status host as behind the site.
 
 `stellarindex-status` must have no git-connected build in the Cloudflare
 dashboard: one would be a second, ungated writer. Confirm under the project's
@@ -128,9 +131,11 @@ Settings → Builds that automatic deployments are paused or disconnected
 
 ### Verifying a deploy
 
-The workflow's last step, `scripts/ci/status-host-smoke.sh`, probes the
-deployment's own URL (the preview URL for a preview run) and fails the job
-unless `/` answers 200 with the status page title, a `/_next/static/` script
+A production run deploys the build twice: first under the reserved
+`status-candidate` label (`resolve-pages-branch.sh` refuses it for previews),
+smoked there, and only then under `main`, smoked again. A preview deploys once.
+`scripts/ci/status-host-smoke.sh` probes each deployment's own URL and fails
+the job unless `/` answers 200 with the status page title, a `/_next/static/` script
 of the build answers 200, `/status` and `/incident/x` 301 within the host,
 `/assets/?a=1` 301s to `https://stellarindex.io/assets/?a=1`, and `GET
 /client-errors` reaches its Function (405). To check a preview by hand before

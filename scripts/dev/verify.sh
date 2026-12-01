@@ -215,6 +215,7 @@ echo "=== Agents file self-test ===" && ./scripts/ci/lint-agents-file-test.sh
 echo "=== status hostname redirects self-test ===" && ./scripts/ci/status-pages-redirects-test.sh
 echo "=== status export provenance self-test ===" && ./scripts/ci/status-export-provenance-test.sh
 echo "=== status host smoke self-test ===" && ./scripts/ci/status-host-smoke-test.sh
+echo "=== Pages branch label self-test ===" && ./scripts/ci/resolve-pages-branch-test.sh
 echo "=== Repo budget ===" && ./scripts/ci/lint-repo-budget.sh
 echo "=== Repo budget self-test ===" && ./scripts/ci/lint-repo-budget-test.sh
 echo "=== Remote /tmp staging ===" && ./scripts/ci/lint-remote-tmp-staging.sh
