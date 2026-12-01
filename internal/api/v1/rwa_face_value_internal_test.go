@@ -3,11 +3,7 @@
 
 package v1
 
-import (
-	"testing"
-
-	"github.com/Stellar-Index/StellarIndex/internal/rwa"
-)
+import "testing"
 
 func faceRow(code, anchor, supply string, decimals int, lowerBound bool) RWAAsset {
 	return RWAAsset{
@@ -130,29 +126,6 @@ func TestRWAFaceValue_TruncatedMembershipIsALowerBound(t *testing.T) {
 	}
 	if faceExcluded(fv)[rwaFaceValueExcludedTruncated] != 1 {
 		t.Errorf("excluded = %v, want the truncation named", faceExcluded(fv))
-	}
-}
-
-// The verified figure beside a matched curator company is a lower bound whenever it may leave value out.
-func TestRWAVerifiedFigureFor_PartialIsALowerBound(t *testing.T) {
-	m, ok := rwa.CuratedCompanyMatchFor("Etherfuse")
-	if !ok {
-		t.Fatal("Etherfuse is a reviewed row")
-	}
-	v := "10.50"
-	valued := RWAAsset{Code: "CETES", Issuer: m.Issuers[0], ReferenceValuation: RWAReferenceValuation{ValueUSD: &v}}
-	unvalued := RWAAsset{Code: "USTRY", Issuer: m.Issuers[0]}
-	other := RWAAsset{Code: "CETES", Issuer: "GOTHER", ReferenceValuation: RWAReferenceValuation{ValueUSD: &v}}
-
-	exact := rwaVerifiedFigureFor(m, []RWAAsset{valued, other}, false)
-	if exact.Assets != 1 || derefOpt(exact.ValueUSD) != "10.50" || exact.LowerBound {
-		t.Errorf("exact = %+v, want the one matched row by issuer, not the same code from another issuer", exact)
-	}
-	if got := rwaVerifiedFigureFor(m, []RWAAsset{valued, unvalued}, false); !got.LowerBound || got.AssetsUnvalued != 1 {
-		t.Errorf("one unvalued = %+v, want a lower bound naming it", got)
-	}
-	if got := rwaVerifiedFigureFor(m, []RWAAsset{valued}, true); !got.LowerBound {
-		t.Errorf("truncated set = %+v, want a lower bound", got)
 	}
 }
 

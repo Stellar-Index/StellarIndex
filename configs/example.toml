@@ -332,11 +332,6 @@ backfill_from_ledger  = 0                # 0 = resume from persisted cursor
   # app_id = ""     # prefer env: OPENEXCHANGERATES_APP_ID (sent as Authorization: Token)
   # endpoint = ""   # empty = https://openexchangerates.org/api
 
-  # Dune API, read only by the curated-rwa-sync ops command, which
-  # refuses to run without a key.
-  [external.dune]
-  # api_key = ""    # prefer env: DUNE_API_KEY
-
 # ──────────────────────────────────────────────────────────────────
 # Aggregate — VWAP/TWAP windows + filters (aggregator binary only).
 # ──────────────────────────────────────────────────────────────────

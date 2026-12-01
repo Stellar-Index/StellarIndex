@@ -557,6 +557,55 @@ func TestListingClient_FollowsASameOriginRedirect(t *testing.T) {
 	}
 }
 
+// redirectHops builds the via chain net/http passes CheckRedirect after n requests to rawURL.
+func redirectHops(t *testing.T, n int, rawURL string) []*http.Request {
+	t.Helper()
+	via := make([]*http.Request, n)
+	for i := range via {
+		r, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		via[i] = r
+	}
+	return via
+}
+
+// assertKeyedRedirectPolicy pins the CheckRedirect a keyed client was built with: no scheme downgrade, no port or host change, and
+// Go's ten-hop cap, which a custom CheckRedirect otherwise drops.
+func assertKeyedRedirectPolicy(t *testing.T, check func(*http.Request, []*http.Request) error) {
+	t.Helper()
+	if check == nil {
+		t.Fatal("CheckRedirect is nil; the key would follow any redirect")
+	}
+	const origin = "https://api.example.test/x"
+	cases := []struct {
+		name    string
+		target  string
+		hops    int
+		wantErr string
+	}{
+		{"https to http downgrade", "http://api.example.test/x", 1, "refusing to follow a redirect"},
+		{"port change", "https://api.example.test:8443/x", 1, "refusing to follow a redirect"},
+		{"host change", "https://elsewhere.example.test/x", 1, "refusing to follow a redirect"},
+		{"same origin at the cap", origin, 10, "stopped after 10 redirects"},
+		{"same origin under the cap", origin, 9, ""},
+	}
+	for _, tc := range cases {
+		req, err := http.NewRequest(http.MethodGet, tc.target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = check(req, redirectHops(t, tc.hops, origin))
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%s: err = %v, want the hop followed", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
 func TestListingClient_RedirectPolicy(t *testing.T) {
 	proKey := config.CoinGeckoVenueConfig{APIKey: "pro-secret"}
 	assertKeyedRedirectPolicy(t, newListingClient("", proKey).http.CheckRedirect)

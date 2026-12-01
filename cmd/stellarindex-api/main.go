@@ -945,7 +945,6 @@ func run(cfgPath string, dryRun bool) error { //nolint:gocognit,funlen,gocyclo /
 		// The cached independent listing directory that listing-sync fills. Staleness bounds are
 		// enforced in the reader's SQL, so a stale snapshot closes the arm.
 		RWAListings:           store,
-		RWACurated:            store,
 		Listings:              store,
 		ContractCatalogue:     store,
 		LakeWatermark:         lakeWatermarkReader,

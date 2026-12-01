@@ -75,11 +75,6 @@ const GROUPS: { title: string; sources: Source[] }[] = [
         href: 'https://developers.stellar.org/docs/tokens/publishing-asset-info',
         note: 'Asset names, logos and issuer details, as each issuer publishes them.',
       },
-      {
-        name: 'Stellar Development Foundation',
-        href: 'https://stellar.org',
-        note: 'Curated real-world asset series, credited with the curator’s consent.',
-      },
     ],
   },
 ];

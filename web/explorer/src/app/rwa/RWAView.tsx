@@ -8,7 +8,7 @@ import { Panel } from '@/components/reveal';
 import { RWAHistoryPanel } from './RWAHistoryPanel';
 import { RWAPremiumPanel } from './RWAPremiumPanel';
 import { PremiumBars, ShareBars } from './RWACharts';
-import { CuratedCompanies, FaceValuePanel } from './RWACuratedCompanies';
+import { FaceValuePanel } from './RWAFaceValuePanel';
 import { apiGet, asExample } from '@/api/client';
 import type { Envelope } from '@/api/client';
 import { useAssets } from '@/api/hooks';
@@ -19,8 +19,6 @@ import {
   formatOraclePrice,
   formatPremiumPct,
   formatRelative,
-  formatRelativeLong,
-  subtractDecimalStrings,
 } from '@/lib/format';
 import { hasDirectoryScamFlag } from '@/lib/directory-tags';
 import { assetHref } from '@/lib/fiat-slugs';
@@ -83,7 +81,7 @@ const VALUATION_REASON: Record<string, string> = {
  * Why an asset is in the RWA set, in the words the surface uses. A basis
  * is admission evidence, not a valuation: an oracle feed for the code can
  * exist while the row stays unpriced (an underlying, or a fund NAV), so the
- * prose never says "priced by". Keyed on the server's `basis` enum (seven
+ * prose never says "priced by". Keyed on the server's `basis` enum (six
  * values across the classic and contract arms).
  */
 const BASIS_PROSE: Record<string, string> = {
@@ -91,8 +89,6 @@ const BASIS_PROSE: Record<string, string> = {
   sep1_isin_declaration: 'declared by the issuer under a registered ISIN',
   sep1_isin_vetted:
     'named by the issuer under a registered ISIN, transcribed and reviewed by hand',
-  third_party_curated:
-    'listed by a named third-party curator, not an attestation or a feed',
   curated_contract_instrument:
     'bound by a curated in-repo entry to a named real-world instrument',
   contract_oracle_rwa_feed:
@@ -633,11 +629,6 @@ export function RWAView() {
               />
             </div>
           </Panel>
-          <CuratedPanel
-            curated={data.curated}
-            rows={data.curated_assets ?? []}
-            verifiedFloor={summary.reference_valuation?.lower_bound === true}
-          />
           <FaceValuePanel faceValue={data.face_value} />
         </div>
       )}
@@ -666,281 +657,6 @@ export function RWAView() {
  * issuer's file yet" and "the rule refused an impersonator" are
  * opposite findings that a bare count renders identically.
  */
-/**
- * The curated arm: what a named third-party curator counts, beside what
- * this index verifies, and their sum. Rendered APART from every panel
- * above it, because its rows are never in them. Three figures read
- * together so the comparison a reader came here to make — "why is your
- * number different from that dashboard's" — is one panel, not a
- * document.
- */
-function CuratedPanel({
-  curated,
-  rows,
-  verifiedFloor,
-}: {
-  curated?: Schemas['RWACuratedSummary'];
-  rows: RWAAsset[];
-  /** The verified figure repeats the reference total, which may be a floor. */
-  verifiedFloor: boolean;
-}) {
-  if (!curated || curated.status === 'unwired') return null;
-  const verifiedUsd = usd(curated.verified_value_usd);
-  const verified =
-    verifiedUsd != null && verifiedFloor ? `≥ ${verifiedUsd}` : verifiedUsd;
-  const additional = usd(curated.additional_value_usd);
-  const combined = usd(curated.combined_value_usd);
-  const published = curated.published;
-  const { lead, rest } = splitBasis(curated.basis);
-  return (
-    <Panel
-      title={`As a third-party curator counts it (${curated.curator})`}
-      headingLevel={2}
-    >
-      {curated.status === 'unavailable' ? (
-        <p className="text-ink-muted text-sm">
-          The curator&rsquo;s cache did not answer, or holds no row inside its
-          recognition bound ({curated.census.stale} stale). Nothing is asserted
-          either way.
-        </p>
-      ) : (
-        <>
-          {published && <PublishedTotals published={published} />}
-          {curated.status === 'served' && (
-            <div
-              className={`grid gap-4 sm:grid-cols-3 ${published ? 'mt-4' : ''}`}
-            >
-              <StatCell>
-                <div className="text-ink-muted text-[11px] font-medium tracking-wider uppercase">
-                  Verified by this index
-                </div>
-                <div className="tnum text-ink mt-1 text-2xl font-semibold tracking-tight">
-                  {verified ?? '—'}
-                </div>
-                <div className="text-ink-muted mt-0.5 text-xs">
-                  the value-of-backing figure above
-                </div>
-              </StatCell>
-              <StatCell>
-                <div className="text-ink-muted text-[11px] font-medium tracking-wider uppercase">
-                  Counted by the curator, not verified here
-                </div>
-                <div className="tnum text-ink mt-1 text-2xl font-semibold tracking-tight">
-                  {additional != null && curated.additional_value_lower_bound
-                    ? `≥ ${additional}`
-                    : (additional ?? '—')}
-                </div>
-                <div className="text-ink-muted mt-0.5 text-xs">
-                  {curated.assets - curated.also_verified} row
-                  {curated.assets - curated.also_verified === 1 ? '' : 's'} the
-                  verified set does not carry, at the curator&rsquo;s own price
-                </div>
-              </StatCell>
-              <StatCell>
-                <div className="text-ink-muted text-[11px] font-medium tracking-wider uppercase">
-                  Combined, the way the curator counts
-                </div>
-                <div className="tnum text-ink mt-1 text-2xl font-semibold tracking-tight">
-                  {combined != null && curated.combined_value_lower_bound
-                    ? `≥ ${combined}`
-                    : (combined ?? '—')}
-                </div>
-                <div className="text-ink-muted mt-0.5 text-xs">
-                  published for comparison, not vouched for
-                </div>
-              </StatCell>
-            </div>
-          )}
-          {lead && (
-            <p className="text-ink-muted mt-3 text-xs leading-relaxed">
-              {lead}
-            </p>
-          )}
-          {rest && (
-            <BasisDisclosure label="What this arm is, in full" text={rest} />
-          )}
-          {curated.status === 'served' && rows.length > 0 && (
-            <div className="-mx-4 mt-4">
-              <Table>
-                <THead>
-                  <TR>
-                    <Th>Contract</Th>
-                    <Th>Curator&rsquo;s label</Th>
-                    <Th>Curator&rsquo;s class</Th>
-                    <Th align="right">Curator&rsquo;s price</Th>
-                    <Th align="right">Value at that price</Th>
-                    <Th>In the verified set?</Th>
-                  </TR>
-                </THead>
-                <TBody>
-                  {rows.map((a) => (
-                    <LinkRow
-                      href={assetHref(a.slug || a.asset_id)}
-                      key={a.asset_id}
-                    >
-                      <Td>
-                        <Link
-                          href={assetHref(a.slug || a.asset_id)}
-                          className="hover:text-brand-600 font-medium"
-                        >
-                          {a.symbol ||
-                            truncateMiddle(a.contract_id ?? a.asset_id, 6, 6)}
-                        </Link>
-                        <div className="text-ink-faint font-mono text-[11px]">
-                          {truncateMiddle(a.contract_id ?? a.asset_id, 6, 6)}
-                        </div>
-                      </Td>
-                      <Td>{a.curator?.company || '—'}</Td>
-                      <Td>{a.curator?.subclass || '—'}</Td>
-                      <Td align="right" className="tnum">
-                        {usd(a.reference?.price_usd) ?? '—'}
-                      </Td>
-                      <Td align="right" className="tnum">
-                        <CuratedValueCell asset={a} />
-                      </Td>
-                      <Td>
-                        {a.curator?.also_verified ? (
-                          <Badge tone="neutral">Yes — counted above</Badge>
-                        ) : (
-                          <Badge tone="neutral">No — curator only</Badge>
-                        )}
-                      </Td>
-                    </LinkRow>
-                  ))}
-                </TBody>
-              </Table>
-            </div>
-          )}
-        </>
-      )}
-    </Panel>
-  );
-}
-
-/**
- * What the curator PUBLISHES — its headline monthly total, the month it
- * is for, when the curator last computed it, and the signed gap to the
- * verified figure — followed by the curator's own subclass split. The
- * curator's per-asset list is private, so this is the comparison in
- * production: one published number against one verified number.
- */
-function PublishedTotals({
-  published,
-}: {
-  published: Schemas['RWACuratedPublished'];
-}) {
-  const total = usd(published.total_usd);
-  // The served gap is taken against the history's exact total on as_of, so
-  // that operand (not today's total) is the one shown beside it.
-  const verified = usd(
-    subtractDecimalStrings(published.total_usd, published.gap_vs_verified_usd),
-  );
-  const gap = signedUsd(published.gap_vs_verified_usd);
-  const noExactTotal =
-    'this index holds no exact verified total for that month-end';
-  return (
-    <>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <StatCell>
-          <div className="text-ink-muted text-[11px] font-medium tracking-wider uppercase">
-            Published by the curator
-          </div>
-          <div className="tnum text-ink mt-1 text-2xl font-semibold tracking-tight">
-            {total ?? '—'}
-          </div>
-          <div className="text-ink-muted mt-0.5 text-xs">
-            for {monthLabel(published.as_of)}, computed{' '}
-            {formatRelativeLong(published.executed_at)}
-          </div>
-        </StatCell>
-        <StatCell>
-          <div className="text-ink-muted text-[11px] font-medium tracking-wider uppercase">
-            Verified by this index on {published.as_of}
-          </div>
-          <div className="tnum text-ink mt-1 text-2xl font-semibold tracking-tight">
-            {verified ?? '—'}
-          </div>
-          <div className="text-ink-muted mt-0.5 text-xs">
-            {verified == null
-              ? noExactTotal
-              : 'the same month-end, from this index’s history'}
-          </div>
-        </StatCell>
-        <StatCell>
-          <div className="text-ink-muted text-[11px] font-medium tracking-wider uppercase">
-            Gap, published minus verified
-          </div>
-          <div className="tnum text-ink mt-1 text-2xl font-semibold tracking-tight">
-            {gap ?? '—'}
-          </div>
-          <div className="text-ink-muted mt-0.5 text-xs">
-            {gap == null
-              ? `not drawn: ${noExactTotal}`
-              : 'what the curator counts that this index did not verify on that day'}
-          </div>
-        </StatCell>
-      </div>
-      {published.by_subclass.length > 0 && (
-        <div className="-mx-4 mt-4">
-          <Table>
-            <THead>
-              <TR>
-                <Th>Curator&rsquo;s class</Th>
-                <Th align="right">
-                  Published for {monthLabel(published.as_of)}
-                </Th>
-              </TR>
-            </THead>
-            <TBody>
-              {published.by_subclass.map((s) => (
-                <TR key={s.subclass}>
-                  <Td>{s.subclass}</Td>
-                  <Td align="right" className="tnum">
-                    {usd(s.value_usd) ?? '—'}
-                  </Td>
-                </TR>
-              ))}
-            </TBody>
-          </Table>
-        </div>
-      )}
-      <p className="text-ink-faint mt-2 text-[11px]">
-        {published.series.length} month
-        {published.series.length === 1 ? '' : 's'} published ·{' '}
-        {published.source}
-      </p>
-      <CuratedCompanies
-        published={published}
-        month={monthLabel(published.as_of)}
-      />
-    </>
-  );
-}
-
-/**
- * A signed money figure. The served gap is a decimal string that may
- * carry a leading minus; the sign is rendered explicitly either way so a
- * reader never has to infer direction from a bare number.
- */
-function signedUsd(value: string | null | undefined): string | null {
-  if (value == null) return null;
-  const negative = value.startsWith('-');
-  const f = usd(negative ? value.slice(1) : value);
-  if (f == null) return null;
-  return negative ? `−${f}` : `+${f}`;
-}
-
-/** "2025-08-31" → "August 2025", in UTC so the day never rolls over. */
-function monthLabel(asOf: string): string {
-  const d = new Date(`${asOf}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return asOf;
-  return d.toLocaleDateString('en-US', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-}
-
 function CoveragePanel({
   funnel,
   provenances,
@@ -2091,17 +1807,6 @@ function SupplyScaled({ value, asset }: { value: string; asset: RWAAsset }) {
   return <span title={SUPPLY_FLOOR_HINT}>≥ {value}</span>;
 }
 
-function CuratedValueCell({ asset }: { asset: RWAAsset }) {
-  const value = usd(asset.reference_valuation.value_usd);
-  if (value == null) {
-    return (
-      <Withheld
-        reason={REFERENCE_VALUE_REASON[asset.reference_valuation.status]}
-      />
-    );
-  }
-  return <SupplyScaled value={value} asset={asset} />;
-}
 
 function Withheld({ reason }: { reason?: string }) {
   return (

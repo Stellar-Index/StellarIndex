@@ -166,16 +166,6 @@ type RWAAssetsView struct {
 	// was refused by a requirement. Served so a consumer can tell a recognised entity the index cannot see from one
 	// that does not exist.
 	UnreachedEntities []RWAUnreachedEntity `json:"unreached_entities"`
-	// CuratedAssets is a named third party's list of tokenized real-world assets, on that party's word and at that
-	// party's own price. It is served APART from Assets and never merged into Summary or the group totals: Basis on
-	// each row is "third_party_curated", and a row also present in the verified set is flagged on its Curator. Empty
-	// whenever Curated is nil or its Status is not "served".
-	CuratedAssets []RWAAsset `json:"curated_assets,omitempty"`
-	// Curated describes the curated arm — which curator, whether it was
-	// served, and the three figures a reader compares: the verified
-	// total, the value the curator adds beyond it, and their sum. Nil on
-	// a deployment with no curator wired.
-	Curated *RWACuratedSummary `json:"curated,omitempty"`
 	// FaceValue totals members valued on neither basis at their issuer-declared currency unit, never part of a
 	// verified figure. Nil when no member qualifies.
 	FaceValue *RWAFaceValue `json:"face_value,omitempty"`
@@ -205,103 +195,6 @@ type RWAFaceValueTotal struct {
 	Amount     string `json:"amount"`
 	Assets     int    `json:"assets"`
 	LowerBound bool   `json:"lower_bound"`
-}
-
-// RWACurator names the third party whose word placed a curated row on the list, and whether the same token is also in the verified set.
-type RWACurator struct {
-	Curator      string `json:"curator"`
-	Company      string `json:"company,omitempty"`
-	Subclass     string `json:"subclass,omitempty"`
-	AlsoVerified bool   `json:"also_verified"`
-}
-
-// RWACuratedCensus counts the curator's cached list: recognised, priced and stale-priced entries plus its last stamp; Entries = Contracts + Classic and only contract rows are served.
-type RWACuratedCensus struct {
-	Entries       int        `json:"entries"`
-	Contracts     int        `json:"contracts"`
-	Classic       int        `json:"classic"`
-	Priced        int        `json:"priced"`
-	PricedClassic int        `json:"priced_classic"`
-	Stale         int        `json:"stale"`
-	ObservedAt    *time.Time `json:"observed_at,omitempty"`
-}
-
-// RWACuratedPublishedSplit is one line of the curator's own subclass split for the published month, in the curator's vocabulary.
-type RWACuratedPublishedSplit struct {
-	Subclass    string `json:"subclass"`
-	ValueUSD    string `json:"value_usd"`
-	Match       string `json:"match"`
-	MatchReason string `json:"match_reason"`
-}
-
-// RWACuratedPublishedCompany is one company of the curator's split; Verified is set only when Match is "matched".
-type RWACuratedPublishedCompany struct {
-	Company     string                    `json:"company"`
-	ValueUSD    string                    `json:"value_usd"`
-	Match       string                    `json:"match"`
-	MatchReason string                    `json:"match_reason"`
-	Verified    *RWACuratedVerifiedFigure `json:"verified,omitempty"`
-}
-
-// RWACuratedVerifiedFigure is the verified reference-basis total over the rows a reviewed binding names; ValueUSD is nil when none is valued.
-type RWACuratedVerifiedFigure struct {
-	Assets         int     `json:"assets"`
-	AssetsUnvalued int     `json:"assets_unvalued"`
-	ValueUSD       *string `json:"value_usd,omitempty"`
-	LowerBound     bool    `json:"lower_bound"`
-}
-
-// RWACuratedSource is one public query a published series was read from.
-type RWACuratedSource struct {
-	Series  string `json:"series"`
-	QueryID int64  `json:"query_id"`
-	Label   string `json:"label"`
-	URL     string `json:"url"`
-}
-
-// RWACuratedPublishedPoint is one month of the curator's published total series; MonthEnd is YYYY-MM-DD.
-type RWACuratedPublishedPoint struct {
-	MonthEnd string `json:"month_end"`
-	ValueUSD string `json:"value_usd"`
-}
-
-// RWACuratedPublished is the curator's own unverified monthly total and split; Stale is true past 48h, the server omits the block past 7 days, and GapVsVerifiedUSD is nil when no verified reference total exists.
-type RWACuratedPublished struct {
-	TotalUSD             string                     `json:"total_usd"`
-	AsOf                 string                     `json:"as_of"`
-	ExecutedAt           time.Time                  `json:"executed_at"`
-	BySubclass           []RWACuratedPublishedSplit `json:"by_subclass"`
-	BySubclassExecutedAt *time.Time                 `json:"by_subclass_executed_at,omitempty"`
-	BySubclassStale      bool                       `json:"by_subclass_stale,omitempty"`
-	// ByCompanyUnavailable names why ByCompany is empty.
-	ByCompany            []RWACuratedPublishedCompany `json:"by_company"`
-	ByCompanyExecutedAt  *time.Time                   `json:"by_company_executed_at,omitempty"`
-	ByCompanyStale       bool                         `json:"by_company_stale,omitempty"`
-	ByCompanyUnavailable string                       `json:"by_company_unavailable,omitempty"`
-	Sources              []RWACuratedSource           `json:"sources"`
-	Series               []RWACuratedPublishedPoint   `json:"series"`
-	Stale                bool                         `json:"stale,omitempty"`
-	Source               string                       `json:"source"`
-	GapVsVerifiedUSD     *string                      `json:"gap_vs_verified_usd,omitempty"`
-}
-
-// RWACuratedSummary is the curated arm's headline; Status is "served", "published_totals", "unavailable" or "unwired", and AdditionalValueUSD counts only rows NOT in the verified set so CombinedValueUSD never double counts.
-type RWACuratedSummary struct {
-	Curator            string  `json:"curator"`
-	CuratorCredit      string  `json:"curator_credit,omitempty"`
-	Status             string  `json:"status"`
-	Assets             int     `json:"assets"`
-	AlsoVerified       int     `json:"also_verified"`
-	AssetsValued       int     `json:"assets_valued"`
-	AdditionalValueUSD *string `json:"additional_value_usd,omitempty"`
-	CombinedValueUSD   *string `json:"combined_value_usd,omitempty"`
-	VerifiedValueUSD   *string `json:"verified_value_usd,omitempty"`
-	// AdditionalValueLowerBound / CombinedValueLowerBound: that figure leaves a row out or sums a floor supply.
-	AdditionalValueLowerBound bool                 `json:"additional_value_lower_bound"`
-	CombinedValueLowerBound   bool                 `json:"combined_value_lower_bound"`
-	Census                    RWACuratedCensus     `json:"census"`
-	Published                 *RWACuratedPublished `json:"published,omitempty"`
-	Basis                     string               `json:"basis"`
 }
 
 // RWAUnreachedEntity is one recognised issuing entity the index holds no token for; the labels are the curated third party's own.
@@ -489,7 +382,7 @@ type RWAReference struct {
 	Stale bool `json:"stale,omitempty"`
 	// Provenance names what kind of figure PriceUSD is:
 	// "oracle_instrument_nav", "issuer_nav_api", "fund_nav", "listing_platform_price",
-	// "prospectus_constant_nav" or "curator_uploaded_price". Only the
+	// or "prospectus_constant_nav". Only the
 	// first is a statement about the backing instrument.
 	Provenance string `json:"provenance"`
 	// DecimalsPublished is the publisher's stated precision; 2 on a
@@ -601,9 +494,6 @@ type RWAAsset struct {
 	VolumeLowerBound bool    `json:"volume_lower_bound,omitempty"` // Volume24hUSD excludes unpriced trades
 	FirstSeenLedger  uint32  `json:"first_seen_ledger,omitempty"`
 	ObservationCount int64   `json:"observation_count"`
-	// Curator is set only on rows of CuratedAssets: whose word placed the
-	// row there, and whether the verified set also carries it.
-	Curator *RWACurator `json:"curator,omitempty"`
 }
 
 // RWAGroupTotal is one row of the per-declared-class breakdown.

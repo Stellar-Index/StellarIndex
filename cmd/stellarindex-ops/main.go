@@ -89,7 +89,6 @@ var subcommands = map[string]func(args []string) error{
 	"directory-sync":          ingest.Run,
 	"directory-override":      ingest.Run,
 	"listing-sync":            ingest.Run,
-	"curated-rwa-sync":        ingest.Run,
 	"asset-registry-backfill": ingest.Run,
 
 	"verify-archive":            archive.Run,

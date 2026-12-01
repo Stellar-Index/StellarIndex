@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/atomicfile"
 	"github.com/Stellar-Index/StellarIndex/internal/config"
 	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -275,7 +276,7 @@ func stampDirectorySyncTextfile(path string, res timescale.DirectorySyncResult, 
 	if path == "" {
 		return
 	}
-	if err := writeTextfileAtomic(path, renderDirectorySyncTextfile(res, newest)); err != nil {
+	if err := atomicfile.WriteBytes(path, 0o644, []byte(renderDirectorySyncTextfile(res, newest))); err != nil {
 		fmt.Fprintf(os.Stderr, "directory-sync: WARN textfile: %v\n", err)
 	}
 }

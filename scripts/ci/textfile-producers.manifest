@@ -79,6 +79,5 @@ internal/ops/chops/cagg_history.go                                        operat
 internal/ops/ingest/sep1_refresh_metrics.go                               operator-supplied                  internal/ops/ingest/sep1_refresh_textfile_test.go
 internal/ops/opsutil/job_heartbeat.go                                     operator-supplied                  internal/ops/opsutil/job_heartbeat_test.go
 internal/supply/textfile.go                                               operator-supplied                  internal/supply/textfile_test.go
-internal/ops/ingest/curated_rwa_sync.go                                    operator-supplied                  internal/ops/ingest/curated_rwa_sync_test.go
 internal/ops/ingest/directory_sync.go                                      directory_sync.prom                internal/ops/ingest/directory_sync_test.go
 internal/ops/chops/verify_network_state.go                                  network_state_verify.prom           internal/ops/chops/verify_network_state_test.go

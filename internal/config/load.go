@@ -201,10 +201,6 @@ func (c *Config) ApplyEnvOverrides() []string {
 		c.External.OpenExchangeRates.AppID = v
 		overridden = append(overridden, "external.openexchangerates.app_id")
 	}
-	if v := os.Getenv("DUNE_API_KEY"); v != "" {
-		c.External.Dune.APIKey = v
-		overridden = append(overridden, "external.dune.api_key")
-	}
 	return overridden
 }
 

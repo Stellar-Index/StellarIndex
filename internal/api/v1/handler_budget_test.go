@@ -397,16 +397,13 @@ var inlineDetachments = map[string]string{
 		"failed management-row create left behind, which must not fail on that request's dead context; 5s",
 	"register.go#suspendRegisterOrphan": "error path only: quarantines an orphaned account " +
 		"before the 500; 5s",
-	"rwa_curated.go#rwaCuratedSnapshotWithin": "the curated snapshot refresh on /v1/rwa/assets, " +
-		"at most once per rwaCuratedSnapshotTTL and bounded by rwaCuratedReadBudget (5s). The " +
-		"inline-build shape the contract-protocol index used to have: a known residual, not a pattern to copy",
 	"price_batch_rows.go#resolveBatchRowShared": "coalesced /v1/price/batch row: detached from the leader's " +
 		"cancellation and deadline so a spent leader cannot fail the freeze read for its followers; bounded by priceReadFlightTimeout (8s)",
 	"observations_stream.go#observationsStreamTick": "inside singleflight.DoChan's own goroutine, not the " +
 		"stream's: the subscriber selects on its own context beside the result; the scan is bounded by priceReadFlightTimeout",
 	"asset_listing_valuation.go#assetListingSnapshotWithin": "the asset-listing directory refresh, " +
-		"at most once per assetListingSnapshotTTL and bounded by assetListingReadBudget (5s); the same " +
-		"known residual as rwaCuratedSnapshotWithin",
+		"at most once per assetListingSnapshotTTL and bounded by assetListingReadBudget (5s); an " +
+		"inline-build shape, a known residual, not a pattern to copy",
 	"dashboardauth/credential_audit.go#appendCredentialAudit": "after the credential change has committed: one audit-row " +
 		"insert that a hung-up client must not cancel; credentialAuditTimeout (5s)",
 	"dashboardauth/credential_audit.go#recordLogout": "the user lookup for a logout's audit row after the revoke " +

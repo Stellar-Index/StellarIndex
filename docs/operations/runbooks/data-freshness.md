@@ -27,7 +27,6 @@ Most gauges come from `data-freshness.sh` (`configs/ansible/roles/archival-node/
 - [`stellarindex_serving_insert_frozen`](#stellarindex_serving_insert_frozen)
 - [`stellarindex_serving_insert_absent`](#stellarindex_serving_insert_absent)
 - [`stellarindex_assets_popular_priceless`](#stellarindex_assets_popular_priceless)
-- [`curated-rwa-sync`](#curated-rwa-sync)
 - [`fx-history-missing`](#fx-history-missing)
 
 ## stellarindex_data_source_stale
@@ -543,81 +542,6 @@ stellarindex-ops directory-override -config /etc/stellarindex.toml -address <G..
 For `stellarindex_priceless_coverage_check_stale`: `candidate read failed` in the aggregator log = Postgres unreachable; no `priceless-popular coverage tripwire: wired` at startup = worker did not start (`worker.Recover(logger, "priceless-coverage")`).
 
 Fix: identify the asset(s) from the warn logs, reproduce, apply the table row (usually a missing USD-proxy quote path; keep `coverageQuoteProxies` in `internal/storage/timescale/priceless_coverage.go` in lockstep with the catalogue's `direct_usd` / `asset_vs_xlm` set), and verify the gauge returns to 0 on the next sweep (auto-resolves after 1 h). A just-listed asset is masked by `for: 1h`, a restart by the staleness `for: 30m`.
-
-## curated-rwa-sync
-
-Alerts: `stellarindex_curated_rwa_sync_stale`, `stellarindex_curated_rwa_sync_refused`, `stellarindex_curated_rwa_published_stale`. All P3, routed by `configs/alertmanager/alertmanager.r1.yml`; rules `deploy/monitoring/rules/curated-rwa-sync.yml` and `configs/prometheus/rules.r1/curated-rwa-sync.yml` (byte-identical; group `stellarindex.curated_rwa_sync`).
-
-- Impact: a comparison panel degrades; the verified RWA surface is untouched. The reader is fail-closed: a row with `synced_at` older than 48 h is not served, so `/v1/rwa/assets` reports `curated.status: unavailable`.
-Check (shared):
-
-```sh
-# 1. Timer scheduled? When did the unit last run?
-ssh r1 'systemctl list-timers curated-rwa-sync.timer'
-ssh r1 'systemctl show curated-rwa-sync.service -p Result,InactiveEnterTimestamp,ExecMainStartTimestamp'
-# Type=oneshot: read Result WITH its timestamp. Empty InactiveEnterTimestamp = no run for Result to describe.
-
-# 2. What did the last run say?
-ssh r1 'journalctl -u curated-rwa-sync -n 40 --no-pager'
-
-# 3. Textfile present and moving?
-ssh r1 'ls -la /var/lib/node_exporter/textfile_collector/curated_rwa_sync.prom'
-ssh r1 'cat /var/lib/node_exporter/textfile_collector/curated_rwa_sync.prom'
-
-# 4. Key present? (never print it)
-ssh r1 'grep -c "^DUNE_API_KEY=." /etc/default/curated-rwa-sync'   # 1 = set, 0 = empty placeholder
-
-# 5. Arm state per the API
-curl -s https://api.stellarindex.io/v1/rwa/assets | jq '.data.curated | {status, assets, census, published: (.published | {total_usd, as_of, executed_at, gap_vs_verified_usd})}'
-```
-
-### stellarindex_curated_rwa_sync_stale
-
-Trips (`for: 10m`):
-
-```
-(time() - stellarindex_curated_rwa_sync_last_run_unix) > (30 * 3600)
-or
-(
-  absent_over_time(stellarindex_curated_rwa_sync_last_run_unix[30h])
-  and on() (count_over_time(up{job="node_exporter"}[30h]) > 1700)
-)
-```
-
-The absent arm waits for 30 h of scrapes so a rule load or Prometheus restart does not fire it. No run has stamped `last_run_unix` in 30 h (at 48 h the reader empties the arm). Triage in order:
-
-1. Timer not listed or `NEXT` `n/a`: `systemctl enable --now curated-rwa-sync.timer`; the ansible role is the source of record.
-2. Journal `GET /api/v1/query/…/results: HTTP 4xx`: `401`/`403` key rotated or revoked (see `_refused`); `402`/`429` credit allowance exhausted, almost always another consumer of the key (reads are metered by datapoint; wait for the monthly reset or lower the cadence in `curated-rwa-sync.timer.j2`); `404` the curator deleted or privatised the query, find its successor at dune.com/stellar/rwas (ids are constants in `internal/ops/ingest/curated_rwa_sync.go`).
-3. `latest execution is QUERY_STATE_…, not completed`: the curator's run failed; the previous rows stay served until 48 h. Persisting past a day: say so on the page's issue, not in code.
-4. `printed no usable row` / `printed N of the M rows it declared`: the curator changed a column or paging. Rows decode STRICTLY (`duneMonthlyTotalRow`, `duneMonthlyBySubclassRow`, `duneMonthlyByCompanyRow`); a layout change is a code change with a test. `printed "X" for <month> more than once`: the per-company result is at a finer grain than one row per company and month (or repeats a label in another case); the series is refused, never summed. When only query 6961846 (per company) fails, the run still writes the total and subclass series and exits failed; `curated.published.by_company` keeps its last rows until they age out, then reports `by_company_unavailable`.
-5. `Read N rows; kept …` then a Postgres error: DSN, pool, constraint, or `-timeout` mid-commit; a failed write stamps nothing. Fix the database, re-run the unit.
-6. Textfile written but `last_run_unix` frozen: node_exporter not scraping the directory (permission, or missing `--collector.textfile.directory`).
-7. All healthy and still firing: the r1 node_exporter scrape target is down.
-
-### stellarindex_curated_rwa_sync_refused
-
-Trips: `stellarindex_curated_rwa_sync_refused == 1`, `for: 2h`. The run exited clean without reading the curator because `DUNE_API_KEY` is empty in `/etc/default/curated-rwa-sync`; it still stamps `last_run_unix`. Expected on a fresh install until a key is set (check 4 prints `0`).
-
-Fix: the file is `root:root` mode `0600`. Set `vault_dune_api_key` in `inventory/r1.secrets.yml` (workstation, `configs/ansible/`), then:
-
-```sh
-ansible-playbook -i inventory/r1.yml playbooks/archival-node.yml \
-  --tags stellarindex --check --diff            # always --check --diff first
-```
-
-The role renders `DUNE_API_KEY={{ vault_dune_api_key }}` for a non-empty vault value and otherwise installs the empty placeholder once without overwriting a pasted value; a hand-set key is replaced by the vault's on the next apply. Then `systemctl start curated-rwa-sync.service` and re-read the textfile; the reader recognises the arm within its 10-minute cache TTL.
-
-### stellarindex_curated_rwa_published_stale
-
-Trips (`for: 1h`):
-
-```
-(time() - stellarindex_curated_rwa_sync_executed_at_unix) > (72 * 3600)
-and
-stellarindex_curated_rwa_sync_executed_at_unix > 0
-```
-
-The sync is healthy but the CURATOR stopped re-executing its public query (`executed_at_unix` 0 means nothing was read; `_refused`/`_stale` own that). Worst healthy case is ~48 h; the API serves `stale: true` past 48 h and drops `curated.published` past 7 days (`by_subclass_executed_at` is the split's own stamp; a split older than 7 days is withheld). Nothing to fix here: confirm on dune.com that the curator's schedule is paused or broken.
 
 ## fx-history-missing
 

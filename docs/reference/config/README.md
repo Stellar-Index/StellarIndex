@@ -128,7 +128,6 @@ the `env:` column.
 | `external.openexchangerates.enabled` | `bool` | `false` | — | Construct the Open Exchange Rates provider in stellarindex-api. Off by default; not yet consulted for serving. |
 | `external.openexchangerates.app_id` | `string` | `` | `OPENEXCHANGERATES_APP_ID` | Open Exchange Rates app id, sent only in the Authorization header. Free plan: 1,000 requests/month, hourly updates, USD base only. Prefer env var. |
 | `external.openexchangerates.endpoint` | `string` | `` | — | API root override. Empty uses https://openexchangerates.org/api. |
-| `external.dune.api_key` | `string` | `` | `DUNE_API_KEY` | Dune API key, sent as X-Dune-API-Key. Empty makes curated-rwa-sync refuse the run and stamp its refused gauge. Prefer env var. |
 
 ### `[forex]`
 

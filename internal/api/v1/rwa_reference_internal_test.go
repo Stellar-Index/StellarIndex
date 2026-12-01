@@ -497,47 +497,13 @@ func TestRWAReference_OneRefusalIsReportedIdentically(t *testing.T) {
 	}
 }
 
-// A curated row's reference is a curator's own uploaded price, not a listing platform's
-// aggregate, so its premium refusal must say that rather than the listing-price wording
-// rwaApplyListingReference defaults to. Premium.Status must match Reference.Provenance.
-func TestRWAApplyCuratorReference_PremiumStatusMatchesCuratorProvenance(t *testing.T) {
-	now := time.Now().UTC()
-	supply := "100000000000"
-	a := &RWAAsset{
-		AssetID:           "CURATED-ADDR",
-		CirculatingSupply: &supply,
-		Decimals:          intPtr(7),
-	}
-	entry := timescale.CuratedRWAEntry{
-		Address:  "CURATED-ADDR",
-		Company:  "Example Fund",
-		PriceUSD: "1.02",
-		PricedAt: now.Add(-time.Hour),
-		Source:   "curator upload",
-	}
-
-	rwaApplyCuratorReference(a, entry, now)
-
-	if a.Reference == nil || a.Reference.Provenance != RWAReferenceCuratorPrice {
-		t.Fatalf("reference = %+v, want provenance %q", a.Reference, RWAReferenceCuratorPrice)
-	}
-	if a.Premium.Status != RWAPremiumReferenceNotOracleCurator {
-		t.Errorf("premium.status = %q, want %q (the curator-price refusal, matching reference.provenance)",
-			a.Premium.Status, RWAPremiumReferenceNotOracleCurator)
-	}
-	if a.Premium.Status == RWAPremiumReferenceNotOracle {
-		t.Errorf("premium.status = %q — the listing-price refusal, wrongly claiming this reference is a listing price", a.Premium.Status)
-	}
-}
-
-// The summary's `provenances` enum is what a verified row can carry into the total; curated rows are served apart, so
-// the curator provenance is on the per-row enum only. Both spec enums are pinned to the Go vocabulary.
+// Both spec enums are pinned to the Go vocabulary.
 func TestRWAReferenceProvenance_SpecEnumsAreTheGoVocabulary(t *testing.T) {
 	summary := make([]string, 0, len(rwaReferenceProvenanceProseOrder))
 	for _, p := range rwaReferenceProvenanceProseOrder {
 		summary = append(summary, p.provenance)
 	}
-	row := append(append([]string{}, summary...), RWAReferenceCuratorPrice)
+	row := append([]string{}, summary...)
 
 	doc := loadSpecDoc(t)
 	gotSummary := specEnumAt(t, doc, "components", "schemas", "RWAReferenceSummary", "properties", "provenances", "items")
@@ -599,8 +565,7 @@ func TestCachedRWAReferences_PanicDoesNotWedgeTheFlight(t *testing.T) {
 	}
 }
 
-// rwaSummaryReachableProvenances is every provenance a view.Assets row can carry into RWAReferenceSummary; the curator
-// provenance is absent because curated rows live in CuratedAssets and never enter the verified total.
+// rwaSummaryReachableProvenances is every provenance a view.Assets row can carry into RWAReferenceSummary.
 var rwaSummaryReachableProvenances = []string{
 	RWAReferenceOracleNAV,
 	RWAReferenceFundNAV,

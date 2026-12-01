@@ -723,15 +723,13 @@ served reference carries a `provenance`:
 | `fund_nav` | the **fund share** | the fund's own SEC-reported daily NAV per share, relayed by Tiingo, for a token bound on the exact `(code, issuer)`; taken only when no oracle binding or issuer NAV exists, and ahead of any listing price or prospectus NAV |
 | `listing_platform_price` | the **token** | a listing platform's aggregate of what the token trades at on the venues it tracks |
 | `prospectus_constant_nav` | the **share class** | the issuer's published NAV for a constant-NAV share class, bound on the exact `(code, issuer)`; taken only when no oracle binding, fund NAV or usable listing price exists |
-| `curator_uploaded_price` | the **token** | a curator's uploaded price per token. Curated rows are served apart, in `curated_assets`, and never enter `summary.reference_valuation` |
 
 **No premium is published against a listing price.** A listing price
 aggregates the same markets our own price samples, so the gap measures the
 disagreement of two samples of one market. The row carries
 `reference_is_a_listing_price`, a status that refuses the premium while the
-reference valuation beside it is **published**. A prospectus constant NAV and a
-curator's uploaded price are refused the same way, under
-`reference_is_a_prospectus_nav` and `reference_is_a_curator_price`.
+reference valuation beside it is **published**. A prospectus constant NAV is
+refused the same way, under `reference_is_a_prospectus_nav`.
 
 **A fund NAV is published to the cent.** The administrator rounds the NAV to
 two decimal places, and the reference says so in `decimals_published: 2`. The

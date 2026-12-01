@@ -312,7 +312,6 @@ func TestRWAReferenceDropActors_CoverEveryStatusARowCanCarry(t *testing.T) {
 		// published — so none may appear as a valuation drop.
 		RWAPremiumReferenceNotOracle,
 		RWAPremiumReferenceNotOracleCNAV,
-		RWAPremiumReferenceNotOracleCurator,
 		RWAPremiumReferenceNotOracleFundNAV,
 	} {
 		if _, ok := rwaReferenceDropActors[premiumOnly]; ok {

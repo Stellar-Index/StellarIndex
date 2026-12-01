@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Stellar-Index/StellarIndex/internal/atomicfile"
 	"github.com/Stellar-Index/StellarIndex/internal/metadata"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
@@ -125,7 +126,7 @@ func stampSep1RefreshTextfile(path string, s sep1RunStats, systemic bool, now ti
 	if path == "" {
 		return
 	}
-	if err := writeTextfileAtomic(path, sep1RefreshTextfile(s, systemic, now)); err != nil {
+	if err := atomicfile.WriteBytes(path, 0o644, []byte(sep1RefreshTextfile(s, systemic, now))); err != nil {
 		fmt.Fprintf(os.Stderr, "sep1-refresh: WARN textfile: %v\n", err)
 	}
 }

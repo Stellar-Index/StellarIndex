@@ -251,82 +251,16 @@ read the field, and 14 of the 16 entities have no fetched payload at
 all. Building it today would admit nothing and would bury lever 3 behind
 machinery. It becomes worthwhile once the refresh queue is drained.
 
-## The curated arm — reading the curator's own tables
+## Face value
 
-The external figures this page reconciles against are not measurements
-of Stellar; they are a curation. The "RWAs on Stellar" dashboard's own
-query (dune.com/queries/6961846) values `stellar.token_balances` against
-`dune.stellar.dataset_asset_prices` and takes membership, company and
-subclass from `dune.stellar.dataset_recognized_assets`. Both are CSV
-uploads by the Stellar team — `dune.<team>.dataset_<name>` is Dune's
-upload namespace by its own documentation — and the private-credit line
-above is those 24 contracts at an uploaded `close_usd` of exactly `1.00`.
-
-Those two tables cannot be read from outside the curator's team.
-Verified 2026-09-17 with a live key: a SQL execution over either is
-refused with "Uploaded table (dune.stellar.dataset_recognized_assets)
-does not exist or it is private", on any outside account. So the
-per-asset comparison this arm was built for (migration 0161, an
-address-keyed cache of the curator's list and prices) cannot be filled
-by anyone, and stays empty.
-
-What the curator does let anyone read is the latest result of its
-dashboard's **public** queries — 6961845 "RWA Mcap by Month", 6961847
-"Mcap by Month by Asset Subclass" and 6961846 "Mcap by Month by Company".
-This index reads exactly those (`stellarindex-ops curated-rwa-sync`,
-migration 0162) and serves them under a **third arm**, apart from the two
-verified ones:
-
-- `curated.published` — the curator's headline: its latest monthly RWA
-  market-cap total (`total_usd`, for the month ending `as_of`, last
-  computed at `executed_at`), that month's split by the curator's own
-  subclass labels, the full monthly series, and `gap_vs_verified_usd` —
-  the published total minus this index's verified whole-set total on the
-  same UTC day as `as_of` (the `/v1/rwa/history` total for that day),
-  signed. It is never measured against today's total, which would count
-  the set's growth since the month-end as a gap. It is left out when the
-  history has no point for that day or that day's total is a lower bound
-  (`rwaVerifiedTotalOn`, `internal/api/v1/rwa_curated.go`): subtracting a
-  floor would report this index's own undercount as curator-only value.
-  The curator's arithmetic over inputs this index cannot see:
-  no per-asset breakdown reaches it, so no row in it can be checked.
-  `executed_at` is the curator's clock, not this index's sync: past 48
-  hours the block carries `stale: true`, and past 7 days it is not
-  served at all.
-- `curated.published.by_company` — that month's split by the curator's
-  company labels, each row beside this index's verified reference total
-  for the same company where the reviewed table in
-  `internal/rwa/curated_company.go` binds the label to issuer accounts or
-  contracts (with the reason per row). A label the table does not bind is
-  `unmatched` and has nothing beside it; a subclass is always unmatched,
-  since no stable identity binds the curator's vocabulary to assets.
-- `face_value` (top level, not in `curated`) — members of the verified set
-  valued on neither basis whose issuer-bound SEP-1 entry declares a
-  currency as `anchor_asset`, totalled per currency at one unit per token,
-  labelled "face value, unverified" and never part of a verified total.
-  Only a plainly unpriced member is summed; one whose market cap a guard
-  refused, or that lacks a supply or scale, is counted in `excluded` by
-  reason, and any exclusion or capped membership makes it a lower bound.
-- `curated.status: published_totals` says exactly that state: the
-  totals answered and no per-asset row is readable.
-- `curated_assets[]` and the three-figure comparison
-  (`additional_value_usd`, `combined_value_usd`) remain the shape a
-  readable per-asset list would be served in — `basis:
-  third_party_curated`, the curator's labels verbatim, its price times
-  the lake's supply — and are empty until a curator whose list is
-  public exists.
-
-**What it does not do.** A curated row never reaches `assets`, `summary`,
-`by_class` or `by_issuer`. The test that pins this
-(`TestRWACurated_ServesTheCuratorsRowsApart`) fails the moment one does,
-and was proven red by merging them. The arm exists so that "why does
-your number differ from that dashboard's" is answered by a row on the
-page rather than by this document — not because this index vouches for
-any figure in it. The gap is the worked example: the curator publishes
-$4,004,795,860 for the month ending 2025-08-31, and `gap_vs_verified_usd`
-is that figure minus this index's verified total for 2025-08-31 — signed,
-and absent rather than guessed when that day's verified total is missing
-or a lower bound, which is common for a set with contract members.
+`face_value` (top level on `GET /v1/rwa/assets`) covers members of the
+verified set valued on neither basis whose issuer-bound SEP-1 entry
+declares a currency as `anchor_asset`. It totals them per currency at one
+unit per token, labelled "face value, unverified", and it is never part of
+a verified total. Only a plainly unpriced member is summed; one whose
+market cap a guard refused, or that lacks a supply or scale, is counted in
+`excluded` by reason, and any exclusion or capped membership makes it a
+lower bound.
 
 ## The bar, restated
 

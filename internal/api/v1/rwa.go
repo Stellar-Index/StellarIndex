@@ -68,12 +68,6 @@ type RWAAssetsView struct {
 	// ByClass totals the set per declared real-world class; oracle-basis assets declare none and
 	// are grouped under `unclassified`.
 	ByClass []RWAGroupTotal `json:"by_class"`
-	// CuratedAssets are rows a named third-party curator lists as real-world assets, served APART
-	// from `assets` and never in the summary, class or issuer breakdown. See [RWACuratedSummary].
-	// Absent when no curated reader is wired.
-	CuratedAssets []RWAAsset `json:"curated_assets,omitempty"`
-	// Curated is the curated arm's own total and status.
-	Curated *RWACuratedSummary `json:"curated,omitempty"`
 	// FaceValue totals members valued on neither basis at their issuer-declared currency unit, apart from every
 	// verified figure. Absent when no member qualifies.
 	FaceValue *RWAFaceValue `json:"face_value,omitempty"`
@@ -564,9 +558,6 @@ type RWAAsset struct {
 	// not be made. Always present with a status: an absent premium and a zero premium are
 	// different findings.
 	Premium RWAPremium `json:"premium"`
-	// Curator is present only on rows in `curated_assets`: what the curator said, verbatim, and
-	// whether the verified set carries the same address.
-	Curator *RWACurator `json:"curator,omitempty"`
 	// CirculatingSupply is a raw chain fact in the smallest integer unit, served even when the
 	// valuation is withheld.
 	CirculatingSupply *string `json:"circulating_supply,omitempty"`
@@ -1249,10 +1240,7 @@ func (s *Server) buildRWAAssetsView(ctx context.Context) (rwaAssetsBuild, error)
 	view.ByIssuer = rwaByIssuer(view.Assets, trunc)
 	view.FaceValue = rwaFaceValueOf(view.Assets, trunc)
 	view.Funnel = rwaFunnelOf(m, join, len(classicAssets), dirCounts.served, listingCounts.served, view.Assets)
-	// The curated arm runs LAST, over the finished verified view, so it can say which of its rows
-	// the verified set carries and never feeds a figure back into the totals above.
-	curatedDegraded := s.attachRWACurated(vctx, &view, now)
-	stale := degraded || curatedDegraded || join.unanswered || valReads.unread.Load() || rwaReferencesUnanswered(view.Assets)
+	stale := degraded || join.unanswered || valReads.unread.Load() || rwaReferencesUnanswered(view.Assets)
 	ms := m.serveFlags()
 	flags := Flags{Stale: stale || ms.Stale, Degraded: stale || ms.Degraded || trunc.unread > 0}
 	return rwaAssetsBuild{
@@ -1802,7 +1790,7 @@ func rwaReferenceProvenanceProse(provenances []string) string {
 var rwaReferenceKindCount = map[int]string{2: "TWO", 3: "THREE", 4: "FOUR", 5: "FIVE"}
 
 // rwaReferenceProvenanceProseOrder is every provenance a verified row can carry into the summary
-// total, in basis order. Curated rows never enter that total, so the curator provenance is absent.
+// total, in basis order.
 var rwaReferenceProvenanceProseOrder = []struct{ provenance, prose string }{
 	{RWAReferenceOracleNAV, "Oracle-priced rows (`provenance: oracle_instrument_nav`) are what an independent oracle says one unit " +
 		"of the BACKING is worth, multiplied by the tokens in circulation, resting on the issuer's own domain-bound " +

@@ -394,7 +394,6 @@ type ExternalConfig struct {
 	Etherfuse         IssuerNAVVenueConfig        `toml:"etherfuse"        doc:"Etherfuse lookup API poller for the token price of the bound Stablebonds. Keyless; one request per poll. Class=oracle, off-chain, no VWAP contribution; read only by the RWA reference surface."`
 	Massive           MassiveConfig               `toml:"massive"           doc:"massive.com forex rates behind /v1/currencies, fetched every refresh_interval (default hourly) by stellarindex-api."`
 	OpenExchangeRates OpenExchangeRatesConfig     `toml:"openexchangerates" doc:"Open Exchange Rates hourly USD-base board, built by stellarindex-api's forex worker when enabled. Not in the serving chain: the worker holds it but neither fetches nor serves it yet."`
-	Dune              DuneConfig                  `toml:"dune"              doc:"Dune API read by the curated-rwa-sync ops command."`
 }
 
 // ExternalStreamerConfig is the toggle for credential-less WebSocket streamers; they hold an open socket so there is no PollInterval and a `poll_interval` is an unknown key.
@@ -448,11 +447,6 @@ type OpenExchangeRatesConfig struct {
 	Enabled  bool   `toml:"enabled" doc:"Construct the Open Exchange Rates provider in stellarindex-api. Off by default; not yet consulted for serving." default:"false"`
 	AppID    string `toml:"app_id" doc:"Open Exchange Rates app id, sent only in the Authorization header. Free plan: 1,000 requests/month, hourly updates, USD base only. Prefer env var." env:"OPENEXCHANGERATES_APP_ID" default:""`
 	Endpoint string `toml:"endpoint" doc:"API root override. Empty uses https://openexchangerates.org/api." default:""`
-}
-
-// DuneConfig carries the Dune API key.
-type DuneConfig struct {
-	APIKey string `toml:"api_key" doc:"Dune API key, sent as X-Dune-API-Key. Empty makes curated-rwa-sync refuse the run and stamp its refused gauge. Prefer env var." env:"DUNE_API_KEY" default:""`
 }
 
 // CoinMarketCapVenueConfig carries the CMC Pro API auth and toggle; APIKey follows the env-override convention of the FX sources.
@@ -1317,6 +1311,7 @@ func defaultAPIConfig() APIConfig {
 
 // RetiredKeys lists dotted config paths removed from the schema; LoadReader warns on them instead of failing boot, so add an entry in the commit that removes a field.
 var RetiredKeys = map[string]string{
+	"external.dune":                                   "unread — the curated RWA series is no longer ingested",
 	"external.chainlink":                              "Ethereum Chainlink poller retired — Chainlink is read on Stellar via oracle.chainlink_stellar",
 	"divergence.chainlink":                            "Ethereum Chainlink reference retired — divergence.chainlink_stellar replaces it",
 	"aggregate.vwap_window_seconds":                   "GH-1129: unread — windows come from aggregate.windows via AggregatorWindows()",
