@@ -363,6 +363,9 @@ func (w *Worker) refreshOnce(ctx context.Context) {
 	for i := range raw.Currencies {
 		raw.Currencies[i].Source = source
 	}
+	if vd, ok := w.primary.(valueDater); ok && source == w.primaryName() {
+		stampValueDates(raw, vd.LatestValueDates())
+	}
 	res := w.guardSnapshot(raw)
 	prev := w.cache.Latest()
 	if prev == nil {
@@ -462,6 +465,21 @@ func (r guardResult) freshQuotes() int {
 		}
 	}
 	return n
+}
+
+// valueDater is a provider whose latest rates can be older than their publishedAt ([FrankfurterProvider.LatestValueDates]).
+type valueDater interface {
+	LatestValueDates() map[string]time.Time
+}
+
+// stampValueDates sets each listed currency's UpdateAt to its rate's own value date, so a rate carried from an earlier date is
+// neither served nor written to fx_quotes as the newer date's.
+func stampValueDates(raw *Snapshot, dates map[string]time.Time) {
+	for i, c := range raw.Currencies {
+		if at, ok := dates[c.Ticker]; ok {
+			raw.Currencies[i].UpdateAt = at
+		}
+	}
 }
 
 // servedSnapshot builds the cached snapshot from the raw one and the band's verdicts. An accepted rate is served as fetched; a refused
@@ -613,9 +631,13 @@ func (w *Worker) guardSnapshot(snap *Snapshot) guardResult {
 		if !w.acceptRate(c.Ticker, c.RateUSD) {
 			continue
 		}
+		bucket := today
+		if !c.UpdateAt.IsZero() {
+			bucket = c.UpdateAt.UTC().Truncate(24 * time.Hour) // a carried rate stays on its own value date
+		}
 		currentRowIx[c.Ticker] = len(batch)
 		batch = append(batch, FXQuote{
-			Bucket:  today,
+			Bucket:  bucket,
 			Ticker:  c.Ticker,
 			RateUSD: c.RateUSD,
 			Source:  w.sourceLabel(),
