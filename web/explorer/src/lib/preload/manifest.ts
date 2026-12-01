@@ -30,7 +30,6 @@ export const PRELOAD_ROUTES: PreloadRoute[] = [
       '/v1/coverage',
       '/v1/diagnostics/cursors?limit=2000',
       '/v1/markets?limit=25&order_by=volume_24h_usd_desc',
-      '/v1/markets?limit=3&order_by=volume_24h_usd_desc',
       '/v1/network/stats',
       '/v1/ohlc?base=native&quote=fiat%3AUSD&interval=15m&limit=674',
       '/v1/price/batch?asset_ids=fiat%3AEUR%2Cfiat%3AGBP%2Cfiat%3AJPY%2Cfiat%3ACHF%2Cfiat%3ACAD%2Cfiat%3AAUD&quote=fiat:USD',
