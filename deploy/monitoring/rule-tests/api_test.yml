@@ -1179,15 +1179,16 @@ tests:
       # Abandoned requests (client cancelled): every one flagged under request_cancelled, none a real failure. Quiet.
       - series: 'stellarindex_api_degraded_responses_total{job="stellarindex_api",instance="r1:8080",route="/v1/markets",reason="request_cancelled"}'
         values: '0+9x60'
-      - series: 'http_requests_total{job="stellarindex_api",instance="r1:8080",method="GET",route="/v1/markets",status="499"}'
+      - series: 'http_requests_total{job="stellarindex_api",instance="r1:8080",method="GET",route="/v1/markets",status="200"}'
         values: '0+10x60'
-      # A hang that ends in cancels must not dilute a real failure: half the traffic fails for real, half is abandoned.
+      # A hang that ends in cancels must not dilute a real failure: 10 real failures among 100 cancelled-degraded responses.
+      # A degraded body is written, so the cancelled requests are recorded 200, not 499.
       - series: 'stellarindex_api_degraded_responses_total{job="stellarindex_api",instance="r1:8080",route="/v1/search",reason="partial_read"}'
-        values: '0+9x60'
-      - series: 'http_requests_total{job="stellarindex_api",instance="r1:8080",method="GET",route="/v1/search",status="200"}'
         values: '0+10x60'
-      - series: 'http_requests_total{job="stellarindex_api",instance="r1:8080",method="GET",route="/v1/search",status="499"}'
+      - series: 'stellarindex_api_degraded_responses_total{job="stellarindex_api",instance="r1:8080",route="/v1/search",reason="request_cancelled"}'
         values: '0+100x60'
+      - series: 'http_requests_total{job="stellarindex_api",instance="r1:8080",method="GET",route="/v1/search",status="200"}'
+        values: '0+110x60'
       - series: 'http_requests_total{job="stellarindex_api",instance="r1:8080",method="GET",route="/v1/pools",status="200"}'
         values: '0+10x60'
       - series: 'stellarindex_api_cache_ops_total{job="stellarindex_api",instance="r1:8080",cache="markets",op="all_pools",result="refresh_error"}'

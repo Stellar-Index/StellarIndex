@@ -232,7 +232,11 @@ groups:
         expr: |
           (
             sum by (route) (rate(stellarindex_api_degraded_responses_total{reason!="request_cancelled"}[15m]))
-              / sum by (route) (rate(http_requests_total{status!="499"}[15m]))
+              / clamp_min(
+                  sum by (route) (rate(http_requests_total[15m]))
+                    - (sum by (route) (rate(stellarindex_api_degraded_responses_total{reason="request_cancelled"}[15m]))
+                       or sum by (route) (rate(http_requests_total[15m])) * 0),
+                  1e-9)
           ) > 0.5
           and sum by (route) (rate(stellarindex_api_degraded_responses_total{reason!="request_cancelled"}[15m])) > 0.01
         for: 30m
@@ -1057,7 +1061,11 @@ groups:
       - alert: stellarindex_api_degraded_responses_sustained
         expr: |
           sum by (route) (rate(stellarindex_api_degraded_responses_total{reason!="request_cancelled"}[15m]))
-            / sum by (route) (rate(http_requests_total{status!="499"}[15m])) > 0.1
+            / clamp_min(
+                sum by (route) (rate(http_requests_total[15m]))
+                  - (sum by (route) (rate(stellarindex_api_degraded_responses_total{reason="request_cancelled"}[15m]))
+                     or sum by (route) (rate(http_requests_total[15m])) * 0),
+                1e-9) > 0.1
         for: 30m
         labels:
           severity: ticket
