@@ -67,6 +67,8 @@ func (m *supplyTTLMemo) store(contractID string, entries map[[32]byte]supplyTTLE
 		if !full {
 			at = old.at
 		}
+	} else if !full {
+		return // evicted mid-fill: nothing dates this partial map from a full lookup
 	} else if len(m.byContract) >= supplyTTLMemoMaxContracts {
 		for k := range m.byContract {
 			delete(m.byContract, k)

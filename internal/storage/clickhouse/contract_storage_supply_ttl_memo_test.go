@@ -238,7 +238,7 @@ func TestSupplyTTLMemoStaleVerdictIsBoundedByAge(t *testing.T) {
 	if got, want, _ := h.fillBoth(); sameSupply(got, want) {
 		t.Fatal("skipping fill matched the full lookup; the test no longer shows the stale window")
 	}
-	clock = clock.Add(supplyTTLMemoMaxAge)
+	clock = clock.Add(55 * time.Minute) // 65 minutes after the full lookup but only 55 after the last fill
 	if got := h.fill(); got != len(h.keys) {
 		t.Fatalf("fill past the cap looked up %d keys, want a full lookup", got)
 	}
@@ -255,6 +255,19 @@ func TestSupplyTTLMemoTipRegressionMatchesFullLookup(t *testing.T) {
 	h.fill()
 	h.conn.tip = tip
 	h.fill()
+}
+
+// A partial fill whose memo was evicted mid-fill must not start a new hour: with no old entry there is no full lookup to date it from.
+func TestSupplyTTLMemoPartialStoreWithoutOldEntryIsDropped(t *testing.T) {
+	var m supplyTTLMemo
+	m.store("c", map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, false)
+	if m.get("c") != nil {
+		t.Fatal("a partial fill created a memo with no full lookup behind it")
+	}
+	m.store("c", map[[32]byte]supplyTTLEntry{{1}: {liveUntil: 1}}, true)
+	if m.get("c") == nil {
+		t.Fatal("a full fill did not store")
+	}
 }
 
 func TestSupplyTTLMemoIsBoundedPerContract(t *testing.T) {
