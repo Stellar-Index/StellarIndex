@@ -2,7 +2,10 @@
   "assetListing": "/v1/assets?limit=500&include=sparkline24h,sparkline7d",
   "assetDetail": "/v1/assets/{asset}",
   "assetPools": "/v1/pools?asset={asset}&limit=100&order_by=volume_24h_usd_desc",
+  "assetChart": "/v1/chart?asset={asset}&quote=fiat:USD&timeframe=24h&granularity=1h",
   "marketListing": "/v1/markets?limit=500&order_by=volume_24h_usd_desc",
   "pairPools": "/v1/pools?base={base}&quote={quote}&limit=50",
-  "pairChart": "/v1/chart?asset={base}&quote={quote}&timeframe=24h&granularity=1h"
+  "pairChart": "/v1/chart?asset={base}&quote={quote}&timeframe=24h&granularity=1h",
+  "currencyListing": "/v1/assets/verified",
+  "currencyChart": "/v1/chart?asset=fiat:{ticker}&quote=fiat:USD&timeframe=1w&granularity=1d"
 }

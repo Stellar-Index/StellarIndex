@@ -164,13 +164,19 @@ Histogram, labels `cache`, `result`; buckets 10 ms to 30 s.
 
 How long the upstream call of a detached API cache fill took (the work behind a cold miss or a stale refresh). `cache` is the fill name, a fixed per-call-site string such as `api-markets-pairs-refresh`; never a key or asset id. `result`: `ok`, `error`, or `timeout` (the fill's own budget expired). A p99 near the 30 s fill budget means refreshes are close to running late. Not alerted.
 
+### `stellarindex_api_chart_slot_wait_seconds`
+
+Histogram, no labels; buckets 1 ms to 5 s.
+
+How long a cached `/v1/chart` build waited for one of the 8 rebuild slots before it took one, gave up (a reader builds anyway after 2 s and counts `result="slot_timeout"` in `stellarindex_api_cache_ops_total`; a background rebuild skips), or its client left. Mass above 100 ms means the cap, not the build, is holding chart reads. Not alerted.
+
 ### `stellarindex_api_cache_ops_total`
 
 Counter, labels `cache`, `op`, `result`.
 
-Every read through the API cache wrappers. `cache` is the wrapper name (e.g. `markets`; Redis layers `assets_redis`, `markets_redis`, `oracle_redis`, `prices_redis` are exempt from the miss-rate alert). `op` is the cached method (`distinct_pairs` / `source_markets` / `asset_markets` / `all_pools`). `result`: `hit`, `stale` (expired value served during refresh), `miss`, `error` (Redis only), `refresh_error`, or `evicted` (bounded cache dropped its oldest entry; `observations` and `oracle` wrappers).
+Every read through the API cache wrappers. `cache` is the wrapper name (e.g. `markets`; Redis layers `assets_redis`, `markets_redis`, `oracle_redis`, `prices_redis` are exempt from the miss-rate alert). `op` is the cached method (`distinct_pairs` / `source_markets` / `asset_markets` / `all_pools`). `result`: `hit`, `coalesced` (`chart_response` only: served from another request's build of the same key, after waiting for it), `stale` (expired value served during refresh), `miss`, `error` (Redis only), `refresh_error`, or `evicted` (bounded cache dropped its oldest entry; `observations` and `oracle` wrappers).
 
-A high `result="miss"` rate despite a running prewarm means prewarm-key drift. Suggested alert: `rate(stellarindex_api_cache_ops_total{result="miss"}[5m]) / rate(stellarindex_api_cache_ops_total{result=~"hit|miss|stale"}[5m]) > 0.5` for 10 min. Keep the denominator to read outcomes, since `evicted` would skew it. A sustained `evicted` rate means churn: working set over the cap, or a key-space walk.
+A high `result="miss"` rate despite a running prewarm means prewarm-key drift. Suggested alert: `rate(stellarindex_api_cache_ops_total{result="miss"}[5m]) / rate(stellarindex_api_cache_ops_total{result=~"hit|coalesced|miss|stale"}[5m]) > 0.5` for 10 min. Keep the denominator to read outcomes, since `evicted` would skew it. A sustained `evicted` rate means churn: working set over the cap, or a key-space walk.
 
 ### `stellarindex_api_price_batch_prefetch_total`
 

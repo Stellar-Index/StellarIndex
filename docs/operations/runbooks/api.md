@@ -255,7 +255,7 @@ False positives: cold buffers after a deploy and the `/v1/markets` cold scan dur
 
 ## stellarindex_api_cache_miss_rate_high
 
-**Trigger.** Per `(cache, op)`: `sum by (cache, op) (rate(stellarindex_api_cache_ops_total{result="miss"}[5m])) / sum by (cache, op) (rate(stellarindex_api_cache_ops_total{result=~"hit|miss|stale"}[5m])) > 0.5`, read-rate floor `> 0.1 req/s`, `for: 10m`, P2. `evicted` and `refresh_error` are side-events and excluded from the denominator. An in-memory cache serves over half its requests cold (prewarm-key drift or a load spike), so that surface pays the 5-10 s SQL scan.
+**Trigger.** Per `(cache, op)`: `sum by (cache, op) (rate(stellarindex_api_cache_ops_total{result="miss"}[5m])) / sum by (cache, op) (rate(stellarindex_api_cache_ops_total{result=~"hit|coalesced|miss|stale"}[5m])) > 0.5`, read-rate floor `> 0.1 req/s`, `for: 10m`, P2. `evicted` and `refresh_error` are side-events and excluded from the denominator. An in-memory cache serves over half its requests cold (prewarm-key drift or a load spike), so that surface pays the 5-10 s SQL scan.
 
 **Check.**
 

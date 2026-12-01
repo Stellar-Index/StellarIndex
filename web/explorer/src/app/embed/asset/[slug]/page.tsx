@@ -15,6 +15,7 @@ import {
   formatPriceSmall,
 } from '@/lib/format';
 import { buildFetchOptional, isCIStub } from '@/lib/buildFetch';
+import { BUILD_WARM_SET, buildWarmPath } from '@/lib/buildWarmSet';
 import { CURRENT_NETWORK } from '@/lib/networks';
 import { VOLUME_FLOOR_HINT } from '@/lib/supplyFloor';
 
@@ -144,9 +145,7 @@ async function fetchChartSparkline(
 ): Promise<{ t: string; p?: string | null }[]> {
   const data = await buildFetchOptional<{
     points?: { t: string; p?: string | null }[];
-  }>(
-    `/v1/chart?asset=${encodeURIComponent(asset)}&quote=fiat:USD&timeframe=24h&granularity=1h`,
-  );
+  }>(buildWarmPath(BUILD_WARM_SET.assetChart, { asset }));
   return (data?.points ?? []).map((pt) => ({ t: pt.t, p: pt.p ?? null }));
 }
 

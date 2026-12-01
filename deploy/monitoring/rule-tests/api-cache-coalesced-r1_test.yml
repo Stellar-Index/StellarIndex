@@ -1,0 +1,26 @@
+# promtool unit test for the cache miss-rate alert against the R1 OVERLAY —
+# configs/prometheus/rules.r1/, the tree r1 actually loads. Case-for-case the
+# same as the coalesced case in api_test.yml; only rule_files differs.
+#
+#   promtool test rules deploy/monitoring/rule-tests/api-cache-coalesced-r1_test.yml
+
+rule_files:
+  - ../../../configs/prometheus/rules.r1/api.yml
+
+evaluation_interval: 1m
+
+tests:
+  # A coalesced read (served from another request's build) is a read
+  # outcome, never a miss: 40 % misses beside 60 % coalesced stays quiet,
+  # where leaving coalesced out of the denominator would read as 100 %.
+  - interval: 1m
+    name: coalesced chart reads count as reads, not misses
+    input_series:
+      - series: 'stellarindex_api_cache_ops_total{job="stellarindex-api",instance="r1:8080",cache="chart_response",op="chart",result="miss"}'
+        values: '0+10x40'
+      - series: 'stellarindex_api_cache_ops_total{job="stellarindex-api",instance="r1:8080",cache="chart_response",op="chart",result="coalesced"}'
+        values: '0+15x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: stellarindex_api_cache_miss_rate_high
+        exp_alerts: []

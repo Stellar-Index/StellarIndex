@@ -193,6 +193,7 @@ func registerAPIServingMetrics() {
 		PricingGuardDegradedTotal,
 		APICacheOpsTotal,
 		APICacheFillDuration,
+		APIChartSlotWaitSeconds,
 		APIPriceBatchPrefetchTotal,
 		APICoverageFloorProbesTotal,
 		APILCMHomeDomainFallbackTotal,
@@ -913,11 +914,11 @@ var HTTPRequestSuccessDuration = prometheus.NewHistogramVec(
 	[]string{"method", "route"},
 )
 
-// APICacheOpsTotal counts cache-wrapper reads by op and result (hit, stale, miss, refresh_error, evicted); filter alerts to read outcomes, since `evicted` fires per admitted key.
+// APICacheOpsTotal counts cache-wrapper reads by op and result (hit, coalesced, stale, miss, refresh_error, evicted); filter alerts to read outcomes, since `evicted` fires per admitted key.
 var APICacheOpsTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_api_cache_ops_total",
-		Help: "Cache operations in API cache wrappers (in-memory and *_redis read-through), labelled by cache name + op + result (read outcomes hit|miss|stale|error, side-events refresh|refresh_error|evicted).",
+		Help: "Cache operations in API cache wrappers (in-memory and *_redis read-through), labelled by cache name + op + result (read outcomes hit|coalesced|miss|stale|error, side-events refresh|refresh_error|evicted).",
 	},
 	[]string{"cache", "op", "result"},
 )
@@ -930,6 +931,15 @@ var APICacheFillDuration = prometheus.NewHistogramVec(
 		Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30},
 	},
 	[]string{"cache", "result"},
+)
+
+// APIChartSlotWaitSeconds is how long a cached /v1/chart build waited for one of its rebuild slots.
+var APIChartSlotWaitSeconds = prometheus.NewHistogram(
+	prometheus.HistogramOpts{
+		Name:    "stellarindex_api_chart_slot_wait_seconds",
+		Help:    "Time a cached /v1/chart build waited for a rebuild slot (capped at 8 in flight), until it took one, gave up, or its client left.",
+		Buckets: []float64{0.001, 0.005, 0.025, 0.1, 0.25, 0.5, 1, 2, 5},
+	},
 )
 
 // APIPriceBatchPrefetchTotal counts /v1/price/batch read-memo outcomes per seam: hit, fallthrough, expired, prefetch_error, capped.

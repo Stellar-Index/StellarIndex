@@ -268,18 +268,24 @@ func (s *Server) serveChartCached(
 	w http.ResponseWriter, r *http.Request, c *chartResponseCache, key string,
 	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request),
 ) {
+	timing := chartTimingOf(r.Context())
 	if c == nil || !s.exclusionsEmpty(r) {
+		timing.setCache("bypass")
 		build(w, r)
 		return
+	}
+	result := func(name string) {
+		c.count(name)
+		timing.setCache(name)
 	}
 	cl := c.claim(key, isPrewarmRequest(r))
 	switch {
 	case cl.leader:
-		c.count("miss")
+		result("miss")
 		s.buildChartEntry(w, r, c, key, cl.e, expiry, build, c.slotWait, true)
 		return
 	case cl.stale && cl.refresh && isPrewarmRequest(r):
-		c.count("refresh")
+		result("refresh")
 		defer c.refreshed(cl.e)
 		s.buildChartEntry(w, r, c, key, &chartCacheEntry{flight: make(chan struct{})}, expiry, build, c.slotWait, true)
 		return
@@ -294,21 +300,30 @@ func (s *Server) serveChartCached(
 				s.refreshChartEntry(detached, c, key, cl.e, expiry, build)
 			}(r.Clone(context.WithoutCancel(r.Context())))
 		}
-		c.count("stale")
+		result("stale")
 		replayChart(w, cl.e.body, "STALE")
 		return
 	}
+	// A read that finds another request's build in flight waits for it: "coalesced", not "hit", so its wait is visible.
+	served := "hit"
 	select {
 	case <-cl.e.flight:
-	case <-r.Context().Done():
-		return
+	default:
+		served = "coalesced"
+		waitStart := time.Now()
+		select {
+		case <-cl.e.flight:
+			timing.since(chartPhaseFlight, waitStart)
+		case <-r.Context().Done():
+			return
+		}
 	}
 	if !cl.e.ok {
-		c.count("miss")
+		result("miss")
 		s.buildThroughSlots(w, r, c, build, c.slotWait, true)
 		return
 	}
-	c.count("hit")
+	result(served)
 	replayChart(w, cl.e.body, "HIT")
 }
 
@@ -328,15 +343,23 @@ func (s *Server) buildThroughSlots(
 ) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
+	waitStart, timing := time.Now(), chartTimingOf(r.Context())
+	waited := func() {
+		obs.APIChartSlotWaitSeconds.Observe(time.Since(waitStart).Seconds())
+		timing.since(chartPhaseSlot, waitStart)
+	}
 	select {
 	case c.slots <- struct{}{}:
+		waited()
 		defer func() { <-c.slots }()
 	case <-t.C:
+		waited()
 		c.count("slot_timeout")
 		if !must {
 			return
 		}
 	case <-r.Context().Done():
+		waited()
 		return
 	}
 	if r.Context().Err() != nil {
@@ -380,7 +403,7 @@ func (s *Server) refreshChartEntry(
 	defer c.refreshed(stale)
 	ctx, cancel := context.WithTimeout(detached.Context(), chartRefreshBudget)
 	defer cancel()
-	s.buildChartEntry(&discardWriter{h: http.Header{}}, detached.WithContext(ctx), c, key,
+	s.buildChartEntry(&discardWriter{h: http.Header{}}, detached.WithContext(withoutChartTiming(ctx)), c, key,
 		&chartCacheEntry{flight: make(chan struct{})}, expiry, build, chartRefreshSlotWait, false)
 }
 

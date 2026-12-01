@@ -20,16 +20,17 @@ describe('buildWarmPath', () => {
     );
   });
 
-  // The API enumerates assets from assetListing and pairs from marketListing, so
-  // a per-entity read can only name those listings' fields.
+  // The API enumerates assets from assetListing, pairs from marketListing and
+  // fiat tickers from currencyListing, so a per-entity read can only name those
+  // listings' fields.
   it('names only listing fields in its per-entity reads', () => {
     for (const [key, template] of Object.entries(BUILD_WARM_SET)) {
       const slots = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
       if (key.endsWith('Listing')) expect(slots).toEqual([]);
       else
-        expect(slots.every((s) => ['asset', 'base', 'quote'].includes(s))).toBe(
-          true,
-        );
+        expect(
+          slots.every((s) => ['asset', 'base', 'quote', 'ticker'].includes(s)),
+        ).toBe(true);
     }
   });
 });

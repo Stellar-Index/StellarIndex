@@ -36,13 +36,17 @@ func TestExplorerBuildWarmSet_MatchesExplorer(t *testing.T) {
 	if !maps.Equal(explorer, explorerBuildWarmSet) {
 		t.Fatalf("explorerBuildWarmSet = %v\nexplorer build reads %v", explorerBuildWarmSet, explorer)
 	}
-	// Every per-row read must expand, or the warm would skip a read the build makes.
-	rows := buildWarmListing{{AssetID: "native", Base: "native", Quote: "fiat:USD"}}
+	// Every per-row read must expand from exactly one listing, or the warm would skip a read the build makes.
+	rows := buildWarmListing{{AssetID: "native", Base: "native", Quote: "fiat:USD", Ticker: "EUR", Class: "fiat"}}
 	for key, tmpl := range explorerBuildWarmSet {
 		if strings.HasSuffix(key, "Listing") {
 			continue
 		}
-		if got := buildWarmPaths(map[string]string{key: tmpl}, rows, rows); len(got) != 1 || strings.Contains(got[0], "{") {
+		var got []string
+		for listing := range buildWarmSlots {
+			got = append(got, buildWarmPaths(map[string]string{key: tmpl}, listing, rows)...)
+		}
+		if len(got) != 1 || strings.Contains(got[0], "{") {
 			t.Errorf("%s (%s) expands to %v; the warm cannot fill its slots", key, tmpl, got)
 		}
 	}
@@ -51,8 +55,11 @@ func TestExplorerBuildWarmSet_MatchesExplorer(t *testing.T) {
 const testUSDC = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
 
 const (
-	testAssetRows  = `{"data":[{"asset_id":"native"},{"asset_id":"` + testUSDC + `"},{"asset_id":""}]}`
+	// USDC has a 24h sparkline, so its embed reads no chart.
+	testAssetRows  = `{"data":[{"asset_id":"native"},{"asset_id":"` + testUSDC + `","price_history_24h":[{"t":"x","p":"1"}]},{"asset_id":""}]}`
 	testMarketRows = `{"data":[{"base":"native","quote":"` + testUSDC + `"},{"base":"crypto:BTC","quote":"fiat:USD"},{"base":"","quote":"x"}]}`
+	// Only a fiat row has a currency page, and USD's reads no chart.
+	testCurrencyRows = `{"data":[{"ticker":"EUR","class":"fiat"},{"ticker":"USD","class":"fiat"},{"ticker":"USDC","class":"stablecoin"},{"ticker":"","class":"fiat"}]}`
 )
 
 var testBuildReads = []string{
@@ -64,6 +71,14 @@ var testBuildReads = []string{
 	"/v1/pools?base=crypto%3ABTC&quote=fiat%3AUSD&limit=50",
 	"/v1/chart?asset=native&quote=" + testUSDC + "&timeframe=24h&granularity=1h",
 	"/v1/chart?asset=crypto%3ABTC&quote=fiat%3AUSD&timeframe=24h&granularity=1h",
+	"/v1/chart?asset=native&quote=fiat:USD&timeframe=24h&granularity=1h",
+	"/v1/chart?asset=fiat:EUR&quote=fiat:USD&timeframe=1w&granularity=1d",
+}
+
+// testUnwarmedReads are reads the build never makes: USDC's embed uses its listing sparkline, and USD has no chart against itself.
+var testUnwarmedReads = []string{
+	"/v1/chart?asset=" + testUSDC + "&quote=fiat:USD&timeframe=24h&granularity=1h",
+	"/v1/chart?asset=fiat:USD&quote=fiat:USD&timeframe=1w&granularity=1d",
 }
 
 // fakeAPI answers each path from a script: the i-th ask of a path gets script[path][i] (the last entry repeats), where an entry is
@@ -138,6 +153,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write([]byte(testAssetRows))
 			case explorerBuildWarmSet["marketListing"]:
 				_, _ = w.Write([]byte(testMarketRows))
+			case explorerBuildWarmSet["currencyListing"]:
+				_, _ = w.Write([]byte(testCurrencyRows))
 			}
 		}
 	}
@@ -237,8 +254,13 @@ func TestBuildWarmer_WarmsEveryBuildRead(t *testing.T) {
 			t.Errorf("%s asked %d times, want 1", p, f.asked(p))
 		}
 	}
-	if got := len(f.asks); got != len(testBuildReads)+2 {
-		t.Errorf("asked %d distinct paths, want %d reads + 2 listings: %v", got, len(testBuildReads), f.asks)
+	for _, p := range testUnwarmedReads {
+		if f.asked(p) != 0 {
+			t.Errorf("%s asked %d times; the build never reads it", p, f.asked(p))
+		}
+	}
+	if got := len(f.asks); got != len(testBuildReads)+3 {
+		t.Errorf("asked %d distinct paths, want %d reads + 3 listings: %v", got, len(testBuildReads), f.asks)
 	}
 }
 
@@ -254,6 +276,26 @@ func TestBuildWarmer_HoldsAtMostTwoFills(t *testing.T) {
 	}
 	if f.maxFill > 2 || f.maxFill == 0 {
 		t.Errorf("warm ran up to %d fills at once, want 1..2", f.maxFill)
+	}
+}
+
+// TestBuildWarmer_FillHoldCountsFromTheRefusal: a fill starts when its ask reaches the API, which can be well after the lane
+// took it (here 15 s), so the lane keeps re-asking until [buildWarmFillHold] after the refusal and sees the fill end; counting
+// from before the ask it handed back the lane with the fill still running, and the next path started a third.
+func TestBuildWarmer_FillHoldCountsFromTheRefusal(t *testing.T) {
+	path := testBuildReads[2]
+	f := &fakeAPI{fillFor: 30 * time.Second, header: http.Header{"Retry-After": {"5"}}}
+	w, logs, _ := fakeClockWarmer(t, f)
+	first := true
+	f.setCost(func(string) time.Duration {
+		if first {
+			first = false
+			return 15 * time.Second
+		}
+		return 0
+	})
+	if code := w.askUntilAnswered(context.Background(), path, true, w.now().Add(time.Hour)); code != http.StatusOK {
+		t.Fatalf("returned %d with the fill still running; log:\n%s", code, logs)
 	}
 }
 
@@ -291,14 +333,14 @@ func TestBuildWarmer_RetriesAReadUntil200(t *testing.T) {
 	if state != v1.BuildWarmDone || f.asked(read) != 3 {
 		t.Fatalf("state %q after %d asks of %s, want done after 3; log:\n%s", state, f.asked(read), read, logs)
 	}
-	if !strings.Contains(logs, `listing=assetListing pass=1 paths=4 status="200=3 503=1"`) ||
+	if !strings.Contains(logs, `listing=assetListing pass=1 paths=5 status="200=4 503=1"`) ||
 		!strings.Contains(logs, `listing=assetListing pass=3 paths=1 status="200=1"`) {
 		t.Errorf("pass status breakdown not logged:\n%s", logs)
 	}
 }
 
 // TestBuildWarmer_PersistentFailureIsIncomplete: a read that never answers 200 is retried until the budget ends and the verdict is
-// incomplete (7 of 8 is under 98%), with the final breakdown naming it.
+// incomplete (9 of 10 is under 98%), with the final breakdown naming it.
 func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	read := "/v1/assets/native"
 	f := &fakeAPI{script: map[string][]any{read: {http.StatusServiceUnavailable}}}
@@ -309,14 +351,14 @@ func TestBuildWarmer_PersistentFailureIsIncomplete(t *testing.T) {
 	if f.asked(read) < 5 {
 		t.Errorf("%s asked %d times within the budget, want repeated retries", read, f.asked(read))
 	}
-	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=8 ok=7`) ||
-		!strings.Contains(logs, `status="-1=1 200=7"`) {
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=10 ok=9`) ||
+		!strings.Contains(logs, `status="-1=1 200=9"`) {
 		t.Errorf("final breakdown not logged:\n%s", logs)
 	}
 }
 
 // TestBuildWarmer_ClientErrorIsAnsweredNotRetried: a read the API refuses for good (/v1/markets lists a pair whose chart is
-// withheld: 404; any 4xx but 408 and 429) is asked once and logged by status. Two of eight is past their share, so incomplete.
+// withheld: 404; any 4xx but 408 and 429) is asked once and logged by status. One 400 in ten is past its share, so incomplete.
 func TestBuildWarmer_ClientErrorIsAnsweredNotRetried(t *testing.T) {
 	gone, bad, limited := testBuildReads[6], testBuildReads[7], testBuildReads[0]
 	f := &fakeAPI{script: map[string][]any{
@@ -331,8 +373,8 @@ func TestBuildWarmer_ClientErrorIsAnsweredNotRetried(t *testing.T) {
 	if f.asked(limited) != 2 {
 		t.Errorf("asked the 429 %d times, want it retried to its 200", f.asked(limited))
 	}
-	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=8 ok=6 client_errors=2`) ||
-		!strings.Contains(logs, `status="200=6 400=1 404=1"`) {
+	if !strings.Contains(logs, `msg="explorer build warm finished" state=incomplete paths=10 ok=8 client_errors=2`) ||
+		!strings.Contains(logs, `status="200=8 400=1 404=1"`) {
 		t.Errorf("client errors not logged by status:\n%s", logs)
 	}
 }
@@ -351,7 +393,7 @@ func TestBuildWarmer_ClientErrorsPastTheirShareAreIncomplete(t *testing.T) {
 	onlyRewarm(t, w, "asset_detail")
 	w.rewarm(context.Background())
 	logs := buf.String()
-	if !strings.Contains(logs, `level=WARN msg="explorer build warm: client errors past their share" client_errors=8 paths=8 status="400=8"`) {
+	if !strings.Contains(logs, `level=WARN msg="explorer build warm: client errors past their share" client_errors=10 paths=10 status="400=10"`) {
 		t.Errorf("client-error warning not logged:\n%s", logs)
 	}
 	if !strings.Contains(logs, `level=WARN msg="explorer build rewarm cycle: client errors past their share" reads=asset_detail cycle=1 client_errors=2 paths=3 status="400=2"`) {
@@ -368,12 +410,12 @@ func TestBuildWarmer_NotFoundIsAnsweredWhateverItsShare(t *testing.T) {
 	}
 	w, buf, _ := fakeClockWarmer(t, &fakeAPI{script: script})
 	if state := w.run(context.Background()); state != v1.BuildWarmDone {
-		t.Fatalf("state %q with 2 of 8 reads 404, want done; log:\n%s", state, buf)
+		t.Fatalf("state %q with 2 of 10 reads 404, want done; log:\n%s", state, buf)
 	}
 	onlyRewarm(t, w, "pair_chart")
 	w.rewarm(context.Background())
 	logs := buf.String()
-	if !strings.Contains(logs, `state=done paths=8 ok=6 client_errors=2`) || !strings.Contains(logs, `status="200=6 404=2"`) {
+	if !strings.Contains(logs, `state=done paths=10 ok=8 client_errors=2`) || !strings.Contains(logs, `status="200=8 404=2"`) {
 		t.Errorf("404s not logged by status:\n%s", logs)
 	}
 	if strings.Contains(logs, "past their share") {
@@ -406,8 +448,8 @@ func TestBuildWarmer_AllNotFoundIsIncomplete(t *testing.T) {
 	if state != v1.BuildWarmIncomplete {
 		t.Fatalf("state %q with every read 404, want incomplete; log:\n%s", state, logs)
 	}
-	for _, listing := range []string{"assetListing", "marketListing"} {
-		if want := `level=WARN msg="explorer build warm: most reads not found" listing=` + listing + ` not_found=4 paths=4 status="404=4"`; !strings.Contains(logs, want) {
+	for listing, n := range map[string]string{"assetListing": "5", "marketListing": "4", "currencyListing": "1"} {
+		if want := `level=WARN msg="explorer build warm: most reads not found" listing=` + listing + ` not_found=` + n + ` paths=` + n + ` status="404=` + n + `"`; !strings.Contains(logs, want) {
 			t.Errorf("%s: %q not logged:\n%s", listing, want, logs)
 		}
 	}
@@ -442,8 +484,8 @@ func TestBuildWarmer_AFewClientErrorsAreDone(t *testing.T) {
 		script[fmt.Sprintf("/v1/assets/A%d", i)] = []any{http.StatusBadRequest}
 	}
 	state, logs, _ := runWarm(t, &fakeAPI{script: script})
-	if state != v1.BuildWarmDone || !strings.Contains(logs, "paths=504 ok=499 client_errors=5") {
-		t.Fatalf("state %q, want done with 5 client errors among 504; log:\n%s", state, logs)
+	if state != v1.BuildWarmDone || !strings.Contains(logs, "paths=755 ok=750 client_errors=5") {
+		t.Fatalf("state %q, want done with 5 client errors among 755; log:\n%s", state, logs)
 	}
 	if strings.Contains(logs, "past their share") {
 		t.Errorf("warned for 1 %% client errors:\n%s", logs)
@@ -461,8 +503,8 @@ func TestBuildWarmer_StuckFillReadsDoNotPinTheFillLanes(t *testing.T) {
 		explorerBuildWarmSet["marketListing"]: {http.StatusServiceUnavailable, http.StatusOK},
 	}}
 	state, logs, _ := runWarm(t, f)
-	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=8 ok=6") {
-		t.Fatalf("state %q, want incomplete with paths=8 ok=6; log:\n%s", state, logs)
+	if state != v1.BuildWarmIncomplete || !strings.Contains(logs, "paths=10 ok=8") {
+		t.Fatalf("state %q, want incomplete with paths=10 ok=8; log:\n%s", state, logs)
 	}
 	// Handed back: later passes retry them, rather than one pass re-asking them for the whole budget.
 	if !strings.Contains(logs, "listing=assetListing pass=3 paths=2") {
