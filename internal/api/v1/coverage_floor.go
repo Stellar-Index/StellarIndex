@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
@@ -69,6 +72,10 @@ const (
 	// coverageFloorCacheMax bounds the entry count, since a caller can mint unlimited distinct
 	// pairs. Past it, admitting a key evicts one; the `evicted` metric shows key enumeration.
 	coverageFloorCacheMax = 4096
+
+	// coverageFloorProbeParallel bounds one response's probes in flight. A fiat-quoted set is a dozen or so floors, which read
+	// one after another held a cold chart build ~400 ms; with the eight chart rebuild slots this keeps probes to 24 connections.
+	coverageFloorProbeParallel = 3
 )
 
 // coverageFloorEpoch is the lower bound of every probe: the pubnet genesis month. Binding it as a
@@ -93,10 +100,21 @@ type coverageFloorEntry struct {
 	expires time.Time
 }
 
-// coverageFloorCache is the bounded, TTL'd per-process memo in front of [CoverageFloorReader].
+// coverageFloorCache is the bounded, TTL'd per-process memo in front of [CoverageFloorReader]; flight shares one read of a
+// key among the probes that miss it at once.
 type coverageFloorCache struct {
 	mu      sync.Mutex
 	entries map[string]coverageFloorEntry
+	flight  singleflight.Group
+	// now is the clock; nil is [time.Now].
+	now func() time.Time
+}
+
+func (c *coverageFloorCache) clock() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // coverageFloorKey folds a pair onto the identity its floor belongs to under the span. Alias family (`native`, `crypto:XLM`, XLM SAC share
@@ -209,12 +227,40 @@ func historyCoverageSet(pair canonical.Pair) coverageSet {
 // the pair unknowable for the full TTL.
 func (s *Server) coverageFloor(ctx context.Context, pair canonical.Pair, span coverageProbeSpan) (time.Time, coverageFloorOutcome) {
 	key := coverageFloorKey(pair, span)
-	now := time.Now().UTC()
-	if e, ok := s.coverageFloorCache.lookup(key, now); ok {
+	if e, ok := s.coverageFloorCache.lookup(key, s.coverageFloorCache.clock()); ok {
 		obs.APICoverageFloorProbesTotal.WithLabelValues("hit").Inc()
 		return e.floor, e.outcome
 	}
+	ch := s.coverageFloorCache.flight.DoChan(key, func() (any, error) {
+		floor, outcome, finished := s.probeCoverageFloor(ctx, key, pair, span)
+		return coverageFloorProbeResult{floor: floor, outcome: outcome, finished: finished}, nil
+	})
+	select {
+	case res := <-ch:
+		r, _ := res.Val.(coverageFloorProbeResult)
+		// A shared probe cut short by ITS asker leaving learned nothing; an asker still here reads the floor itself.
+		if !r.finished && res.Shared && ctx.Err() == nil {
+			floor, outcome, _ := s.probeCoverageFloor(ctx, key, pair, span)
+			return floor, outcome
+		}
+		return r.floor, r.outcome
+	case <-ctx.Done():
+		return time.Time{}, coverageFloorFailed
+	}
+}
 
+// coverageFloorProbeResult is one probe's answer through the flight; finished is false when it ended on a context error.
+type coverageFloorProbeResult struct {
+	floor    time.Time
+	outcome  coverageFloorOutcome
+	finished bool
+}
+
+// probeCoverageFloor reads one floor and memoises what it learned.
+func (s *Server) probeCoverageFloor(
+	ctx context.Context, key string, pair canonical.Pair, span coverageProbeSpan,
+) (time.Time, coverageFloorOutcome, bool) {
+	now := s.coverageFloorCache.clock()
 	read := s.CoverageFloor.EarliestBucket
 	switch span {
 	case spanAliasedAsStored:
@@ -229,11 +275,11 @@ func (s *Server) coverageFloor(ctx context.Context, pair canonical.Pair, span co
 		switch {
 		case errors.Is(err, context.Canceled):
 			// The caller went away; nothing was learned, nothing to log.
-			return time.Time{}, coverageFloorFailed
+			return time.Time{}, coverageFloorFailed, false
 		case errors.Is(err, context.DeadlineExceeded):
 			s.logger.Warn("coverage-floor probe ran out of time",
 				"base", pair.Base.String(), "quote", pair.Quote.String(), "span", span.String())
-			return time.Time{}, coverageFloorFailed
+			return time.Time{}, coverageFloorFailed, false
 		}
 		// Warn, not Error: the caller loses only an advisory annotation.
 		s.logger.Warn("coverage-floor probe failed",
@@ -242,7 +288,7 @@ func (s *Server) coverageFloor(ctx context.Context, pair canonical.Pair, span co
 			outcome: coverageFloorFailed,
 			expires: now.Add(coverageFloorFailedTTL),
 		}, now)
-		return time.Time{}, coverageFloorFailed
+		return time.Time{}, coverageFloorFailed, true
 	}
 	outcome, result := coverageFloorAbsent, "absent"
 	if found {
@@ -254,7 +300,7 @@ func (s *Server) coverageFloor(ctx context.Context, pair canonical.Pair, span co
 		outcome: outcome,
 		expires: now.Add(coverageFloorTTL),
 	}, now)
-	return floor, outcome
+	return floor, outcome, true
 }
 
 // coverageFloorOf returns when served history for `set` begins, and whether known. Called only from an already-empty answer. An
@@ -268,6 +314,27 @@ func (s *Server) coverageFloorOf(ctx context.Context, set coverageSet) (time.Tim
 	probeCtx, cancel := context.WithTimeout(ctx, coverageFloorProbeTimeout)
 	defer cancel()
 
+	// Every floor the set needs is read up front, a few at a time; the fold below then reads them in the set's order.
+	type probed struct {
+		floor   time.Time
+		outcome coverageFloorOutcome
+	}
+	pairs := slices.Clone(set.direct)
+	for _, legs := range set.derived {
+		pairs = append(pairs, legs...)
+	}
+	results := make([]probed, len(pairs))
+	forEachBounded(s.logger, len(pairs), coverageFloorProbeParallel, func(i int) {
+		f, outcome := s.coverageFloor(probeCtx, pairs[i], set.span)
+		results[i] = probed{floor: f, outcome: outcome} // distinct indices
+	})
+	next := 0
+	probe := func() (time.Time, coverageFloorOutcome) {
+		r := results[next]
+		next++
+		return r.floor, r.outcome
+	}
+
 	var (
 		floor time.Time
 		known bool
@@ -277,8 +344,8 @@ func (s *Server) coverageFloorOf(ctx context.Context, set coverageSet) (time.Tim
 			floor, known = candidate, true
 		}
 	}
-	for _, pair := range set.direct {
-		f, outcome := s.coverageFloor(probeCtx, pair, set.span)
+	for range set.direct {
+		f, outcome := probe()
 		switch outcome {
 		case coverageFloorFailed:
 			return time.Time{}, false
@@ -292,8 +359,8 @@ func (s *Server) coverageFloorOf(ctx context.Context, set coverageSet) (time.Tim
 			latest   time.Time
 			complete = len(legs) > 0
 		)
-		for _, leg := range legs {
-			f, outcome := s.coverageFloor(probeCtx, leg, set.span)
+		for range legs {
+			f, outcome := probe()
 			switch outcome {
 			case coverageFloorFailed:
 				return time.Time{}, false
