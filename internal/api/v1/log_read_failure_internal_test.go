@@ -8,8 +8,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 func TestLogReadFailure_warnsOnlyForServerSideFailures(t *testing.T) {
@@ -37,6 +42,43 @@ func TestLogReadFailure_warnsOnlyForServerSideFailures(t *testing.T) {
 			s.logReadFailure(tc.ctx, tc.err, "read failed", "n", 1)
 			if got := bytes.Contains(buf.Bytes(), []byte("level=WARN")); got != tc.wantWarn {
 				t.Errorf("warn logged = %v, want %v; log: %s", got, tc.wantWarn, buf.String())
+			}
+		})
+	}
+}
+
+// A read that hangs until the client gives up arrives as a cancel; past cancelWarnAfter it must still warn, with the elapsed time.
+func TestLogReadFailure_slowRequestCancelStillWarns(t *testing.T) {
+	old := cancelWarnAfter
+	cancelWarnAfter = 10 * time.Millisecond
+	defer func() { cancelWarnAfter = old }()
+
+	for _, tc := range []struct {
+		name     string
+		sleep    time.Duration
+		wantWarn bool
+	}{
+		{"quick cancel", 0, false},
+		{"hang then cancel", 30 * time.Millisecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			s := &Server{logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /t/hang", func(_ http.ResponseWriter, r *http.Request) {
+				time.Sleep(tc.sleep)
+				s.logReadFailure(r.Context(), context.Canceled, "read failed")
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			req := httptest.NewRequest(http.MethodGet, "/t/hang", nil).WithContext(ctx)
+			obs.HTTPMetrics(obs.CaptureRoute(mux)).ServeHTTP(httptest.NewRecorder(), req)
+			out := buf.String()
+			if got := strings.Contains(out, "level=WARN"); got != tc.wantWarn {
+				t.Errorf("warn logged = %v, want %v; log: %s", got, tc.wantWarn, out)
+			}
+			if tc.wantWarn && !strings.Contains(out, "elapsed=") {
+				t.Errorf("warn must carry the elapsed time; log: %s", out)
 			}
 		})
 	}

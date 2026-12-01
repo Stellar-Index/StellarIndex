@@ -59,11 +59,11 @@ func TestObserveDerivedIndexWatermarks_ExportsEveryIndexAtZero(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, idx := range []string{
-			"sponsorship_events", "entry_index", "signer_index", "claimable_index", InvocationsWatermarkName,
+			"sponsorship_events", "entry_index", "signer_index", "claimable_index", InvocationsWatermarkName, "lending_state",
 			ContractInstanceChangesTable, ContractActiveLedgersTable,
 		} {
-			if got := testutil.CollectAndCount(obs.DerivedIndexWatermarkLedger); got != 7 {
-				t.Fatalf("%s: %d series exported, want 7", name, got)
+			if got := testutil.CollectAndCount(obs.DerivedIndexWatermarkLedger); got != 8 {
+				t.Fatalf("%s: %d series exported, want 8", name, got)
 			}
 			if got := testutil.ToFloat64(obs.DerivedIndexWatermarkLedger.WithLabelValues(idx)); got != 0 {
 				t.Errorf("%s: %s = %v, want 0", name, idx, got)

@@ -49,14 +49,19 @@ tests:
   - interval: 1m
     name: a route serving degraded 200s tickets; a mostly-healthy route does not
     input_series:
-      - series: 'stellarindex_api_flagged_responses_total{route="/v1/price",flag="degraded"}'
+      - series: 'stellarindex_api_degraded_responses_total{route="/v1/price",reason="partial_read"}'
         values: '0+1x90'
       - series: 'http_requests_total{route="/v1/price",method="GET",status="200"}'
         values: '0+2x90'
-      - series: 'stellarindex_api_flagged_responses_total{route="/v1/assets",flag="degraded"}'
+      - series: 'stellarindex_api_degraded_responses_total{route="/v1/assets",reason="check_unread"}'
         values: '0+1x90'
       - series: 'http_requests_total{route="/v1/assets",method="GET",status="200"}'
         values: '0+100x90'
+      # Every response abandoned by its client: not a failure, so quiet.
+      - series: 'stellarindex_api_degraded_responses_total{route="/v1/markets",reason="request_cancelled"}'
+        values: '0+1x90'
+      - series: 'http_requests_total{route="/v1/markets",method="GET",status="499"}'
+        values: '0+2x90'
     alert_rule_test:
       - eval_time: 20m
         alertname: stellarindex_api_degraded_responses_sustained

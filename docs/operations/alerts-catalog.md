@@ -248,7 +248,7 @@ its first link must be the rule's `runbook_url` page
 | `stellarindex_api_price_stale` | `price_staleness_seconds` per (asset, quote) | > 120 s for 5 min | ticket | [price-stale](runbooks/api.md#stellarindex_api_price_stale) |
 | `stellarindex_api_cache_miss_rate_high` | cache `miss` share of ops per (cache, op) | > 50% for 10 min on ops >= 0.1 req/s | ticket | [cache-miss-rate-high](runbooks/api.md#stellarindex_api_cache_miss_rate_high) |
 | `stellarindex_api_cache_refresh_failing` | `increase(api_cache_ops_total{result="refresh_error"}[15m])` per (cache, op) | > 0 for 30 min (callers get `flags.stale`) | ticket | [cache-miss-rate-high](runbooks/api.md#stellarindex_api_cache_refresh_failing) |
-| `stellarindex_api_degraded_responses_high` | `rate(api_flagged_responses_total{flag="degraded"}[15m]) / rate(http_requests_total[15m])` per route | > 0.5 and > 0.01/s for 30 min (200s with `flags.degraded`) | ticket | [degraded-responses-high](runbooks/api.md#stellarindex_api_degraded_responses_high) |
+| `stellarindex_api_degraded_responses_high` | `rate(api_degraded_responses_total{reason!="request_cancelled"}[15m]) / rate(http_requests_total{status!="499"}[15m])` per route | > 0.5 and > 0.01/s for 30 min (200s with `flags.degraded`) | ticket | [degraded-responses-high](runbooks/api.md#stellarindex_api_degraded_responses_high) |
 
 ## Notify (transactional-email) alerts
 
@@ -555,7 +555,7 @@ Alerts on how freezes END. A freeze holds a minimum duration, extends 30 min at 
 | `stellarindex_passkey_credential_added_burst` | `increase(passkey_credential_changes_total{change="added"}[1h])` | > 10 for 5 min (passkeys added across accounts: hijacked sessions made durable) | ticket | [passkey-credential-added-burst](runbooks/api.md#stellarindex_passkey_credential_added_burst) |
 | `stellarindex_passkey_ceremony_replay` | `increase(passkey_login_refusals_total{reason="ceremony_replay"}[1h])` | > 0 for 5 min (a finish-login ceremony was replayed) | ticket | [passkey-ceremony-replay](runbooks/api.md#stellarindex_passkey_ceremony_replay) |
 | `stellarindex_mint_scope_clamp_refused` | `increase(stellarindex_mint_scope_clamp_refused_total[1h])` per route | > 0 for 5 min (a mint asked for more than its credential holds) | ticket | [api](runbooks/api.md#stellarindex_mint_scope_clamp_refused) |
-| `stellarindex_api_degraded_responses_sustained` | `flagged_responses_total{flag="degraded"}` / `http_requests_total` per route, 15 min rate | > 10% for 30 min | ticket | [api](runbooks/api.md#stellarindex_api_degraded_responses_sustained) |
+| `stellarindex_api_degraded_responses_sustained` | `degraded_responses_total{reason!="request_cancelled"}` / `http_requests_total{status!="499"}` per route, 15 min rate | > 10% for 30 min | ticket | [api](runbooks/api.md#stellarindex_api_degraded_responses_sustained) |
 | `stellarindex_failed_auth_rate_high` | `rate(failed_auth_total{outcome="rejected"}[5m])` | > 1/s for 15 min (distributed guessing under per-IP caps) | ticket | [failed-auth-rate-high](runbooks/api.md#stellarindex_failed_auth_rate_high) |
 | `stellarindex_magic_link_token_table_growing` | `stellarindex_magic_link_token_rows` | > 10000 for 30 min | ticket | [auth-reaper-stalled](runbooks/api.md#stellarindex_magic_link_token_table_growing) |
 | `stellarindex_webhook_delivery_table_growing` | `retention_reaper_rows{reaper="webhook_delivery"}` | > 1000000 for 30 min (retention sweep outpaced by delivery fan-out) | ticket | [webhook-delivery-table-growing](runbooks/api.md#stellarindex_webhook_delivery_table_growing) |

@@ -13,6 +13,7 @@ func (r *ExplorerReader) ObserveDerivedIndexWatermarks(ctx context.Context) erro
 	var errs []error
 	for _, name := range []string{
 		sponsorshipWatermarkName, entryIndexWatermarkName, signerIndexWatermarkName, claimableIndexWatermarkName, InvocationsWatermarkName,
+		lendingStateWatermarkName,
 	} {
 		if _, err := entryWatermarkOn(ctx, r.conn, name); err != nil {
 			errs = append(errs, err)

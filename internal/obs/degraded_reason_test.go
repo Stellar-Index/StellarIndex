@@ -127,21 +127,23 @@ func TestNoteDegradedCause_healthyAndUnwiredRecordNothing(t *testing.T) {
 	}
 }
 
-func TestFlaggedResponses_clientGoneNotCountedServerDeadlineIs(t *testing.T) {
+// A cancelled request's degraded response is counted under request_cancelled (so the alert ratios can exclude it), never
+// under the cause the handler named; a server deadline keeps its named cause.
+func TestFlaggedResponses_clientGoneCountedAsRequestCancelled(t *testing.T) {
 	cases := []struct {
-		name  string
-		route string
-		ctx   func() (context.Context, context.CancelFunc)
-		want  float64
+		name       string
+		route      string
+		ctx        func() (context.Context, context.CancelFunc)
+		wantReason string
 	}{
 		{"client cancelled", "/t/client-gone", func() (context.Context, context.CancelFunc) {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			return ctx, cancel
-		}, 0},
+		}, DegradedRequestCanceled},
 		{"server deadline", "/t/server-deadline", func() (context.Context, context.CancelFunc) {
 			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-		}, 1},
+		}, DegradedCheckUnread},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,15 +156,35 @@ func TestFlaggedResponses_clientGoneNotCountedServerDeadlineIs(t *testing.T) {
 			defer cancel()
 			req := httptest.NewRequest(http.MethodGet, tc.route, nil).WithContext(ctx)
 			HTTPMetrics(CaptureRoute(mux)).ServeHTTP(httptest.NewRecorder(), req)
-			for name, got := range map[string]float64{
-				"degraded reason": testutil.ToFloat64(APIDegradedResponsesTotal.WithLabelValues(tc.route, DegradedCheckUnread)),
-				"degraded flag":   testutil.ToFloat64(APIFlaggedResponsesTotal.WithLabelValues(tc.route, "degraded")),
-				"stale flag":      testutil.ToFloat64(APIFlaggedResponsesTotal.WithLabelValues(tc.route, "stale")),
-			} {
-				if got != tc.want {
-					t.Errorf("%s = %v, want %v", name, got, tc.want)
+			for _, reason := range []string{DegradedCheckUnread, DegradedRequestCanceled} {
+				want := 0.0
+				if reason == tc.wantReason {
+					want = 1
+				}
+				if got := testutil.ToFloat64(APIDegradedResponsesTotal.WithLabelValues(tc.route, reason)); got != want {
+					t.Errorf("reason %s = %v, want %v", reason, got, want)
 				}
 			}
+			if got := testutil.ToFloat64(APIFlaggedResponsesTotal.WithLabelValues(tc.route, "degraded")); got != 1 {
+				t.Errorf("degraded flag = %v, want 1 (sum of reasons must equal it)", got)
+			}
 		})
+	}
+}
+
+func TestRequestElapsed(t *testing.T) {
+	if _, ok := RequestElapsed(context.Background()); ok {
+		t.Fatal("no recorder must report unknown")
+	}
+	var got time.Duration
+	var ok bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /t/elapsed", func(_ http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		got, ok = RequestElapsed(r.Context())
+	})
+	HTTPMetrics(CaptureRoute(mux)).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/t/elapsed", nil))
+	if !ok || got < 20*time.Millisecond {
+		t.Errorf("elapsed = %v ok=%v, want >= 20ms", got, ok)
 	}
 }
