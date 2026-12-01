@@ -57,7 +57,7 @@ func HistoryFromBlend(recs []frankfurter.Rate, policies []SourcePolicy) []Histor
 			if !BlendHistoryTicker(f.policies[t]) {
 				continue
 			}
-			if r, err := f.resolve(t, d, true); err == nil {
+			if r, err := f.resolve(t, d, resolveProviderNewest); err == nil {
 				out = append(out, HistoryRow{Date: d, Ticker: t, Rate: r.RateString(), Source: HistoricalSource})
 			}
 		}

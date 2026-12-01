@@ -2,12 +2,14 @@ package forex
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
+	"github.com/Stellar-Index/StellarIndex/internal/sources/external/frankfurter"
 )
 
 // carryProvider is a daily provider whose window is set directly: the newest value date is partial, as it is just after UTC
@@ -73,6 +75,77 @@ func TestFrankfurterProvider_LatestCarriesTheNewestPublishedBlendCell(t *testing
 	resolved, unresolved, err := p.LatestResolved(context.Background())
 	if err != nil || resolved["TJS"].RateString() != "9.2668" || len(unresolved) != 1 {
 		t.Errorf("LatestResolved: TJS %q, unresolved %q, err %v; want TJS carried and UAH alone unresolved", resolved["TJS"].RateString(), unresolved, err)
+	}
+}
+
+// TestFrankfurterProvider_BlendCarryStopsAtFiveDays: a cell five days before the value date still answers; six days is withheld.
+func TestFrankfurterProvider_BlendCarryStopsAtFiveDays(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	p := carryProvider(t, now)
+	if r, err := p.resolve("UAH", "2026-11-30", resolveLive); err != nil || r.RateString() != "41.9" || r.ValueDate != "2026-11-25" {
+		t.Errorf("five days: %+v %v, want the 25th's 41.9 stamped with its date", r, err)
+	}
+	if _, err := p.resolve("UAH", "2026-12-01", resolveLive); err == nil {
+		t.Error("six days: resolved, want withheld")
+	}
+}
+
+// TestHistoryFromBlend_NoCarry: the history backfill writes a blend ticker only on the dates the blend published it; a date that
+// exists for other tickers gets no row carrying an earlier cell.
+func TestHistoryFromBlend_NoCarry(t *testing.T) {
+	from := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
+	policies := []SourcePolicy{
+		{Ticker: "GBP", Kind: PolicyBlend, EffectiveFrom: from, Citation: testCitation},
+		{Ticker: "TJS", Kind: PolicyBlend, EffectiveFrom: from, Citation: testCitation},
+	}
+	recs := []frankfurter.Rate{
+		{Date: "2026-11-29", Base: "USD", Quote: "GBP", Rate: "0.75"},
+		{Date: "2026-11-29", Base: "USD", Quote: "TJS", Rate: "9.25"},
+		{Date: "2026-11-30", Base: "USD", Quote: "GBP", Rate: "0.76"},
+	}
+	var got []string
+	for _, r := range HistoryFromBlend(recs, policies) {
+		got = append(got, r.Date+" "+r.Ticker+" "+r.Rate)
+	}
+	want := []string{"2026-11-29 GBP 0.75", "2026-11-29 TJS 9.25", "2026-11-30 GBP 0.76"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("history rows %q, want %q", got, want)
+	}
+}
+
+// TestWorker_RefreshStampsTheDailyPrimarysValueDates: a refresh through the daily primary stamps a carried rate with its own
+// value date and writes its fx_quotes row on that date; the same rates from another source are stamped with the publication.
+func TestWorker_RefreshStampsTheDailyPrimarysValueDates(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	writer := &captureWriter{}
+	w := &Worker{
+		primary: carryProvider(t, now), cache: NewCache(), writer: writer, logger: discardLogger(),
+		guards: map[string]*rateGuard{}, now: func() time.Time { return now },
+	}
+	w.refreshOnce(context.Background())
+	snap := w.cache.Latest()
+	if snap == nil {
+		t.Fatal("no snapshot installed")
+	}
+	for _, c := range snap.Currencies {
+		if c.Ticker == "TJS" && !c.UpdateAt.Equal(now.AddDate(0, 0, -1)) {
+			t.Errorf("TJS UpdateAt = %v, want its 30 Nov value date", c.UpdateAt)
+		}
+	}
+	var buckets []string
+	for _, b := range writer.batches {
+		for _, q := range b {
+			if q.Ticker == "TJS" && q.RateUSD == 9.2668 {
+				buckets = append(buckets, q.Bucket.Format(time.DateOnly))
+			}
+		}
+	}
+	// the current row and the history bar for the same date
+	if len(buckets) == 0 || strings.Trim(strings.ReplaceAll(strings.Join(buckets, ","), "2026-11-30", ""), ",") != "" {
+		t.Errorf("TJS rows at 9.2668 on %q, want them on 2026-11-30 only", buckets)
+	}
+	if _, ok := PrimaryProvider(massiveProvider{}).(valueDater); ok {
+		t.Error("the hourly provider claims per-rate value dates")
 	}
 }
 

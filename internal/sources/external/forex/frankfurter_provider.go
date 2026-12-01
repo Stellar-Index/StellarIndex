@@ -150,17 +150,17 @@ func (f *FrankfurterProvider) LatestResolved(ctx context.Context) (map[string]Re
 	if len(dates) == 0 {
 		return nil, nil, errors.New("frankfurter: no blended rates in the window")
 	}
-	out, unresolved := f.resolvedAt(dates[len(dates)-1], true)
+	out, unresolved := f.resolvedAt(dates[len(dates)-1], resolveLive)
 	return out, unresolved, nil
 }
 
 // resolvedAt resolves every policy ticker at value date d; unresolved lists the non-withheld ones that got no rate, each as
 // "TICKER: reason".
-func (f *FrankfurterProvider) resolvedAt(d string, latest bool) (map[string]Resolved, []string) {
+func (f *FrankfurterProvider) resolvedAt(d string, mode resolveMode) (map[string]Resolved, []string) {
 	out := map[string]Resolved{}
 	var unresolved []string
 	for ticker, p := range f.policies {
-		r, err := f.resolve(ticker, d, latest)
+		r, err := f.resolve(ticker, d, mode)
 		if err != nil {
 			if p.Kind != PolicyWithhold {
 				unresolved = append(unresolved, ticker+": "+strings.TrimPrefix(err.Error(), ticker+": "))
@@ -188,10 +188,15 @@ func (f *FrankfurterProvider) HistoricalUSDRates(ctx context.Context, date strin
 // publishedAt for a rate carried from an earlier date.
 func (f *FrankfurterProvider) LatestValueDates() map[string]time.Time { return f.latestDates }
 
-// ratesAt is the tip map for value date d; latest lets a provider series answer with its newest observation on or before d.
+// ratesAt is the tip map for value date d: with latest, the live view ([resolveLive]) that also records value dates and the
+// unresolved gauge; without, d's own cells.
 func (f *FrankfurterProvider) ratesAt(d string, latest bool) (map[string]float64, time.Time, error) {
 	out := map[string]float64{}
-	resolved, unresolved := f.resolvedAt(d, latest)
+	mode := resolveAtDate
+	if latest {
+		mode = resolveLive
+	}
+	resolved, unresolved := f.resolvedAt(d, mode)
 	texts, dates := map[string]string{}, map[string]time.Time{}
 	for ticker, r := range resolved {
 		if v, err := strconv.ParseFloat(r.RateString(), 64); err == nil {
@@ -216,20 +221,32 @@ func (f *FrankfurterProvider) ratesAt(d string, latest bool) (map[string]float64
 	return out, day.UTC(), nil
 }
 
-// resolve applies the ticker's policy to value date d and stamps the value date its cells are for. Without latest every cell is
-// d's own; with latest a provider series answers with its newest observation on or before d, and a blend ticker with its newest
-// published cell on or before d, so a partial newest date leaves it on its last full value; a cross peg takes its anchor's date.
-func (f *FrankfurterProvider) resolve(ticker, d string, latest bool) (Resolved, error) {
+// resolveMode selects which cells answer for value date d.
+type resolveMode int
+
+const (
+	// resolveAtDate reads only d's own cells: the fixing bars and the tip map of a past date.
+	resolveAtDate resolveMode = iota
+	// resolveProviderNewest lets a provider series answer with its newest observation on or before d: the history backfill.
+	resolveProviderNewest
+	// resolveLive also lets a blend ticker answer with its newest published cell on or before d, so a partial newest date leaves
+	// it on its last published value: the live tip only.
+	resolveLive
+)
+
+// resolve applies the ticker's policy to value date d under mode and stamps the value date its cells are for; a cross peg
+// takes its anchor's.
+func (f *FrankfurterProvider) resolve(ticker, d string, mode resolveMode) (Resolved, error) {
 	p, ok := f.policies[ticker]
 	if !ok {
 		return Resolved{}, errWithheld
 	}
-	cells, asOf, ok := f.cellsFor(p, d, latest)
+	cells, asOf, ok := f.cellsFor(p, d, mode)
 	if !ok {
 		return Resolved{}, fmt.Errorf("%s: %w", ticker, errProviderStale)
 	}
 	r, err := Resolve(p, cells, func(anchor string) (Resolved, error) {
-		a, err := f.resolve(anchor, d, latest)
+		a, err := f.resolve(anchor, d, mode)
 		asOf = a.ValueDate
 		return a, err
 	})
@@ -242,10 +259,10 @@ func (f *FrankfurterProvider) resolve(ticker, d string, latest bool) (Resolved, 
 
 // cellsFor is the cells p resolves from at value date d and the date they are for; false when p's provider series has nothing
 // within [providerStaleAfter]. A blend ticker with no cell that recent keeps d's (empty) cells, so it is withheld as before.
-func (f *FrankfurterProvider) cellsFor(p SourcePolicy, d string, latest bool) (Cells, string, bool) {
+func (f *FrankfurterProvider) cellsFor(p SourcePolicy, d string, mode resolveMode) (Cells, string, bool) {
 	cells := Cells{Blend: f.blend[d], Provider: map[string]map[string]string{}}
 	switch {
-	case p.Kind == PolicyProvider && !latest:
+	case p.Kind == PolicyProvider && mode == resolveAtDate:
 		cells.Provider[p.ProviderKey] = f.prov[p.ProviderKey][d]
 	case p.Kind == PolicyProvider:
 		date, series, ok := f.providerLatest(p.ProviderKey, d)
@@ -254,7 +271,7 @@ func (f *FrankfurterProvider) cellsFor(p SourcePolicy, d string, latest bool) (C
 		}
 		cells.Provider[p.ProviderKey] = series
 		return cells, date, true
-	case p.Kind == PolicyBlend && latest:
+	case p.Kind == PolicyBlend && mode == resolveLive:
 		if date, ok := f.blendLatest(p.Ticker, d); ok {
 			cells.Blend = f.blend[date]
 			return cells, date, true

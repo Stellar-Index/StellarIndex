@@ -55,7 +55,7 @@ func (f *FrankfurterProvider) dailyBars(ticker string, now time.Time) []dailyBar
 	}
 	var out []dailyBar
 	for _, d := range f.scheduleDates(p, now) {
-		r, err := f.resolve(ticker, d, false)
+		r, err := f.resolve(ticker, d, resolveAtDate)
 		if err != nil {
 			continue
 		}
