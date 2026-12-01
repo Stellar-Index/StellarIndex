@@ -442,6 +442,9 @@ func (s *Server) buildIngestionSnapshot(ctx context.Context) IngestionDiagnostic
 	s.overlaySourceCoverageV2(ctx, &out.BackfillCoverage)
 	s.overlayCompleteness(ctx, &out.BackfillCoverage)
 	out.asOf = time.Now()
+	if s.snapshotClock != nil {
+		out.asOf = s.snapshotClock()
+	}
 	s.overlayLiveLag(ctx, out.BackfillCoverage, out.cursors, out.asOf)
 	if len(out.BackfillCoverage) > 0 {
 		// Stamp request time, not the possibly stale trades-scan cache time.

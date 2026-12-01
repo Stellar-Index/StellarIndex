@@ -14,15 +14,25 @@ describe('liveLagNowSeconds', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('reads the served lag unchanged within one refresh interval', () => {
-    expect(liveLagNowSeconds(4, builtAgo(0), false)).toBe(4);
-    expect(liveLagNowSeconds(4, builtAgo(10), false)).toBe(4);
-    expect(liveLagNowSeconds(4, builtAgo(15), false)).toBe(4);
+  it('reads the served lag unchanged within the serving delays (45 s)', () => {
+    for (const age of [0, 20, 44, 45]) {
+      expect(liveLagNowSeconds(10, builtAgo(age), false)).toBe(10);
+    }
   });
 
-  it('adds only the age beyond one refresh interval', () => {
-    expect(liveLagNowSeconds(4, builtAgo(20), false)).toBe(9);
-    expect(liveLagNowSeconds(4, builtAgo(600), false)).toBe(4 + 585);
+  it('never lets a healthy served lag cross the 15 s yellow line within the grace', () => {
+    for (const served of [3, 10]) {
+      for (let age = 0; age <= 45; age += 5) {
+        expect(liveLagNowSeconds(served, builtAgo(age), false)).toBeLessThan(
+          15,
+        );
+      }
+    }
+  });
+
+  it('adds only the age beyond the grace', () => {
+    expect(liveLagNowSeconds(10, builtAgo(60), false)).toBe(25);
+    expect(liveLagNowSeconds(10, builtAgo(600), false)).toBe(10 + 555);
   });
 
   it('is never negative or fractional for a build time ahead of the clock', () => {
@@ -63,8 +73,8 @@ describe('LiveLagCell', () => {
     expect(cell(60).className).toMatch(/text-bad-700/);
   });
 
-  it('names the snapshot age in the title only once it exceeds one refresh interval', () => {
-    expect(cell(4, 10).title).not.toMatch(/As of/);
+  it('names the snapshot age in the title only once it exceeds the grace', () => {
+    expect(cell(4, 44).title).not.toMatch(/As of/);
     cleanup();
     expect(cell(4, 600).title).toMatch(/As of 10m ago\./);
   });

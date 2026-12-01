@@ -355,7 +355,9 @@ type Server struct {
 	// ingestionSnapshot caches IngestionDiagnostics (refreshed ~15s by
 	// [Server.StartIngestionSnapshotRefresh]); nil before the first refresh, then built inline.
 	ingestionSnapshot atomic.Pointer[ingestionSnapshotEntry]
-	mux               *http.ServeMux
+	// snapshotClock stamps the ingestion snapshot's as_of; nil means time.Now. Tests inject a fixed instant.
+	snapshotClock func() time.Time
+	mux           *http.ServeMux
 	// publicRoutes records every route mounted via handlePublic; Handler
 	// wires its Mark middleware outside Auth.
 	publicRoutes *middleware.PublicRoutes

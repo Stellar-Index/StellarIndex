@@ -120,10 +120,17 @@ export function VerifiedCell(s: VerifiedState) {
   );
 }
 
-// The page refreshes the snapshot every INGESTION_POLL_MS, so a snapshot up to
-// one interval old is the current reading, not a missed refresh.
+// The page polls the snapshot every INGESTION_POLL_MS.
 export const INGESTION_POLL_MS = 15_000;
-const SNAPSHOT_GRACE_S = INGESTION_POLL_MS / 1000;
+// Mirrors ingestionSnapshotCadence in internal/api/v1/diagnostics_ingestion.go.
+const SNAPSHOT_REFRESH_MS = 15_000;
+// Mirrors the s-maxage of the endpoint's Cache-Control header.
+const SNAPSHOT_CACHE_MS = 15_000;
+// A snapshot is legitimately this old when rendered (refresh + shared cache +
+// poll), so within it the served lag stands as a timestamped measurement;
+// only age beyond it counts as a missed refresh.
+const SNAPSHOT_GRACE_S =
+  (SNAPSHOT_REFRESH_MS + SNAPSHOT_CACHE_MS + INGESTION_POLL_MS) / 1000;
 
 // liveLagSnapshotAgeSeconds is how old the snapshot is; null when its build
 // time is unknown.
