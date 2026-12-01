@@ -16,9 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
@@ -54,6 +57,12 @@ type DecimalsResolver interface {
 	TokenDecimals(ctx context.Context, contractID string) (uint32, bool, error)
 }
 
+// VolumeReader reads an asset's trailing-24h USD trading volume as an exact decimal string; unpriced reports a trade in the window
+// with no USD valuation, so the figure is a lower bound.
+type VolumeReader interface {
+	SorobanVolume24hUSDForAsset(ctx context.Context, assetKey string) (usd string, unpriced bool, err error)
+}
+
 // DecimalsAssetWriter persists a CONFIRMED non-7 decimals() so the API can normalize prices via aggregate.AdjustPrice; with a nil Writer the metric and log still fire but those pairs serve an uncorrected raw ratio.
 type DecimalsAssetWriter interface {
 	UpsertNonstandardDecimalsAsset(ctx context.Context, asset string, decimals uint32, source string) error
@@ -68,7 +77,10 @@ type DecimalsAssetReconciler interface {
 
 // Compile-time proof the production store satisfies the reconcile seam, so the type assertion in
 // New cannot quietly disarm the lockstep.
-var _ DecimalsAssetReconciler = (*timescale.Store)(nil)
+var (
+	_ DecimalsAssetReconciler = (*timescale.Store)(nil)
+	_ VolumeReader            = (*timescale.Store)(nil)
+)
 
 // Guard periodically sweeps recently-DEX-traded Soroban tokens and raises obs.DEXTradeNonstandardDecimalsTotal for a confirmed non-7 decimals(); it never alarms on a resolution error or non-derivable declaration.
 type Guard struct {
@@ -80,6 +92,9 @@ type Guard struct {
 	reconciler DecimalsAssetReconciler
 	window     time.Duration
 	logger     *slog.Logger
+	// volume and materialFloor decide which unresolved assets are material; nil volume makes every one material.
+	volume        VolumeReader
+	materialFloor *big.Rat
 
 	backfillWindow   time.Duration
 	backfillThrottle time.Duration
@@ -101,8 +116,12 @@ type Guard struct {
 	// unresolved holds enumerated assets whose decimals() the lake could not derive: priced on the
 	// 7-decimals assumption, not on a reading.
 	unresolved map[string]struct{}
-	// published is the unresolved set as last exported, so a member that left has its series removed.
-	published map[string]struct{}
+	// tracked holds, per unresolved asset, when it was last enumerated and how long it stays material.
+	tracked map[string]*unresolvedState
+	// now is the clock; tests inject one.
+	now func() time.Time
+	// unresolvedSeries and materialSeries are the per-asset gauges as last exported.
+	unresolvedSeries, materialSeries assetSeries
 	// seeded holds every asset with a persisted row: an operator or the guard already ruled on it,
 	// so an underivable reading for it is not counted as unresolved.
 	seeded map[string]struct{}
@@ -131,6 +150,11 @@ type Options struct {
 	BackfillWindow time.Duration
 	// BackfillThrottle paces Backfill's per-asset lookups; zero => DefaultBackfillThrottle.
 	BackfillThrottle time.Duration
+	// Volume reads an unresolved asset's trailing trading; nil counts every unresolved asset as material.
+	Volume VolumeReader
+	// MaterialVolumeUSD is the trailing-24h USD volume at which an unresolved asset is material: the price serve floor.
+	// Nil means any valued trade.
+	MaterialVolumeUSD *big.Rat
 }
 
 // resolveReconciler returns w as a DecimalsAssetReconciler when it is one. A non-nil Writer that
@@ -166,6 +190,10 @@ func New(reader TradeReader, resolver DecimalsResolver, opts Options) *Guard {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	floor := new(big.Rat)
+	if opts.MaterialVolumeUSD != nil {
+		floor.Set(opts.MaterialVolumeUSD)
+	}
 	return &Guard{
 		reader:           reader,
 		resolver:         resolver,
@@ -176,12 +204,17 @@ func New(reader TradeReader, resolver DecimalsResolver, opts Options) *Guard {
 		backfillThrottle: backfillThrottle,
 		reenumerateEvery: DefaultReenumerateInterval,
 		logger:           logger,
+		volume:           opts.Volume,
+		materialFloor:    floor,
 		resolved:         make(map[string]uint32),
 		alarmed:          make(map[string]struct{}),
 		persisted:        make(map[string]struct{}),
 		pending:          make(map[string]pendingWrite),
 		unresolved:       make(map[string]struct{}),
-		published:        make(map[string]struct{}),
+		tracked:          make(map[string]*unresolvedState),
+		now:              time.Now,
+		unresolvedSeries: newAssetSeries(obs.DecimalsGuardUnresolvedAsset),
+		materialSeries:   newAssetSeries(obs.DecimalsGuardUnresolvedAssetMaterial),
 	}
 }
 
@@ -246,6 +279,7 @@ func (g *Guard) Sweep(ctx context.Context) error {
 		}
 		g.report(ctx, ref, decimals)
 	}
+	g.refreshMaterial(ctx, refs)
 	g.publishGauges()
 	if tally.failed > 0 && tally.failed == tally.reads {
 		return fmt.Errorf("decimals-guard: all %d lake decimals reads failed", tally.reads)
@@ -285,6 +319,7 @@ func (g *Guard) Backfill(ctx context.Context) error {
 		g.report(ctx, ref, decimals)
 	}
 
+	g.refreshMaterial(ctx, refs)
 	unresolved := g.publishGauges()
 	g.logger.Info("decimals-guard: backfill complete",
 		"window", g.backfillWindow, "scanned_pairs", len(refs), "confirmed_offenders", confirmed,
@@ -299,24 +334,154 @@ func (g *Guard) Backfill(ctx context.Context) error {
 func (g *Guard) publishGauges() (unresolved int) {
 	g.mu.Lock()
 	pending, unresolved := len(g.pending), len(g.unresolved)
-	var left []string
-	for asset := range g.published {
-		if _, still := g.unresolved[asset]; !still {
-			left = append(left, asset)
-			delete(g.published, asset)
+	now := g.now()
+	material := make(map[string]struct{})
+	for asset := range g.unresolved {
+		if st := g.tracked[asset]; st != nil && st.material(now) {
+			material[asset] = struct{}{}
 		}
 	}
-	for asset := range g.unresolved {
-		g.published[asset] = struct{}{}
-		obs.DecimalsGuardUnresolvedAsset.WithLabelValues(asset).Set(1)
-	}
+	g.unresolvedSeries.export(g.unresolved)
+	g.materialSeries.export(material)
 	g.mu.Unlock()
-	for _, asset := range left {
-		obs.DecimalsGuardUnresolvedAsset.DeleteLabelValues(asset)
-	}
 	obs.DecimalsGuardPendingWrites.Set(float64(pending))
 	obs.DecimalsGuardUnresolvedAssets.Set(float64(unresolved))
 	return unresolved
+}
+
+// assetSeries is one per-asset gauge and the members it last exported, so a member that left has its series removed.
+type assetSeries struct {
+	vec       *prometheus.GaugeVec
+	published map[string]struct{}
+}
+
+func newAssetSeries(vec *prometheus.GaugeVec) assetSeries {
+	return assetSeries{vec: vec, published: make(map[string]struct{})}
+}
+
+// export sets each member of want to 1 and removes the series of every earlier member that left.
+func (s *assetSeries) export(want map[string]struct{}) {
+	for asset := range s.published {
+		if _, still := want[asset]; !still {
+			delete(s.published, asset)
+			s.vec.DeleteLabelValues(asset)
+		}
+	}
+	for asset := range want {
+		s.published[asset] = struct{}{}
+		s.vec.WithLabelValues(asset).Set(1)
+	}
+}
+
+// volumeReadTimeout bounds one trailing-volume read, so a slow Postgres cannot stall the sweep.
+const volumeReadTimeout = 5 * time.Second
+
+// materialHold keeps an asset material for a day after the last read that found it so: a volume oscillating around the floor
+// would otherwise reset the alert's `for:` on every dip and never ticket.
+const materialHold = 24 * time.Hour
+
+// unresolvedIdle drops an unresolved asset no enumeration has returned for this long; if it trades again it re-enters as new.
+const unresolvedIdle = 24 * time.Hour
+
+// unresolvedState is one unresolved asset's materiality bookkeeping. read=false until a volume read succeeds, and an unread
+// asset counts as material: an unknown exposure tickets rather than hides.
+type unresolvedState struct {
+	lastSeen      time.Time
+	materialUntil time.Time
+	read          bool
+}
+
+func (s *unresolvedState) material(now time.Time) bool {
+	return !s.read || now.Before(s.materialUntil)
+}
+
+// track records that an enumeration returned asset as unresolved. Caller holds g.mu.
+func (g *Guard) track(asset string) {
+	st, ok := g.tracked[asset]
+	if !ok {
+		st = &unresolvedState{}
+		g.tracked[asset] = st
+	}
+	st.lastSeen = g.now()
+}
+
+// untrack removes an asset from the unresolved set and its bookkeeping. Caller holds g.mu.
+func (g *Guard) untrack(asset string) {
+	delete(g.unresolved, asset)
+	delete(g.tracked, asset)
+}
+
+// refreshMaterial prunes idle unresolved assets, then re-reads the trailing trading of those this pass enumerated plus any still
+// unread or inside their hold; an asset outside all three keeps its expired verdict without a query. A failed read changes nothing.
+func (g *Guard) refreshMaterial(ctx context.Context, refs []timescale.SorobanDEXTradeRef) {
+	now := g.now()
+	seen := make(map[string]struct{}, len(refs))
+	for _, ref := range refs {
+		seen[ref.Asset] = struct{}{}
+	}
+	g.mu.Lock()
+	var assets []string
+	for asset := range g.unresolved {
+		_, enumerated := seen[asset]
+		if enumerated {
+			g.track(asset)
+		}
+		st := g.tracked[asset]
+		if now.Sub(st.lastSeen) > unresolvedIdle {
+			g.untrack(asset)
+			continue
+		}
+		if enumerated || st.material(now) {
+			assets = append(assets, asset)
+		}
+	}
+	g.mu.Unlock()
+
+	for _, asset := range assets {
+		material, err := g.readMaterial(ctx, asset)
+		if err != nil {
+			g.logger.Debug("decimals-guard: trailing volume read failed; keeping the last verdict", "asset", asset, "err", err)
+			continue
+		}
+		g.mu.Lock()
+		if st := g.tracked[asset]; st != nil {
+			st.read = true
+			if material {
+				st.materialUntil = now.Add(materialHold)
+			}
+		}
+		g.mu.Unlock()
+	}
+}
+
+// readMaterial reads one asset's trailing volume and applies [IsMaterial].
+func (g *Guard) readMaterial(ctx context.Context, asset string) (bool, error) {
+	if g.volume == nil {
+		return true, nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, volumeReadTimeout)
+	defer cancel()
+	usd, unpriced, err := g.volume.SorobanVolume24hUSDForAsset(rctx, asset)
+	if err != nil {
+		return false, err
+	}
+	return IsMaterial(usd, unpriced, g.materialFloor), nil
+}
+
+// IsMaterial reports whether an unresolved asset's trailing trading warrants a ticket: a valued volume at or above floor, or any
+// trade that could not be valued (its size is unknown). An unparseable volume counts as unvalued. Compared in big.Rat (ADR-0003).
+func IsMaterial(volumeUSD string, unpriced bool, floor *big.Rat) bool {
+	if unpriced {
+		return true
+	}
+	v, ok := new(big.Rat).SetString(volumeUSD)
+	if !ok {
+		return true
+	}
+	if floor == nil {
+		floor = new(big.Rat)
+	}
+	return v.Sign() > 0 && v.Cmp(floor) >= 0
 }
 
 // isCached reports whether asset's decimals() is in the resolved cache, so Backfill skips
@@ -354,6 +519,7 @@ func (g *Guard) classify(ctx context.Context, asset string, tally *passTally) (d
 		_, seeded := g.seeded[asset]
 		if !seeded {
 			g.unresolved[asset] = struct{}{}
+			g.track(asset)
 		}
 		g.mu.Unlock()
 		if !known && !seeded {
@@ -513,7 +679,7 @@ func (g *Guard) markSeeded(rows []timescale.NonstandardDecimalsAsset) {
 	g.mu.Lock()
 	for _, row := range rows {
 		seeded[row.Asset] = struct{}{}
-		delete(g.unresolved, row.Asset)
+		g.untrack(row.Asset)
 	}
 	g.seeded = seeded
 	g.mu.Unlock()
@@ -523,7 +689,7 @@ func (g *Guard) markSeeded(rows []timescale.NonstandardDecimalsAsset) {
 func (g *Guard) remember(asset string, decimals uint32) {
 	g.mu.Lock()
 	g.resolved[asset] = decimals
-	delete(g.unresolved, asset)
+	g.untrack(asset)
 	g.mu.Unlock()
 }
 

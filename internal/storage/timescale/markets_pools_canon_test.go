@@ -166,6 +166,18 @@ func TestBuildPoolsQuery_UnsetSourcesBindsEmptyArray(t *testing.T) {
 	}
 }
 
+// PoolsLimitAll binds LIMIT NULL (no limit); a page binds limit+1, the extra row signalling a next page.
+func TestBuildPoolsQuery_LimitAllBindsNullLimit(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	if _, args := buildPoolsQuery(since, PoolsFilter{}, "", PoolsLimitAll, MarketsOrderVolume24hDesc); args[2] != nil {
+		t.Errorf("$3 = %#v for PoolsLimitAll, want nil (LIMIT NULL)", args[2])
+	}
+	if _, args := buildPoolsQuery(since, PoolsFilter{}, "", 100, MarketsOrderVolume24hDesc); args[2] != 101 {
+		t.Errorf("$3 = %#v for limit 100, want 101", args[2])
+	}
+}
+
 // The raw prefilter is exact only if every SAC spelling that folds into an asset is in that asset's alias bind.
 func TestBuildPoolsQuery_RawPrefilterCoversFoldedSpellings(t *testing.T) {
 	t.Parallel()

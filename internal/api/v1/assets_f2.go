@@ -59,7 +59,7 @@ type SorobanVolumeReader interface {
 func (s *Server) contractSupplySnapshot(ctx context.Context, contractID string) (snap supply.Supply, floor, ok, unread bool) {
 	sctx, cancel := context.WithTimeout(ctx, tokenMetadataReadTimeout)
 	defer cancel()
-	figure, basis, floor, ok, unread := s.contractSupplyReadingChecked(sctx, contractID)
+	figure, basis, floor, ok, unread := s.contractSupplyReadingChecked(sctx, contractID, 0)
 	if !ok {
 		return supply.Supply{}, false, false, unread
 	}
