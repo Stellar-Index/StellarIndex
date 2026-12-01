@@ -2648,7 +2648,7 @@ func prewarmLight(
 	prewarmNetworkStats(mkCtx, logger, networkStats)
 }
 
-// prewarmPools warms the unfiltered /v1/pools head slot. It is split out so a test can assert the
+// prewarmPools warms the DEX-wide /v1/pools snapshot, which also serves every ?asset= first page. It is split out so a test can assert the
 // key without the other readers. The arguments must byte-match handlePools: the registry DEX
 // source set (not nil), an empty cursor and MarketsOrderVolume24hDesc.
 func prewarmPools(ctx context.Context, logger *slog.Logger, markets *v1.CachedMarketsReader) {

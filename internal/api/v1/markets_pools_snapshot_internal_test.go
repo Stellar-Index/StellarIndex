@@ -1,0 +1,215 @@
+package v1
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"sort"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
+)
+
+const (
+	snapUSDC = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+	snapAQUA = "AQUA-GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA"
+	snapZero = "ZERO-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+)
+
+// orderedPoolsReader serves a fixed listing in the store's volume order (volume desc, null as 0, then source|base|quote asc) and
+// applies the store's filters: a sources set, and an asset matching either leg in its alias forms. AllPools blocks on gate when set.
+type orderedPoolsReader struct {
+	fakeMarketsReader
+	rows  []Pool
+	calls atomic.Int64
+	gate  chan struct{}
+}
+
+func newOrderedPoolsReader() *orderedPoolsReader {
+	vol := func(s string) *string { return &s }
+	rows := []Pool{
+		{Source: "sdex", Base: "native", Quote: snapUSDC, Volume24hUSD: vol("100"), TradeCount24h: 9},
+		{Source: "soroswap", Base: "native", Quote: snapUSDC, Volume24hUSD: vol("100"), VolumeLowerBound: true},
+		{Source: "aquarius", Base: "native", Quote: snapUSDC, Volume24hUSD: vol("100"), LastPrice: vol("0.1")},
+		{Source: "sdex", Base: snapAQUA, Quote: "native", Volume24hUSD: vol("50")},
+		{Source: "soroswap", Base: snapAQUA, Quote: snapUSDC, Volume24hUSD: vol("50")},
+		{Source: "comet", Base: "crypto:XLM", Quote: snapUSDC, Volume24hUSD: vol("7")},
+		{Source: "phoenix", Base: snapAQUA, Quote: "native"},
+		{Source: "sdex", Base: snapAQUA, Quote: snapUSDC},
+	}
+	for i := range 6 {
+		rows = append(rows, Pool{Source: "sdex", Base: fmt.Sprintf("T%02d-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", i), Quote: "native", Volume24hUSD: vol("3")})
+	}
+	num := func(p Pool) int {
+		if p.Volume24hUSD == nil {
+			return 0
+		}
+		n, _ := strconv.Atoi(*p.Volume24hUSD)
+		return n
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if a, b := num(rows[i]), num(rows[j]); a != b {
+			return a > b
+		}
+		return rows[i].Source+"|"+rows[i].Base+"|"+rows[i].Quote < rows[j].Source+"|"+rows[j].Base+"|"+rows[j].Quote
+	})
+	return &orderedPoolsReader{rows: rows}
+}
+
+func (r *orderedPoolsReader) AllPools(ctx context.Context, filter timescale.PoolsFilter, _ string, limit int, order timescale.MarketsOrder) ([]Pool, string, error) {
+	r.calls.Add(1)
+	if r.gate != nil {
+		select {
+		case <-r.gate:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	var forms []string
+	if filter.Asset != "" {
+		a, err := canonical.ParseAsset(filter.Asset)
+		if err != nil {
+			return nil, "", err
+		}
+		forms = canonical.AssetAliasStrings(a)
+	}
+	out := []Pool{}
+	for _, p := range r.rows {
+		if len(filter.Sources) > 0 && !slices.Contains(filter.Sources, p.Source) {
+			continue
+		}
+		if forms != nil && !slices.Contains(forms, p.Base) && !slices.Contains(forms, p.Quote) {
+			continue
+		}
+		if limit != timescale.PoolsLimitAll && len(out) == limit {
+			last := out[limit-1]
+			return out, timescale.PageCursor(order, last.Source+"|"+last.Base+"|"+last.Quote, last.Volume24hUSD), nil
+		}
+		out = append(out, p)
+	}
+	return out, "", nil
+}
+
+var snapshotAssets = []string{"native", canonical.NativeSACContractID(), "crypto:XLM", snapUSDC, snapAQUA, snapZero, ""}
+
+// A per-asset page cut from the DEX-wide snapshot is exactly the store's filtered page: same rows, order (ties included), fields,
+// next cursor and flags, for every alias of XLM and for an asset with no pools.
+func TestPoolsSnapshot_MatchesFilteredListing(t *testing.T) {
+	ctx := context.Background()
+	order := timescale.MarketsOrderVolume24hDesc
+	direct := newOrderedPoolsReader()
+	up := newOrderedPoolsReader()
+	c := NewCachedMarketsReader(up, time.Minute)
+	sources := DexSourceNames()
+	nonEmpty := 0
+	for _, asset := range snapshotAssets {
+		for _, limit := range []int{1, 2, 3, 4, 5, 13, 100, 500} {
+			filter := timescale.PoolsFilter{Sources: sources, Asset: asset}
+			got, gotNext, _, stale, err := c.AllPoolsStale(ctx, filter, "", limit, order)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantNext, _ := direct.AllPools(ctx, filter, "", limit, order)
+			if !reflect.DeepEqual(got, want) || gotNext != wantNext || stale {
+				t.Errorf("asset=%q limit=%d: got %+v next %q stale %v, want %+v next %q", asset, limit, got, gotNext, stale, want, wantNext)
+			}
+			nonEmpty += len(got)
+		}
+	}
+	if nonEmpty == 0 {
+		t.Fatal("every page was empty; the comparison is vacuous")
+	}
+	if n := up.calls.Load(); n != 1 {
+		t.Errorf("upstream AllPools ran %d times, want 1 snapshot scan for every asset and limit", n)
+	}
+	if got, _, _ := direct.AllPools(ctx, timescale.PoolsFilter{Asset: snapZero}, "", 100, order); len(got) != 0 {
+		t.Fatalf("fixture: %s should have no pools, got %d", snapZero, len(got))
+	}
+}
+
+// Cold, concurrent asset pages for different assets join one snapshot fill: the listing query runs once, not once per asset.
+func TestPoolsSnapshot_ConcurrentColdAssetsShareOneScan(t *testing.T) {
+	ctx := context.Background()
+	order := timescale.MarketsOrderVolume24hDesc
+	up := newOrderedPoolsReader()
+	up.gate = make(chan struct{})
+	c := NewCachedMarketsReader(up, time.Minute)
+	direct := newOrderedPoolsReader()
+
+	const n = 64
+	var started, done sync.WaitGroup
+	started.Add(n)
+	done.Add(n)
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			defer done.Done()
+			asset := snapshotAssets[i%len(snapshotAssets)]
+			if i%len(snapshotAssets) == len(snapshotAssets)-1 {
+				asset = fmt.Sprintf("Q%03d-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", i)
+			}
+			filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: asset}
+			started.Done()
+			got, next, err := c.AllPools(ctx, filter, "", 2, order)
+			if err != nil {
+				errs <- err
+				return
+			}
+			want, wantNext, _ := direct.AllPools(ctx, filter, "", 2, order)
+			if !reflect.DeepEqual(got, want) || next != wantNext {
+				errs <- fmt.Errorf("asset=%q: got %+v next %q, want %+v next %q", asset, got, next, want, wantNext)
+			}
+		}()
+	}
+	started.Wait()
+	time.Sleep(10 * time.Millisecond) // let the callers reach the cold entry before the fill lands
+	close(up.gate)
+	done.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got := up.calls.Load(); got != 1 {
+		t.Errorf("listing query ran %d times for %d cold asset pages, want 1", got, n)
+	}
+}
+
+// The unfiltered head page the prewarm asks for fills the same entry the handler's asset pages read: after it, an explorer
+// asset page through the real handler reaches no database.
+func TestPoolsSnapshot_PrewarmKeyServesHandlerAssetPages(t *testing.T) {
+	up := newOrderedPoolsReader()
+	c := NewCachedMarketsReader(up, time.Minute)
+	if _, _, err := c.AllPools(context.Background(), timescale.PoolsFilter{Sources: DexSourceNames()}, "", 200, timescale.MarketsOrderVolume24hDesc); err != nil {
+		t.Fatal(err)
+	}
+	h := New(Options{Markets: c}).Handler()
+	for _, asset := range []string{"native", snapAQUA, snapZero} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/pools?asset="+asset+"&limit=100&order_by=volume_24h_usd_desc", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("asset=%s: status %d: %s", asset, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data []Pool `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		want, _, _ := newOrderedPoolsReader().AllPools(context.Background(), timescale.PoolsFilter{Asset: asset}, "", 100, timescale.MarketsOrderVolume24hDesc)
+		if len(env.Data) != len(want) {
+			t.Errorf("asset=%s: served %d rows, want %d", asset, len(env.Data), len(want))
+		}
+	}
+	if n := up.calls.Load(); n != 1 {
+		t.Errorf("listing query ran %d times, want only the prewarm's 1", n)
+	}
+}

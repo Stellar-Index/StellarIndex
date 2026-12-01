@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -153,7 +154,8 @@ func TestColdFill_MarketsPools_LeaderCancelSparesWaiter(t *testing.T) {
 		return []Pool{{Source: "soroswap"}}, "", nil
 	}
 	get := func(ctx context.Context) ([]Pool, error) {
-		rows, _, _, _, err := c.fetchPools(ctx, "all_pools", "k", marketsKeyClient, upstream)
+		rows, _, _, _, err := c.fetchPools(ctx, "all_pools", "k", marketsKeyClient, upstream,
+			func(rows []Pool, next string) ([]Pool, string) { return slices.Clone(rows), next })
 		return rows, err
 	}
 	assertLeaderCancelSparesWaiter(t, g, get,

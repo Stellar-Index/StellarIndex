@@ -311,19 +311,70 @@ func (c *CachedMarketsReader) AllPoolsStale(ctx context.Context, filter timescal
 		rows, next, err := c.upstream.AllPools(ctx, filter, cursor, limit, order)
 		return rows, next, time.Time{}, false, err
 	}
+	if poolsSnapshotServes(filter, cursor, limit, order) {
+		return c.poolsFromSnapshot(ctx, filter, limit, order)
+	}
 	fetch := headLimit(cursor, limit)
 	key := newCacheKey("AllPools").
 		strSet(filter.Sources).
 		str(filter.Base).str(filter.Quote).str(filter.Asset).
 		str(cursor).int(fetch).order(int(order)).build()
 	head := filter.Base == "" && filter.Quote == "" && filter.Asset == "" && marketsHeadKey(cursor, fetch, filter.Sources...)
-	rows, next, at, stale, err := c.fetchPools(ctx, "all_pools", key, marketsKeyClassOf(head, filter.Sources...), func(ctx context.Context) ([]Pool, string, error) {
+	return c.fetchPools(ctx, "all_pools", key, marketsKeyClassOf(head, filter.Sources...), func(ctx context.Context) ([]Pool, string, error) {
 		return c.upstream.AllPools(ctx, filter, cursor, fetch, order)
+	}, func(rows []Pool, next string) ([]Pool, string) {
+		return sliceHead(slices.Clone(rows), next, limit, func(p Pool) string { return poolCursor(order, p) })
 	})
-	rows, next = sliceHead(rows, next, limit, func(p Pool) string {
-		return timescale.PageCursor(order, p.Source+"|"+p.Base+"|"+p.Quote, p.Volume24hUSD)
+}
+
+// poolsSnapshotServes reports a request cut from the DEX-wide pools snapshot: a first volume-ordered page of every DEX, unfiltered
+// or by asset. Ties and pagination match the store's because the store's order is total and the snapshot keeps it.
+func poolsSnapshotServes(filter timescale.PoolsFilter, cursor string, limit int, order timescale.MarketsOrder) bool {
+	return cursor == "" && order == timescale.MarketsOrderVolume24hDesc && limit >= 1 && limit <= 500 &&
+		filter.Base == "" && filter.Quote == "" && marketsKeyClassOf(true, filter.Sources...) == marketsKeyDexHead
+}
+
+// poolsFromSnapshot serves a [poolsSnapshotServes] request from one cached every-row listing, so each asset's page costs an in-memory
+// filter rather than its own scan and every asset shares one fill and one refresh.
+func (c *CachedMarketsReader) poolsFromSnapshot(ctx context.Context, filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, error) {
+	sources := filter.Sources
+	key := newCacheKey("AllPools").strSet(sources).str("").str("").str("").str("").int(timescale.PoolsLimitAll).order(int(order)).build()
+	match := poolsAssetMatch(filter.Asset)
+	return c.fetchPools(ctx, "all_pools", key, marketsKeyDexHead, func(ctx context.Context) ([]Pool, string, error) {
+		return c.upstream.AllPools(ctx, timescale.PoolsFilter{Sources: sources}, "", timescale.PoolsLimitAll, order)
+	}, func(rows []Pool, _ string) ([]Pool, string) {
+		out := make([]Pool, 0, min(limit, len(rows)))
+		for _, p := range rows {
+			if !match(p) {
+				continue
+			}
+			if len(out) == limit {
+				return out, poolCursor(order, out[limit-1])
+			}
+			out = append(out, p)
+		}
+		return out, ""
 	})
-	return rows, next, at, stale, err
+}
+
+// poolsAssetMatch is the store's asset predicate (either leg in the asset's alias forms) over served rows; "" matches every row.
+func poolsAssetMatch(asset string) func(Pool) bool {
+	if asset == "" {
+		return func(Pool) bool { return true }
+	}
+	forms := []string{asset}
+	if a, err := canonical.ParseAsset(asset); err == nil {
+		forms = canonical.AssetAliasStrings(a)
+	}
+	set := make(map[string]bool, len(forms))
+	for _, f := range forms {
+		set[f] = true
+	}
+	return func(p Pool) bool { return set[p.Base] || set[p.Quote] }
+}
+
+func poolCursor(order timescale.MarketsOrder, p Pool) string {
+	return timescale.PageCursor(order, p.Source+"|"+p.Base+"|"+p.Quote, p.Volume24hUSD)
 }
 
 // marketsHeadLimit is the single first-page slot per listing: every first page up to it is sliced from one scan, since the
@@ -495,12 +546,13 @@ func (c *CachedMarketsReader) settlePairs(op, key string, entry *marketsCacheEnt
 }
 
 // fetchPools mirrors fetchPairs (SWR included) for AllPools; the ~8s per-source scan can't be made cheap, so SWR moves it off the request
-// path.
+// path. view cuts the served page from the stored rows, which it must not write; it runs outside the mutex for the same reason a clone does.
 func (c *CachedMarketsReader) fetchPools(
 	ctx context.Context,
 	op, key string,
 	class marketsKeyClass,
 	upstream func(context.Context) ([]Pool, string, error),
+	view func(rows []Pool, next string) ([]Pool, string),
 ) ([]Pool, string, time.Time, bool, error) {
 	c.mu.Lock()
 	e, ok := c.entries[key]
@@ -510,7 +562,8 @@ func (c *CachedMarketsReader) fetchPools(
 		out, next, at := e.pools, e.cursor, e.at
 		c.mu.Unlock()
 		obs.APICacheOpsTotal.WithLabelValues("markets", op, "hit").Inc()
-		return slices.Clone(out), next, at, false, nil
+		out, next = view(out, next)
+		return out, next, at, false, nil
 	}
 
 	// (A') Stale-while-revalidate.
@@ -525,12 +578,14 @@ func (c *CachedMarketsReader) fetchPools(
 			obs.APICacheOpsTotal.WithLabelValues("markets", op, "stale").Inc()
 			//nolint:gosec,contextcheck // G118 / contextcheck: intentional detached fill; see runDetachedFill.
 			go runDetachedFill(c.logger, "api-markets-pools-refresh", marketsRefreshBudget, done, holdingSlot(slots, marketsPageFill(upstream)), c.settlePools(op, key, entry))
-			return slices.Clone(out), next, at, stale, nil
+			out, next = view(out, next)
+			return out, next, at, stale, nil
 		}
 		stale := c.marketsServedStaleLocked(ctx, e)
 		c.mu.Unlock()
 		obs.APICacheOpsTotal.WithLabelValues("markets", op, "stale").Inc()
-		return slices.Clone(out), next, at, stale, nil
+		out, next = view(out, next)
+		return out, next, at, stale, nil
 	}
 
 	// (B)/(C) Cold: join or start a detached fill — see fetchPairs.
@@ -563,7 +618,8 @@ func (c *CachedMarketsReader) fetchPools(
 		if !leader {
 			obs.APICacheOpsTotal.WithLabelValues("markets", op, "hit").Inc()
 		}
-		return slices.Clone(rows), cursor, at, false, nil
+		rows, cursor = view(rows, cursor)
+		return rows, cursor, at, false, nil
 	case <-ctx.Done():
 		return nil, "", time.Time{}, false, ctx.Err()
 	}

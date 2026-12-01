@@ -1,0 +1,99 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"reflect"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	v1 "github.com/Stellar-Index/StellarIndex/internal/api/v1"
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
+)
+
+// countingMarketsAdapter counts the store listing scans behind the API cache.
+type countingMarketsAdapter struct {
+	apiMarketsAdapter
+	scans atomic.Int64
+}
+
+func (r *countingMarketsAdapter) AllPools(ctx context.Context, filter timescale.PoolsFilter, cursor string, limit int, order timescale.MarketsOrder) ([]v1.Pool, string, error) {
+	r.scans.Add(1)
+	return r.apiMarketsAdapter.AllPools(ctx, filter, cursor, limit, order)
+}
+
+// TestPoolsAssetPagesFromSnapshotMatchFilteredQuery: a /v1/pools?asset= first page cut in memory from the DEX-wide snapshot holds
+// exactly the rows, order (ties included), fields and next cursor of the store's asset-filtered query, for every XLM alias form and
+// for an asset with no pools.
+func TestPoolsAssetPagesFromSnapshotMatchFilteredQuery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	db := store.DB()
+
+	const (
+		usdc = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+		aqua = "AQUA-GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA"
+		zero = "ZERO-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+	)
+	xlmSAC := canonical.NativeSACContractID()
+	now := time.Now().UTC()
+	// Three XLM/USDC pools tie at $30 across both orientations and the SAC spelling.
+	for i := range 3 {
+		seedGrainTrade(t, ctx, db, 600+i, "sdex", now.Add(-30*time.Minute), "native", usdc, "10", "1", "10")
+	}
+	seedGrainTrade(t, ctx, db, 610, "soroswap", now.Add(-25*time.Minute), xlmSAC, usdc, "30", "3", "30")
+	seedGrainTrade(t, ctx, db, 611, "aquarius", now.Add(-20*time.Minute), usdc, "native", "3", "30", "30")
+	// Two AQUA pools tie at $5; a third has no USD volume.
+	seedGrainTrade(t, ctx, db, 620, "sdex", now.Add(-15*time.Minute), aqua, "native", "50", "5", "5")
+	seedGrainTrade(t, ctx, db, 621, "soroswap", now.Add(-15*time.Minute), aqua, usdc, "50", "5", "5")
+	seedGrainTrade(t, ctx, db, 622, "phoenix", now.Add(-15*time.Minute), aqua, "native", "50", "5", "0")
+	seedGrainTrade(t, ctx, db, 630, "sdex", now.Add(-10*time.Minute), "crypto:ETH", "fiat:USD", "1", "20", "20")
+	if _, err := db.ExecContext(ctx, `CALL refresh_continuous_aggregate('pools_per_source_1h', NULL, NULL)`); err != nil {
+		t.Fatalf("refresh pools_per_source_1h: %v", err)
+	}
+
+	direct := apiMarketsAdapter{s: store}
+	up := &countingMarketsAdapter{apiMarketsAdapter: direct}
+	cache := v1.NewCachedMarketsReader(up, time.Minute)
+	order := timescale.MarketsOrderVolume24hDesc
+	sources := v1.DexSourceNames()
+	served := map[string]int{}
+	for _, asset := range []string{"native", xlmSAC, "crypto:XLM", usdc, aqua, zero} {
+		for _, limit := range []int{1, 2, 3, 100} {
+			filter := timescale.PoolsFilter{Sources: sources, Asset: asset}
+			want, wantNext, err := direct.AllPools(ctx, filter, "", limit, order)
+			if err != nil {
+				t.Fatalf("asset=%s limit=%d: filtered query: %v", asset, limit, err)
+			}
+			got, gotNext, err := cache.AllPools(ctx, filter, "", limit, order)
+			if err != nil {
+				t.Fatalf("asset=%s limit=%d: snapshot: %v", asset, limit, err)
+			}
+			if !reflect.DeepEqual(got, want) || gotNext != wantNext {
+				t.Errorf("asset=%s limit=%d:\n snapshot %+v next %q\n filtered %+v next %q", asset, limit, got, gotNext, want, wantNext)
+			}
+			if limit == 100 {
+				served[asset] = len(got)
+			}
+		}
+	}
+	for asset, n := range map[string]int{"native": 5, xlmSAC: 5, usdc: 4, aqua: 3, zero: 0} {
+		if served[asset] != n {
+			t.Errorf("asset=%s: %d pools, want %d (fixture)", asset, served[asset], n)
+		}
+	}
+	if n := up.scans.Load(); n != 1 {
+		t.Errorf("store listing scans = %d, want 1 snapshot for every asset page", n)
+	}
+}
