@@ -53,8 +53,7 @@ func (s *Server) applyIssuerDirectoryTags(ctx context.Context, detail *AssetDeta
 	}
 	e, ok, err := s.Directory.DirectoryEntryByAddress(ctx, addr)
 	if err != nil {
-		s.logger.Warn("asset issuer directory lookup failed — withholding pricing",
-			"address", addr, "err", err)
+		s.logReadFailure(ctx, err, "asset issuer directory lookup failed — withholding pricing", "address", addr)
 		detail.issuerDirectoryUnchecked = true
 		return
 	}
@@ -91,8 +90,7 @@ func (s *Server) fillIssuerDirectoryTags(ctx context.Context, rows []AssetDetail
 	}
 	found, err := s.Directory.DirectoryEntriesByAddresses(ctx, addrs)
 	if err != nil {
-		s.logger.Warn("asset listing directory batch lookup failed — withholding pricing",
-			"n", len(addrs), "err", err)
+		s.logReadFailure(ctx, err, "asset listing directory batch lookup failed — withholding pricing", "n", len(addrs))
 	}
 	for i := range rows {
 		stampListingRowIssuer(&rows[i], wrapped[i], found, err != nil, wrappedUnread[i])

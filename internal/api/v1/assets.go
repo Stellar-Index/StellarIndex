@@ -2468,7 +2468,7 @@ func (s *Server) lakeTokenDecimals(ctx context.Context, contractID string) (deci
 	defer cancel()
 	d, found, err := s.TokenDecimals.TokenDecimals(dctx, contractID)
 	if err != nil {
-		s.logger.Warn("token decimals read failed; scale unresolved", "contract_id", contractID, "err", err)
+		s.logReadFailure(ctx, err, "token decimals read failed; scale unresolved", "contract_id", contractID)
 		return 0, false, err
 	}
 	if !found {

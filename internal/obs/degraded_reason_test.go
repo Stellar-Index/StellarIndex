@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -123,5 +124,45 @@ func TestNoteDegradedCause_healthyAndUnwiredRecordNothing(t *testing.T) {
 	HTTPMetrics(mux).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, route, nil))
 	if n := testutil.ToFloat64(APIDegradedResponsesTotal.WithLabelValues(route, DegradedRefreshRefused)); n != 0 {
 		t.Errorf("a noted cause on a response that is not degraded was counted: %v", n)
+	}
+}
+
+func TestFlaggedResponses_clientGoneNotCountedServerDeadlineIs(t *testing.T) {
+	cases := []struct {
+		name  string
+		route string
+		ctx   func() (context.Context, context.CancelFunc)
+		want  float64
+	}{
+		{"client cancelled", "/t/client-gone", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		}, 0},
+		{"server deadline", "/t/server-deadline", func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET "+tc.route, func(w http.ResponseWriter, _ *http.Request) {
+				MarkDegradedReason(w, DegradedCheckUnread)
+				MarkResponseFlags(w, true, true)
+			})
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, tc.route, nil).WithContext(ctx)
+			HTTPMetrics(CaptureRoute(mux)).ServeHTTP(httptest.NewRecorder(), req)
+			for name, got := range map[string]float64{
+				"degraded reason": testutil.ToFloat64(APIDegradedResponsesTotal.WithLabelValues(tc.route, DegradedCheckUnread)),
+				"degraded flag":   testutil.ToFloat64(APIFlaggedResponsesTotal.WithLabelValues(tc.route, "degraded")),
+				"stale flag":      testutil.ToFloat64(APIFlaggedResponsesTotal.WithLabelValues(tc.route, "stale")),
+			} {
+				if got != tc.want {
+					t.Errorf("%s = %v, want %v", name, got, tc.want)
+				}
+			}
+		})
 	}
 }

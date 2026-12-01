@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -50,7 +51,7 @@ func HTTPMetrics(next http.Handler) http.Handler {
 		}
 
 		HTTPRequestsTotal.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
-		countFlaggedResponse(route, rec)
+		countFlaggedResponse(r.Context(), route, rec)
 
 		// A stream's elapsed time is connection lifetime, which would pin p99 at +Inf; count it
 		// but skip the duration.
@@ -191,7 +192,12 @@ func MarkResponseFlags(w http.ResponseWriter, degraded, stale bool) {
 	}
 }
 
-func countFlaggedResponse(route string, rec *statusRecorder) {
+// countFlaggedResponse skips a response whose client cancelled: nobody received it, so it is neither degraded nor stale to
+// anyone. A server-side deadline is still counted.
+func countFlaggedResponse(ctx context.Context, route string, rec *statusRecorder) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
 	if rec.degraded {
 		APIFlaggedResponsesTotal.WithLabelValues(route, "degraded").Inc()
 		APIDegradedResponsesTotal.WithLabelValues(route, rec.reasonOrOther()).Inc()

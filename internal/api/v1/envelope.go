@@ -291,6 +291,17 @@ func clientAborted(r *http.Request, _ error) bool {
 	return errors.Is(r.Context().Err(), context.Canceled)
 }
 
+// logReadFailure warns about a failed read, except when ctx itself was cancelled and the read failed with that cancel: the
+// client left, so nothing is wrong server-side. A deadline, or a cancel while ctx is live, still warns.
+func (s *Server) logReadFailure(ctx context.Context, err error, msg string, args ...any) {
+	args = append(args, "err", err)
+	if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
+		s.logger.Debug(msg+" (request cancelled)", args...)
+		return
+	}
+	s.logger.Warn(msg, args...)
+}
+
 // handlerTimedOut reports whether a handler-scoped context hit its deadline; use it on the per-call context, NOT r.Context().
 // Postgres 57014 does not unwrap to [context.DeadlineExceeded], so the context's Err() is the signal. A true verdict is
 // recorded for metering ([middleware.MarkReadDeadline]): a timed-out read is billable.
