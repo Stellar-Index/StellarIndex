@@ -140,8 +140,13 @@ def check_job(label, job, has_env_input):
     checkout = next((s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")), None)
     check(checkout is not None and "ref" not in (checkout.get("with") or {}),
           f"{label}: checkout builds the dispatching ref (no `ref:` override)")
-    deploy = next(s for s in steps if "pages deploy" in str((s.get("with") or {}).get("command", "")))
-    cmd = " ".join(str(deploy["with"]["command"]).split())
+    # A job may deploy a candidate label first; every deploy takes its label from the resolver, and the last is BRANCH.
+    cmds = [" ".join(str(s["with"]["command"]).split()) for s in steps
+            if "pages deploy" in str((s.get("with") or {}).get("command", ""))]
+    for cmd in cmds[:-1]:
+        check(re.search(r"--branch[= ]\$\{\{ env\.CANDIDATE_BRANCH \}\}(\s|$)", cmd) is not None,
+              f"{label}: candidate deploy passes --branch ${{{{ env.CANDIDATE_BRANCH }}}} (got {cmd!r})")
+    cmd = cmds[-1]
     check(re.search(r"--branch[= ]\$\{\{ env\.BRANCH \}\}(\s|$)", cmd) is not None,
           f"{label}: deploy passes --branch ${{{{ env.BRANCH }}}} (got {cmd!r})")
     step = branch_step(steps)
