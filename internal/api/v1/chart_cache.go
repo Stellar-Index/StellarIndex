@@ -2,6 +2,7 @@ package v1
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
+	"github.com/Stellar-Index/StellarIndex/internal/worker"
 )
 
 // chartCacheCap bounds a cached /v1/chart body whatever its grain. It is the coarsest refresh cadence behind a sub-daily
@@ -27,27 +29,48 @@ const chartCacheMaxBytes = 256 << 20
 // chartCacheMaxBody caps what one entry holds (about 25,000 points); a larger body is served but not cached.
 const chartCacheMaxBody = 2 << 20
 
+// chartCacheGrace is how long past its expiry a body is still replayed while one rebuild runs behind it. Every hourly entry
+// expires at the same bucket close; without it, each read in that instant rebuilt at once (573 in one minute at a deploy).
+// In the grace a replay can trail a fresh read by what the expiry marked: the bucket that left the window's start, or the
+// one a view refresh materialized.
+const chartCacheGrace = time.Minute
+
+// chartRebuildSlots caps the cached chart builds in flight at once; chartRebuildWait is the most a reader with no body to
+// replay waits for a slot before building without one.
+const (
+	chartRebuildSlots = 8
+	chartRebuildWait  = 2 * time.Second
+)
+
 // chartResponseCache holds clean /v1/chart bodies until the series could next change (see [chartBodyExpiry]), collapsing
 // concurrent identical misses into one build. A hit replays the body byte for byte: as_of is the build's, and a body is
-// stored only when nothing in it is stale, withheld or missing. Unlike [swrCache] it never serves an entry past its expiry,
-// which would replay a series across the bucket close that changes it.
+// stored only when nothing in it is stale, withheld or missing. Past its expiry a body is replayed only inside
+// [chartCacheGrace] and never past [chartCacheCap] from its build, while one rebuild replaces it.
 type chartResponseCache struct {
 	now     func() time.Time
 	mu      sync.Mutex
 	entries map[string]*chartCacheEntry
 	bytes   int // bodies held by entries
+	// slots are the [chartRebuildSlots]; slotWait is [chartRebuildWait].
+	slots    chan struct{}
+	slotWait time.Duration
 }
 
 type chartCacheEntry struct {
 	// flight is closed when the build ends; ok then reports whether it left a body to replay.
-	flight    chan struct{}
-	ok        bool
-	body      []byte
-	expiresAt time.Time
+	flight     chan struct{}
+	ok         bool
+	body       []byte
+	expiresAt  time.Time // when a fresh read may first differ
+	staleUntil time.Time // the end of its grace
+	refreshing bool      // a rebuild behind the stale body is running
 }
 
 func newChartResponseCache() *chartResponseCache {
-	return &chartResponseCache{now: time.Now, entries: map[string]*chartCacheEntry{}}
+	return &chartResponseCache{
+		now: time.Now, entries: map[string]*chartCacheEntry{},
+		slots: make(chan struct{}, chartRebuildSlots), slotWait: chartRebuildWait,
+	}
 }
 
 func (c *chartResponseCache) count(result string) {
@@ -131,35 +154,57 @@ func (e *chartCacheEntry) settled() bool {
 	}
 }
 
-// claim returns key's live entry or the build to wait on (leader false), or a new entry the caller builds (leader true). A
+// chartClaim is what [chartResponseCache.claim] hands a request.
+type chartClaim struct {
+	e *chartCacheEntry
+	// leader: build e (in the map, or a slot of its own beside a live body). stale: replay e's body, past its expiry but in
+	// its grace. refresh: this request starts the one rebuild behind a stale body. Neither leader nor stale: wait on e.
+	leader, stale, refresh bool
+}
+
+// claim returns key's live entry, its stale body inside the grace, the build to wait on, or a new entry the caller builds. A
 // prewarm always builds over a live entry, so its cadence, not reader traffic, bounds an entry's age; it builds into a slot
-// of its own, so readers replay the live body meanwhile and a failed rebuild leaves it in place.
-func (c *chartResponseCache) claim(key string, prewarm bool) (e *chartCacheEntry, leader bool) {
+// of its own, so readers replay the live body meanwhile and a failed rebuild leaves it in place. Past expiry, inside the
+// grace, exactly one request (reader or prewarm) rebuilds while every other replays the prior body.
+func (c *chartResponseCache) claim(key string, prewarm bool) chartClaim {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now()
 	if cur, ok := c.entries[key]; ok {
-		if !cur.settled() {
-			return cur, false
-		}
-		if cur.ok && c.now().Before(cur.expiresAt) {
+		switch {
+		case !cur.settled():
+			return chartClaim{e: cur}
+		case cur.ok && now.Before(cur.expiresAt):
 			if !prewarm {
-				return cur, false
+				return chartClaim{e: cur}
 			}
-			return &chartCacheEntry{flight: make(chan struct{})}, true
+			return chartClaim{e: &chartCacheEntry{flight: make(chan struct{})}, leader: true}
+		case cur.ok && now.Before(cur.staleUntil):
+			refresh := !cur.refreshing
+			cur.refreshing = true
+			return chartClaim{e: cur, stale: true, refresh: refresh}
 		}
 		c.removeLocked(key, cur)
 	}
 	if len(c.entries) >= chartCacheMaxEntries {
 		c.evictLocked(1)
 	}
-	e = &chartCacheEntry{flight: make(chan struct{})}
+	e := &chartCacheEntry{flight: make(chan struct{})}
 	c.entries[key] = e
-	return e, true
+	return chartClaim{e: e, leader: true}
+}
+
+// refreshed ends the rebuild behind e's stale body, so a later reader in the grace may start another if it failed.
+func (c *chartResponseCache) refreshed(e *chartCacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e.refreshing = false
 }
 
 // settle ends a build. A body with a future expiry becomes key's entry unless another build of key is still in flight; a
-// failed build drops only its own placeholder, never a live body.
-func (c *chartResponseCache) settle(key string, e *chartCacheEntry, body []byte, expiresAt time.Time) {
+// failed build drops only its own placeholder, never a live body. The body is replayed until expiresAt, then inside the
+// grace until min(expiresAt + [chartCacheGrace], builtAt + [chartCacheCap]).
+func (c *chartResponseCache) settle(key string, e *chartCacheEntry, body []byte, builtAt, expiresAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer close(e.flight)
@@ -171,6 +216,10 @@ func (c *chartResponseCache) settle(key string, e *chartCacheEntry, body []byte,
 		return
 	}
 	e.ok, e.body, e.expiresAt = true, body, expiresAt
+	e.staleUntil = expiresAt.Add(chartCacheGrace)
+	if capAt := builtAt.Add(chartCacheCap); capAt.Before(e.staleUntil) {
+		e.staleUntil = capAt
+	}
 	switch {
 	case held && cur != e && !cur.settled():
 		return
@@ -194,7 +243,7 @@ func (c *chartResponseCache) removeLocked(key string, e *chartCacheEntry) {
 func (c *chartResponseCache) evictLocked(room int) {
 	now := c.now()
 	for k, e := range c.entries {
-		if e.settled() && !now.Before(e.expiresAt) {
+		if e.settled() && !now.Before(e.staleUntil) {
 			c.removeLocked(k, e)
 		}
 	}
@@ -217,43 +266,130 @@ func (c *chartResponseCache) evictLocked(room int) {
 // while a source exclusion is set: a cached series could carry a bucket a new exclusion covers.
 func (s *Server) serveChartCached(
 	w http.ResponseWriter, r *http.Request, c *chartResponseCache, key string,
-	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter),
+	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request),
 ) {
 	if c == nil || !s.exclusionsEmpty(r) {
-		build(w)
+		build(w, r)
 		return
 	}
-	e, leader := c.claim(key, isPrewarmRequest(r))
-	if leader {
+	cl := c.claim(key, isPrewarmRequest(r))
+	switch {
+	case cl.leader:
 		c.count("miss")
-		at := c.now()
-		rec := &chartRecorder{ResponseWriter: w}
-		var body []byte
-		var expiresAt time.Time
-		defer func() { c.settle(key, e, body, expiresAt) }()
-		build(rec)
-		// A build its caller abandoned may have cut its reads short.
-		if gran, ok := rec.clean(); ok && r.Context().Err() == nil && s.exclusionsEmpty(r) {
-			body, expiresAt = rec.body.Bytes(), expiry(at, gran)
+		s.buildChartEntry(w, r, c, key, cl.e, expiry, build, c.slotWait, true)
+		return
+	case cl.stale && cl.refresh && isPrewarmRequest(r):
+		c.count("refresh")
+		defer c.refreshed(cl.e)
+		s.buildChartEntry(w, r, c, key, &chartCacheEntry{flight: make(chan struct{})}, expiry, build, c.slotWait, true)
+		return
+	case cl.stale:
+		if cl.refresh {
+			c.count("refresh")
+			// The clone is taken here, before the reader's handler returns and its request is recycled. No server-wide
+			// shutdown context reaches this package, so a rebuild in flight at shutdown ends on [chartRefreshBudget].
+			go func(detached *http.Request) {
+				// refreshChartEntry's own defers release the refreshing marker and settle its entry while a panic unwinds.
+				defer worker.Recover(s.logger, "api-chart-cache-refresh")
+				s.refreshChartEntry(detached, c, key, cl.e, expiry, build)
+			}(r.Clone(context.WithoutCancel(r.Context())))
 		}
+		c.count("stale")
+		replayChart(w, cl.e.body, "STALE")
 		return
 	}
 	select {
-	case <-e.flight:
+	case <-cl.e.flight:
 	case <-r.Context().Done():
-		build(w)
 		return
 	}
-	if !e.ok {
-		build(w)
+	if !cl.e.ok {
+		c.count("miss")
+		s.buildThroughSlots(w, r, c, build, c.slotWait, true)
 		return
 	}
 	c.count("hit")
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Stellarindex-Cache", "HIT")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(e.body)
+	replayChart(w, cl.e.body, "HIT")
 }
+
+func replayChart(w http.ResponseWriter, body []byte, state string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Stellarindex-Cache", state)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+// buildThroughSlots runs build holding one of c's rebuild slots, so a boundary cannot fan out into more than
+// [chartRebuildSlots] concurrent builds. Past wait without a slot, a reader (must) builds without one, so none is held
+// longer, and a background rebuild gives up. Nothing is built once r's context has ended: its client is gone.
+func (s *Server) buildThroughSlots(
+	w http.ResponseWriter, r *http.Request, c *chartResponseCache, build func(http.ResponseWriter, *http.Request),
+	wait time.Duration, must bool,
+) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-t.C:
+		c.count("slot_timeout")
+		if !must {
+			return
+		}
+	case <-r.Context().Done():
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	build(w, r)
+}
+
+// buildChartEntry builds e through the slots and settles it: a clean body is kept until expiry(at, its grain).
+func (s *Server) buildChartEntry(
+	w http.ResponseWriter, r *http.Request, c *chartResponseCache, key string, e *chartCacheEntry,
+	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request),
+	wait time.Duration, must bool,
+) {
+	at := c.now()
+	rec := &chartRecorder{ResponseWriter: w}
+	var body []byte
+	var expiresAt time.Time
+	defer func() { c.settle(key, e, body, at, expiresAt) }()
+	s.buildThroughSlots(rec, r, c, build, wait, must)
+	// A build its caller abandoned may have cut its reads short.
+	if gran, ok := rec.clean(); ok && r.Context().Err() == nil && s.exclusionsEmpty(r) {
+		body, expiresAt = rec.body.Bytes(), expiry(at, gran)
+	}
+}
+
+// chartRefreshBudget bounds a background rebuild, slot wait included; the build's own reads stop at 8 s, and the slot wait
+// is the remainder, chartRefreshSlotWait.
+const (
+	chartRefreshBudget   = 10 * time.Second
+	chartRefreshSlotWait = 2 * time.Second
+)
+
+// refreshChartEntry rebuilds key behind stale's body, detached from the reader that started it (detached is that reader's
+// request without cancellation): its abort must not cut the rebuild short. The new body replaces stale only if clean;
+// otherwise stale stays until its grace ends, and the next reader in it starts another.
+func (s *Server) refreshChartEntry(
+	detached *http.Request, c *chartResponseCache, key string, stale *chartCacheEntry,
+	expiry func(at time.Time, servedGran string) time.Time, build func(http.ResponseWriter, *http.Request),
+) {
+	defer c.refreshed(stale)
+	ctx, cancel := context.WithTimeout(detached.Context(), chartRefreshBudget)
+	defer cancel()
+	s.buildChartEntry(&discardWriter{h: http.Header{}}, detached.WithContext(ctx), c, key,
+		&chartCacheEntry{flight: make(chan struct{})}, expiry, build, chartRefreshSlotWait, false)
+}
+
+// discardWriter is the client of a background rebuild: nobody reads its answer but the cache.
+type discardWriter struct{ h http.Header }
+
+func (d *discardWriter) Header() http.Header         { return d.h }
+func (d *discardWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (d *discardWriter) WriteHeader(int)             {}
 
 // exclusionsEmpty reports a readable, empty source-exclusion set.
 func (s *Server) exclusionsEmpty(r *http.Request) bool {

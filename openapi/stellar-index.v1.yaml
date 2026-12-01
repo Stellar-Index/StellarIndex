@@ -2791,7 +2791,11 @@ paths:
         bucket closes or its view refreshes, and for at most 15 minutes,
         so a body, its `as_of` and its `thin_market` label included, can
         be up to 15 minutes old. A replay carries
-        `X-Stellarindex-Cache: HIT`.
+        `X-Stellarindex-Cache: HIT`. For up to 60 seconds past that
+        point, while one rebuild runs, the prior body is still replayed
+        with `X-Stellarindex-Cache: STALE`: it can still hold the bucket
+        that just left the window's start or lack one the view refresh
+        added, and is never older than 15 minutes.
 
         `price_type=twap` returns a time-weighted series from the
         `twap_1h` / `twap_1d` continuous aggregates. TWAP is

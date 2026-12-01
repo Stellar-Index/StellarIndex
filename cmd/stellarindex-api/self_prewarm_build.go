@@ -163,7 +163,11 @@ func (w *buildWarmer) run(ctx context.Context) string {
 	}
 	state := v1.BuildWarmIncomplete
 	tooMany := w.warnClientErrors("explorer build warm: client errors past their share", final, total)
-	if ctx.Err() == nil && assets.listingOK && markets.listingOK && !tooMany && ok*100 >= buildWarmDonePercent*(total-clientErrors) {
+	assetsNotFound, marketsNotFound := w.warnNotFound("assetListing", assets), w.warnNotFound("marketListing", markets)
+	mostlyNotFound := assetsNotFound || marketsNotFound
+	answered := ok > 0 || total == 0
+	if ctx.Err() == nil && assets.listingOK && markets.listingOK && !tooMany && !mostlyNotFound && answered &&
+		ok*100 >= buildWarmDonePercent*(total-clientErrors) {
 		state = v1.BuildWarmDone
 	}
 	// The build runs after an incomplete warm too, so a listing's reads stay warm whenever it answered.
@@ -289,13 +293,13 @@ func clientError(code int) bool {
 	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
-// warnClientErrors logs msg at WARN with the per-status counts when the [clientError] statuses in counts are over
-// [buildWarmClientErrorPercent] of total reads (the API refusing the warm's own spellings, not a few withheld rows), and
-// reports whether they were. attrs lead the log line.
+// warnClientErrors logs msg at WARN with the per-status counts when the [clientError] statuses in counts other than 404 are
+// over [buildWarmClientErrorPercent] of total reads (the API refusing the warm's own spellings), and reports whether they
+// were. A 404 is the answer for a listed pair with no chart, however many there are. attrs lead the log line.
 func (w *buildWarmer) warnClientErrors(msg string, counts map[int]int, total int, attrs ...any) bool {
 	errs, n := map[int]int{}, 0
 	for code, c := range counts {
-		if clientError(code) {
+		if clientError(code) && code != http.StatusNotFound {
 			errs[code], n = c, n+c
 		}
 	}
@@ -303,6 +307,18 @@ func (w *buildWarmer) warnClientErrors(msg string, counts map[int]int, total int
 		return false
 	}
 	w.logger.Warn(msg, append(attrs, "client_errors", n, "paths", total, "status", statusBreakdown(errs))...)
+	return true
+}
+
+// warnNotFound logs at WARN with p's per-status counts, and reports true, when 404s are over half of p's reads: a few
+// listed pairs have no chart, but most of a phase not resolving means the warm's spellings no longer match the API's.
+func (w *buildWarmer) warnNotFound(listingKey string, p buildWarmPhase) bool {
+	n := p.finalCounts[http.StatusNotFound]
+	if n*2 <= p.total {
+		return false
+	}
+	w.logger.Warn("explorer build warm: most reads not found", "listing", listingKey, "not_found", n, "paths", p.total,
+		"status", statusBreakdown(p.finalCounts))
 	return true
 }
 
