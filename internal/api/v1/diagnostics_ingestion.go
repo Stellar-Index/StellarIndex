@@ -52,6 +52,8 @@ type IngestionDiagnostics struct {
 	entryCounts map[string]int64 `json:"-"`
 	// cursors backs the per-source live lag; nil when the cursor read failed. Never on the wire.
 	cursors []timescale.Cursor `json:"-"`
+	// asOf is the instant the live lag is measured against and the response publishes as as_of. Never on the wire.
+	asOf time.Time
 	// degraded is set when a critical reader failed or was not wired. The handler maps it to
 	// Flags.Stale: zero-valued fields under stale:false would read as real zero counters. Fillers
 	// never write it directly; an atomic.Bool sidecar is copied here after wg.Wait() to avoid a
@@ -297,7 +299,7 @@ func (s *Server) handleDiagnosticsIngestion(w http.ResponseWriter, r *http.Reque
 
 	out := s.buildIngestionSnapshot(ctx)
 	w.Header().Set("Cache-Control", "public, max-age=15, s-maxage=15")
-	writeJSON(w, out, ingestionFlags(out))
+	writeEnvelope(w, Envelope{Data: out, AsOf: WireTime(out.asOf.UTC()), Flags: ingestionFlags(out)})
 }
 
 // ingestionFlags maps a built snapshot onto Flags. flags.stale fires when a critical filler soft-failed or LatestLedger == 0,
@@ -351,8 +353,7 @@ func (s *Server) StartIngestionSnapshotRefresh(ctx context.Context) {
 				return
 			}
 		}
-		now := time.Now()
-		s.ingestionSnapshot.Store(&ingestionSnapshotEntry{snap: out, computedAt: now, builtAt: now})
+		s.ingestionSnapshot.Store(&ingestionSnapshotEntry{snap: out, computedAt: time.Now(), builtAt: out.asOf})
 	}
 	doRefresh()
 	t := time.NewTicker(cadence)
@@ -440,7 +441,11 @@ func (s *Server) buildIngestionSnapshot(ctx context.Context) IngestionDiagnostic
 	// stay zero and the status page shows "Pending" rather than a misleading 100%.
 	s.overlaySourceCoverageV2(ctx, &out.BackfillCoverage)
 	s.overlayCompleteness(ctx, &out.BackfillCoverage)
-	s.overlayLiveLag(ctx, out.BackfillCoverage, out.cursors)
+	out.asOf = time.Now()
+	if s.snapshotClock != nil {
+		out.asOf = s.snapshotClock()
+	}
+	s.overlayLiveLag(ctx, out.BackfillCoverage, out.cursors, out.asOf)
 	if len(out.BackfillCoverage) > 0 {
 		// Stamp request time, not the possibly stale trades-scan cache time.
 		out.BackfillCoverageAt = time.Now().UTC().Format(time.RFC3339)

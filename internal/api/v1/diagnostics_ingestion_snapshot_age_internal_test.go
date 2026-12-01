@@ -55,6 +55,115 @@ func TestHandleDiagnosticsIngestion_StaleSnapshotFallsBackToInlineBuild(t *testi
 	}
 }
 
+// The live lag is measured against the instant the build stamps, and the inline response publishes that same instant as as_of.
+func TestBuildIngestionSnapshot_StampsTheInstantTheEnvelopePublishes(t *testing.T) {
+	instant := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	srv := New(Options{Cursors: &closeTimeCursors{closedAt: instant.Add(-7 * time.Second)}})
+	srv.snapshotClock = func() time.Time { return instant }
+
+	out := srv.buildIngestionSnapshot(context.Background())
+	if !out.asOf.Equal(instant) {
+		t.Fatalf("asOf = %v, want the injected instant %v", out.asOf, instant)
+	}
+	if lag := sdexLiveLag(t, out); lag != 7 {
+		t.Errorf("sdex live_lag_seconds = %d, want 7 (closed exactly 7 s before the instant)", lag)
+	}
+
+	env := getIngestionEnvelope(t, srv)
+	if !env.AsOf.Equal(instant) {
+		t.Errorf("inline as_of = %v, want %v, the instant the lag was computed against", env.AsOf, instant)
+	}
+	if lag := env.Data.sdexLag(t); lag != 7 {
+		t.Errorf("published sdex live_lag_seconds = %d, want 7", lag)
+	}
+}
+
+// A cached last-good snapshot keeps publishing the instant it was built at, not the instant it is served.
+func TestHandleDiagnosticsIngestion_CachedSnapshotPublishesItsOriginalInstant(t *testing.T) {
+	built := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	srv := New(Options{Cursors: &closeTimeCursors{closedAt: built.Add(-7 * time.Second)}})
+	srv.snapshotClock = func() time.Time { return built }
+	snap := srv.buildIngestionSnapshot(context.Background())
+	srv.ingestionSnapshot.Store(&ingestionSnapshotEntry{snap: snap, computedAt: time.Now(), builtAt: snap.asOf})
+	srv.snapshotClock = func() time.Time { return built.Add(time.Hour) } // a rebuild would publish this
+
+	env := getIngestionEnvelope(t, srv)
+	if !env.AsOf.Equal(built) {
+		t.Errorf("cached as_of = %v, want the original build instant %v", env.AsOf, built)
+	}
+	if lag := env.Data.sdexLag(t); lag != 7 {
+		t.Errorf("cached sdex live_lag_seconds = %d, want 7 as measured at the build instant", lag)
+	}
+}
+
+// closeTimeCursors serves one ingest cursor and resolves every ledger to closedAt.
+type closeTimeCursors struct{ closedAt time.Time }
+
+func (c *closeTimeCursors) ListCursors(context.Context) ([]timescale.Cursor, error) {
+	return []timescale.Cursor{{Source: "ledgerstream", LastLedger: 500}}, nil
+}
+
+func (c *closeTimeCursors) LedgerCloseTimesAtOrBefore(_ context.Context, seqs []uint32) (map[uint32]timescale.LedgerClose, error) {
+	out := make(map[uint32]timescale.LedgerClose, len(seqs))
+	for _, s := range seqs {
+		out[s] = timescale.LedgerClose{Seq: s, ClosedAt: c.closedAt}
+	}
+	return out, nil
+}
+
+func sdexLiveLag(t *testing.T, d IngestionDiagnostics) int64 {
+	t.Helper()
+	for _, r := range d.BackfillCoverage {
+		if r.Source == "sdex" && r.LiveLagSeconds != nil {
+			return *r.LiveLagSeconds
+		}
+	}
+	t.Fatal("no sdex live lag")
+	return 0
+}
+
+type ingestionEnvelope struct {
+	AsOf time.Time `json:"as_of"`
+	Data ingestionRows
+}
+
+type ingestionRows struct {
+	Rows []struct {
+		Source string `json:"source"`
+		Lag    *int64 `json:"live_lag_seconds"`
+	} `json:"backfill_coverage"`
+}
+
+func (d ingestionRows) sdexLag(t *testing.T) int64 {
+	t.Helper()
+	for _, r := range d.Rows {
+		if r.Source == "sdex" && r.Lag != nil {
+			return *r.Lag
+		}
+	}
+	t.Fatal("no sdex live lag on the wire")
+	return 0
+}
+
+func getIngestionEnvelope(t *testing.T, srv *Server) ingestionEnvelope {
+	t.Helper()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/v1/diagnostics/ingestion") //nolint:noctx,gosec // test helper, fixed local URL
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var raw struct {
+		AsOf time.Time     `json:"as_of"`
+		Data ingestionRows `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return ingestionEnvelope{AsOf: raw.AsOf, Data: raw.Data}
+}
+
 // TestHandleSourceHealth_StaleSnapshotFallsBackToInlineBuild pins the same fix for the sibling call site: handleSourceHealth
 // must also use freshIngestionSnapshot, or a dead refresher freezes GET /v1/sources/{name}/health.
 func TestHandleSourceHealth_StaleSnapshotFallsBackToInlineBuild(t *testing.T) {

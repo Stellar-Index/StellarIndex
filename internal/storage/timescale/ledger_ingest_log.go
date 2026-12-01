@@ -54,6 +54,57 @@ func (s *Store) UpsertLedgerIngestLog(ctx context.Context, row LedgerIngestRow) 
 	return nil
 }
 
+// LedgerCloseLookbackLedgers bounds how far below a requested ledger LedgerCloseTimesAtOrBefore looks for a recorded row.
+const LedgerCloseLookbackLedgers = 512
+
+// LedgerClose is the close time of a recorded ledger; Seq is the requested ledger when the row exists, otherwise the newest earlier one.
+type LedgerClose struct {
+	Seq      uint32
+	ClosedAt time.Time
+}
+
+// LedgerCloseTimesAtOrBefore resolves, in one round trip of primary-key probes, each requested ledger to the newest ledger_ingest_log row in
+// [seq-LedgerCloseLookbackLedgers, seq]. Ledgers with no such row are absent from the result.
+func (s *Store) LedgerCloseTimesAtOrBefore(ctx context.Context, seqs []uint32) (map[uint32]LedgerClose, error) {
+	out := make(map[uint32]LedgerClose, len(seqs))
+	if len(seqs) == 0 {
+		return out, nil
+	}
+	req := make([]int64, len(seqs))
+	for i, q := range seqs {
+		req[i] = int64(q)
+	}
+	const q = `
+        SELECT a.seq, l.ledger_seq, l.ledger_close_time
+          FROM unnest($1::bigint[]) AS a(seq)
+         CROSS JOIN LATERAL (
+               SELECT ledger_seq, ledger_close_time
+                 FROM ledger_ingest_log
+                WHERE ledger_seq <= a.seq AND ledger_seq >= a.seq - $2
+                ORDER BY ledger_seq DESC
+                LIMIT 1
+         ) l`
+	rows, err := s.db.QueryContext(ctx, q, req, int64(LedgerCloseLookbackLedgers))
+	if err != nil {
+		return nil, fmt.Errorf("timescale: LedgerCloseTimesAtOrBefore: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			want, got int64
+			at        time.Time
+		)
+		if err := rows.Scan(&want, &got, &at); err != nil {
+			return nil, fmt.Errorf("timescale: LedgerCloseTimesAtOrBefore scan: %w", err)
+		}
+		out[uint32(want)] = LedgerClose{Seq: uint32(got), ClosedAt: at.UTC()}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("timescale: LedgerCloseTimesAtOrBefore rows: %w", err)
+	}
+	return out, nil
+}
+
 // FindLedgerIngestGaps returns every contiguous run of missing ledger sequences in [from, to] inclusive, interior and edge gaps alike, by scanning the ledger_seq btree of a one-row-per-ledger table.
 func (s *Store) FindLedgerIngestGaps(ctx context.Context, from, to uint32) ([]LedgerGap, error) {
 	if to < from {

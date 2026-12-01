@@ -13,7 +13,7 @@ export const VERIFIED_INFO =
   "Every source's history is re-checked for gaps on a schedule (every 30 minutes; every 6 hours for the largest), and its completeness verdict is recomputed daily. A tick means the last verdict found the history complete and both checks are on schedule. Hover a tick for the exact times. This is not how old the data is — see Live lag.";
 
 export const LIVE_LAG_INFO =
-  "How far behind the latest ledger our processing of this source is. A quiet source still reads a few seconds, because every ledger up to the tip has been read; it is not the time since the source's last event. '—' means it could not be measured.";
+  "How far behind the latest ledger our processing of this source is: the time since the close of the newest ledger we have processed for it, as of the last refresh (every 15 s). A caught-up source reads a few seconds, because a ledger closes about every 5 s; a quiet source reads the same, since every ledger up to the tip has been read. It is not the time since the source's last event. '—' means it could not be measured.";
 
 // InfoTip — an (i) button that shows a short explanation on hover, focus or
 // tap, and hides it when the pointer or focus leaves. Click only opens: a tap
@@ -120,26 +120,52 @@ export function VerifiedCell(s: VerifiedState) {
   );
 }
 
-// liveLagNowSeconds ages the served lag by the time since the snapshot was
-// built, so a cached snapshot never reads fresher than it is. Null when
-// unmeasured, the snapshot is flagged stale, or its build time is unknown.
+// The page polls the snapshot every INGESTION_POLL_MS.
+export const INGESTION_POLL_MS = 15_000;
+// Mirrors ingestionSnapshotCadence in internal/api/v1/diagnostics_ingestion.go.
+const SNAPSHOT_REFRESH_MS = 15_000;
+// Mirrors the s-maxage of the endpoint's Cache-Control header.
+const SNAPSHOT_CACHE_MS = 15_000;
+// A snapshot is legitimately this old when rendered (refresh + shared cache +
+// poll), so within it the served lag stands as a timestamped measurement;
+// only age beyond it counts as a missed refresh.
+const SNAPSHOT_GRACE_S =
+  (SNAPSHOT_REFRESH_MS + SNAPSHOT_CACHE_MS + INGESTION_POLL_MS) / 1000;
+
+// liveLagSnapshotAgeSeconds is how old the snapshot is; null when its build
+// time is unknown.
+export function liveLagSnapshotAgeSeconds(builtAt: string): number | null {
+  const t = new Date(builtAt).getTime();
+  return Number.isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000);
+}
+
+// liveLagNowSeconds is the served lag plus however much older the snapshot is
+// than one refresh interval, so a frozen feed or missed refreshes cannot keep
+// a source looking healthy. Null when unmeasured, the snapshot is flagged
+// stale, or its build time is unknown.
 export function liveLagNowSeconds(
   lagS: number | undefined,
   builtAt: string,
   stale: boolean,
 ): number | null {
-  const t = new Date(builtAt).getTime();
-  if (stale || lagS == null || Number.isNaN(t)) return null;
-  return Math.floor(lagS + Math.max(0, (Date.now() - t) / 1000));
+  const ageS = liveLagSnapshotAgeSeconds(builtAt);
+  if (stale || lagS == null || ageS == null) return null;
+  return Math.floor(lagS + Math.max(0, ageS - SNAPSHOT_GRACE_S));
 }
 
 export function LiveLagCell({
   lagS,
   from,
+  snapshotAgeS,
 }: {
   lagS: number | null;
   from?: 'projector' | 'ingest';
+  snapshotAgeS?: number | null;
 }) {
+  const asOf =
+    snapshotAgeS != null && snapshotAgeS > SNAPSHOT_GRACE_S
+      ? ` As of ${formatDurationShort(snapshotAgeS)} ago.`
+      : '';
   const tone =
     lagS == null || lagS < 15
       ? 'text-ink-muted'
@@ -152,9 +178,9 @@ export function LiveLagCell({
       title={
         lagS == null
           ? 'Not measured.'
-          : from === 'ingest'
-            ? 'Written in the ingest pass; lag of the ingest cursor.'
-            : 'Lag of this source’s projector cursor.'
+          : (from === 'ingest'
+              ? 'Written in the ingest pass; lag of the ingest cursor.'
+              : 'Lag of this source’s projector cursor.') + asOf
       }
     >
       {lagS == null ? '—' : formatDurationShort(lagS)}
