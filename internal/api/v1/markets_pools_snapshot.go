@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -13,9 +14,9 @@ import (
 // poolsSnapshotOp labels the DEX-wide pools snapshot in the cache metrics, apart from the per-key "all_pools" scans.
 const poolsSnapshotOp = "pools_snapshot"
 
-// poolsSnapshotWait bounds how long an asset page waits on a cold snapshot fill before it takes its own per-asset scan; the
-// fill keeps running detached under marketsRefreshBudget.
-const poolsSnapshotWait = 250 * time.Millisecond
+// errPoolsSnapshotUnavailable tells an asset page to take its own per-asset scan: the snapshot's fill failed or found no slot, or
+// the stored copy could only be served degraded.
+var errPoolsSnapshotUnavailable = errors.New("pools snapshot unavailable")
 
 // poolsSnapshotServes reports a request cut from the DEX-wide pools snapshot: a first volume-ordered page of every DEX, unfiltered
 // or by asset. Ties and pagination match the store's because the store's order is total and the snapshot keeps it.
@@ -31,48 +32,58 @@ func poolsSnapshotKey(sources []string, order timescale.MarketsOrder) string {
 // poolsFromSnapshot serves a [poolsSnapshotServes] request from one cached every-row listing, so every asset shares one fill and
 // one refresh and a page costs an index lookup rather than its own scan.
 func (c *CachedMarketsReader) poolsFromSnapshot(ctx context.Context, filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, error) {
+	key, fill, view := c.poolsSnapshotParts(filter, limit, order)
+	return c.fetchPools(ctx, poolsSnapshotOp, key, marketsKeyDexHead, fill, view)
+}
+
+func (c *CachedMarketsReader) poolsSnapshotParts(filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) (
+	string, func(context.Context) (marketsPage[Pool], error), func(marketsPage[Pool]) ([]Pool, string),
+) {
 	sources := filter.Sources
 	forms := poolsAssetForms(filter.Asset)
-	return c.fetchPools(ctx, poolsSnapshotOp, poolsSnapshotKey(sources, order), marketsKeyDexHead, func(ctx context.Context) (marketsPage[Pool], error) {
-		rows, _, err := c.upstream.AllPools(ctx, timescale.PoolsFilter{Sources: sources}, "", timescale.PoolsLimitAll, order)
-		if err != nil {
-			return marketsPage[Pool]{}, err
+	return poolsSnapshotKey(sources, order), func(ctx context.Context) (marketsPage[Pool], error) {
+			rows, _, err := c.upstream.AllPools(ctx, timescale.PoolsFilter{Sources: sources}, "", timescale.PoolsLimitAll, order)
+			if err != nil {
+				return marketsPage[Pool]{}, err
+			}
+			return marketsPage[Pool]{rows: rows, index: poolsLegIndex(rows)}, nil
+		}, func(p marketsPage[Pool]) ([]Pool, string) {
+			if forms == nil {
+				return sliceHead(slices.Clone(p.rows[:min(len(p.rows), limit+1)]), "", limit, func(p Pool) string { return poolCursor(order, p) })
+			}
+			return cutAssetPage(p, forms, limit, order)
 		}
-		return marketsPage[Pool]{rows: rows, index: poolsLegIndex(rows)}, nil
-	}, func(p marketsPage[Pool]) ([]Pool, string) {
-		if forms == nil {
-			return sliceHead(slices.Clone(p.rows[:min(len(p.rows), limit+1)]), "", limit, func(p Pool) string { return poolCursor(order, p) })
-		}
-		return cutAssetPage(p, forms, limit, order)
-	})
 }
 
-// assetPoolsFromSnapshot answers an asset page from the snapshot when it is usable within its bounds; ok is false when the
-// caller should take the per-asset path instead (snapshot cold past snapshotWait, its fill failed or busy, or it is past its
-// stale bound), so the snapshot never answers worse than the per-asset key would.
-func (c *CachedMarketsReader) assetPoolsFromSnapshot(ctx context.Context, filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, bool) {
-	if !c.poolsSnapshotUsable(poolsSnapshotKey(filter.Sources, order)) {
-		return nil, "", time.Time{}, false, false
-	}
-	sctx, cancel := context.WithTimeout(ctx, c.snapshotWait)
-	defer cancel()
-	rows, next, at, stale, err := c.poolsFromSnapshot(sctx, filter, limit, order)
-	if err != nil {
-		return nil, "", time.Time{}, false, false
-	}
-	return rows, next, at, stale, true
-}
-
-// poolsSnapshotUsable reports whether the snapshot can answer cleanly: absent or filling (a cold fill may land within snapshotWait),
-// fresh, or expired with a refresh that can run and within its stale bound. A failed or overrun refresh, or no free refresh slot,
-// would serve a degraded last-good copy, so those go to the per-asset path.
-func (c *CachedMarketsReader) poolsSnapshotUsable(key string) bool {
+// assetPoolsFromSnapshot answers an asset page from the snapshot, deciding under the same lock as the read. A cold snapshot's
+// page waits on the one fill (started here if none is in flight) up to its own deadline; a deadline passing while the fill
+// runs answers [errMarketsFillBusy], the route's retryable busy-listing 503, and starts no scan of its own. It returns
+// [errPoolsSnapshotUnavailable] when the fill failed or found no slot, or a filled copy could only be served degraded, so the
+// caller takes the per-asset path and never answers worse than it would without the snapshot.
+func (c *CachedMarketsReader) assetPoolsFromSnapshot(ctx context.Context, filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, error) {
+	key, fill, view := c.poolsSnapshotParts(filter, limit, order)
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	e, ok := c.entries[key]
-	if !ok || e.at.IsZero() {
-		return true
+	if ok && !e.at.IsZero() && !c.poolsSnapshotCleanLocked(e) {
+		c.mu.Unlock()
+		return nil, "", time.Time{}, false, errPoolsSnapshotUnavailable
 	}
+	rows, next, at, stale, err := c.fetchPoolsLocked(ctx, poolsSnapshotOp, key, marketsKeyDexHead, fill, view, e, ok)
+	switch {
+	case err == nil:
+		return rows, next, at, stale, nil
+	case ctx.Err() == nil:
+		return nil, "", time.Time{}, false, errPoolsSnapshotUnavailable
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return nil, "", time.Time{}, false, errMarketsFillBusy
+	}
+	return nil, "", time.Time{}, false, ctx.Err()
+}
+
+// poolsSnapshotCleanLocked reports whether a filled snapshot entry serves without a degraded flag: fresh, or expired with a refresh
+// that can run and within its stale bound. A failed or overrun refresh, or no free refresh slot, would serve a degraded last-good
+// copy. Caller holds c.mu.
+func (c *CachedMarketsReader) poolsSnapshotCleanLocked(e *marketsCacheEntry) bool {
 	age := c.now().Sub(e.at)
 	if age < c.ttl {
 		return true

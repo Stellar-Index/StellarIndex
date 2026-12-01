@@ -38,9 +38,6 @@ type CachedMarketsReader struct {
 
 	// sparks caches the per-listing sparkline batch, which adds ~200 ms to a /v1/markets page on r1.
 	sparks *swrCache[map[string][]timescale.PairVolumePoint]
-
-	// snapshotWait is [poolsSnapshotWait]; a field so a test can hold an asset page on a gated snapshot fill.
-	snapshotWait time.Duration
 }
 
 // marketsCacheMaxEntries bounds the map: keys carry client-controlled parts (cursor, q, asset ids), so uncapped one caller could exhaust
@@ -114,8 +111,6 @@ func NewCachedMarketsReader(upstream MarketsReader, ttl time.Duration) *CachedMa
 		fills:     make(chan struct{}, marketsFillSlots),
 		refreshes: make(chan struct{}, marketsHeadRefreshSlots),
 		sparks:    newSWRCache[map[string][]timescale.PairVolumePoint](nil, "markets", "api-markets-sparkline-fill", ttl, marketsSparklineMaxEntries),
-
-		snapshotWait: poolsSnapshotWait,
 	}
 }
 
@@ -322,11 +317,9 @@ func (c *CachedMarketsReader) AllPoolsStale(ctx context.Context, filter timescal
 		if filter.Asset == "" {
 			return c.poolsFromSnapshot(ctx, filter, limit, order)
 		}
-		if rows, next, at, stale, ok := c.assetPoolsFromSnapshot(ctx, filter, limit, order); ok {
-			return rows, next, at, stale, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, "", time.Time{}, false, err
+		rows, next, at, stale, err := c.assetPoolsFromSnapshot(ctx, filter, limit, order)
+		if !errors.Is(err, errPoolsSnapshotUnavailable) {
+			return rows, next, at, stale, err
 		}
 	}
 	fetch := headLimit(cursor, limit)
@@ -522,12 +515,24 @@ func (c *CachedMarketsReader) fetchPools(
 	upstream func(context.Context) (marketsPage[Pool], error),
 	view func(marketsPage[Pool]) ([]Pool, string),
 ) ([]Pool, string, time.Time, bool, error) {
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	return c.fetchPoolsLocked(ctx, op, key, class, upstream, view, e, ok)
+}
+
+// fetchPoolsLocked is fetchPools from its entry lookup on; the caller holds c.mu, which it releases.
+func (c *CachedMarketsReader) fetchPoolsLocked(
+	ctx context.Context,
+	op, key string,
+	class marketsKeyClass,
+	upstream func(context.Context) (marketsPage[Pool], error),
+	view func(marketsPage[Pool]) ([]Pool, string),
+	e *marketsCacheEntry, ok bool,
+) ([]Pool, string, time.Time, bool, error) {
 	fill := "api-markets-pools-refresh"
 	if op == poolsSnapshotOp {
 		fill = "api-markets-pools-snapshot-fill"
 	}
-	c.mu.Lock()
-	e, ok := c.entries[key]
 
 	// (A) Fresh hit.
 	if ok && e.flight == nil && c.now().Sub(e.at) < c.ttl {

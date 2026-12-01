@@ -28,13 +28,14 @@ const (
 
 // orderedPoolsReader serves a fixed listing in the store's volume order (volume desc, null as 0, then source|base|quote asc) and
 // applies the store's filters: a sources set, and an asset matching either leg in its alias forms. Snapshot reads (PoolsLimitAll)
-// count in snapCalls, block on gate when set and fail with snapErr; every other read counts in pageCalls.
+// count in snapCalls, take snapDelay or block on gate when set, and fail with snapErr; every other read counts in pageCalls.
 type orderedPoolsReader struct {
 	fakeMarketsReader
 	rows      []Pool
 	snapCalls atomic.Int64
 	pageCalls atomic.Int64
 	gate      chan struct{}
+	snapDelay time.Duration
 	snapErr   error
 }
 
@@ -80,9 +81,14 @@ func (r *orderedPoolsReader) AllPools(ctx context.Context, filter timescale.Pool
 		r.pageCalls.Add(1)
 	} else {
 		r.snapCalls.Add(1)
-		if r.gate != nil {
+		var delay <-chan time.Time
+		if r.snapDelay > 0 {
+			delay = time.After(r.snapDelay)
+		}
+		if r.gate != nil || delay != nil {
 			select {
 			case <-r.gate:
+			case <-delay:
 			case <-ctx.Done():
 				return nil, "", ctx.Err()
 			}
@@ -158,28 +164,25 @@ func TestPoolsSnapshot_ConcurrentColdAssetsShareOneScan(t *testing.T) {
 	ctx := context.Background()
 	order := timescale.MarketsOrderVolume24hDesc
 	up := newOrderedPoolsReader()
-	up.gate = make(chan struct{})
+	up.snapDelay = 300 * time.Millisecond
 	c := NewCachedMarketsReader(up, time.Minute)
-	c.snapshotWait = time.Minute // hold every page on the one fill rather than its per-asset fallback
 	direct := newOrderedPoolsReader()
 
-	const n = 64
-	var started, done sync.WaitGroup
-	started.Add(n)
+	const n = 200
+	var done sync.WaitGroup
 	done.Add(n)
 	errs := make(chan error, n)
 	for i := range n {
 		go func() {
 			defer done.Done()
-			asset := snapshotAssets[i%len(snapshotAssets)]
-			if i%len(snapshotAssets) == len(snapshotAssets)-1 {
-				asset = fmt.Sprintf("Q%03d-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", i)
+			asset := fmt.Sprintf("Q%03d-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", i)
+			if i < len(snapshotAssets)-1 {
+				asset = snapshotAssets[i]
 			}
 			filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: asset}
-			started.Done()
 			got, next, err := c.AllPools(ctx, filter, "", 2, order)
 			if err != nil {
-				errs <- err
+				errs <- fmt.Errorf("asset=%q: %w", asset, err)
 				return
 			}
 			want, wantNext, _ := direct.AllPools(ctx, filter, "", 2, order)
@@ -188,9 +191,6 @@ func TestPoolsSnapshot_ConcurrentColdAssetsShareOneScan(t *testing.T) {
 			}
 		}()
 	}
-	started.Wait()
-	time.Sleep(10 * time.Millisecond) // let the callers reach the cold entry before the fill lands
-	close(up.gate)
 	done.Wait()
 	close(errs)
 	for err := range errs {
@@ -201,15 +201,30 @@ func TestPoolsSnapshot_ConcurrentColdAssetsShareOneScan(t *testing.T) {
 	}
 }
 
-// When the snapshot cannot answer cleanly (its cold fill has not landed within snapshotWait, the fill fails, or the stored copy
-// is past its stale bound after a failed refresh), an asset page takes its own per-asset scan and answers exactly as before.
+// A page whose deadline passes while the cold snapshot fill is still running answers the route's busy-listing error and starts
+// no per-asset scan: a scan per waiting page is the stampede the snapshot exists to prevent.
+func TestPoolsSnapshot_DeadlineOnRunningFillAnswersBusy(t *testing.T) {
+	up := newOrderedPoolsReader()
+	up.gate = make(chan struct{})
+	defer close(up.gate)
+	c := NewCachedMarketsReader(up, time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: "native"}
+	_, _, err := c.AllPools(ctx, filter, "", 100, timescale.MarketsOrderVolume24hDesc)
+	if !errors.Is(err, errMarketsFillBusy) {
+		t.Errorf("err = %v, want errMarketsFillBusy (503 Listing busy, Retry-After 5)", err)
+	}
+	if snap, page := up.calls(); snap != 1 || page != 0 {
+		t.Errorf("ran %d snapshot and %d per-asset scans, want 1 and 0", snap, page)
+	}
+}
+
+// When the snapshot cannot answer cleanly (its fill fails, or the stored copy is past its stale bound after a failed refresh), an
+// asset page takes its own per-asset scan and answers exactly as before.
 func TestPoolsSnapshot_UnavailableFallsBackToPerAssetScan(t *testing.T) {
 	order := timescale.MarketsOrderVolume24hDesc
 	cases := map[string]func(up *orderedPoolsReader, c *CachedMarketsReader){
-		"fill blocked": func(up *orderedPoolsReader, c *CachedMarketsReader) {
-			up.gate = make(chan struct{})
-			c.snapshotWait = 5 * time.Millisecond
-		},
 		"fill fails": func(up *orderedPoolsReader, _ *CachedMarketsReader) { up.snapErr = errors.New("scan failed") },
 		"past stale bound": func(_ *orderedPoolsReader, c *CachedMarketsReader) {
 			if _, _, err := c.AllPools(context.Background(), timescale.PoolsFilter{Sources: DexSourceNames()}, "", 1, order); err != nil {
@@ -231,9 +246,6 @@ func TestPoolsSnapshot_UnavailableFallsBackToPerAssetScan(t *testing.T) {
 			ctx, rep := withReadReport(context.Background())
 			filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: "native"}
 			got, next, _, stale, err := c.AllPoolsStale(ctx, filter, "", 2, order)
-			if up.gate != nil {
-				close(up.gate)
-			}
 			if err != nil {
 				t.Fatalf("asset page failed with the snapshot unavailable: %v", err)
 			}
