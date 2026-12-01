@@ -238,7 +238,8 @@ func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractSt
 			s.settle(found, tip)
 			return nil
 		}
-		prev, prevAt = r.supplyTTL.get(s.ContractID) // the joined lookup stored it
+		// A joined lookup stored the memo; with no slot free it stays nil and the full lookup runs in this fill.
+		prev, prevAt = r.supplyTTL.get(s.ContractID)
 	case r.supplyTTL.refreshDue(prevAt):
 		r.supplyTTL.refresh(s.ContractID, r.fullTTLLookup(s, tip)) //nolint:contextcheck // intentional detach: the lookup runs on the reader's lifecycle, past this fill
 	}
@@ -290,18 +291,20 @@ func (r *ExplorerReader) memoTTLLookup(
 
 // coldTTLLookup runs the full lookup for a contract with no memo through [supplyTTLMemo.detachedLookup], so a first lookup that
 // outlasts this fill's deadline still completes and stores the memo the next fill reads. ran=false: this fill joined its
-// contract's lookup and reads the memo it stored.
+// contract's lookup and reads the memo it stored, or no slot was free and memoTTLLookup looks up in this fill.
 func (r *ExplorerReader) coldTTLLookup(
 	ctx context.Context, s *ContractStorageSupply, tip uint32, steps *fillSteps,
 ) (found map[string]uint32, ran bool, err error) {
 	if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
 		return nil, false, fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
 	}
+	t0 := time.Now()
+	found, ran, detached, err := r.supplyTTL.detachedLookup(ctx, s.ContractID, r.fullTTLLookup(s, tip))
+	if !detached {
+		return nil, false, nil
+	}
 	steps.detached = true
-	err = steps.run("ttl_lookup", func() (err error) {
-		found, ran, err = r.supplyTTL.detachedLookup(ctx, s.ContractID, r.fullTTLLookup(s, tip))
-		return err
-	})
+	steps.parts = append(steps.parts, fmt.Sprintf("ttl_lookup=%dms", time.Since(t0).Milliseconds()))
 	if err != nil {
 		return nil, false, fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", s.ContractID, err)
 	}

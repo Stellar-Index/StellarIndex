@@ -200,13 +200,9 @@ func TestSupplyTTLMemoRefreshesEarlyAndNeverServesPastMaxAge(t *testing.T) {
 	}
 }
 
-// Detached lookups run at most detachedTTLLookupSlots at once, the rest queue, one per contract; a second fill of a contract
-// joins its lookup; the queue is bounded; a panic and the reader's Close release everything.
-func TestDetachedTTLLookupsAreBoundedAndQueued(t *testing.T) {
-	var m supplyTTLMemo
-	release := make(chan struct{})
-	var running atomic.Int32
-	slow := func(ctx context.Context) (map[string]uint32, error) {
+// blockedLookup returns a lookup that holds until release closes (or its ctx ends), counting how many are running.
+func blockedLookup(release <-chan struct{}, running *atomic.Int32) func(context.Context) (map[string]uint32, error) {
+	return func(ctx context.Context) (map[string]uint32, error) {
 		running.Add(1)
 		defer running.Add(-1)
 		select {
@@ -216,18 +212,94 @@ func TestDetachedTTLLookupsAreBoundedAndQueued(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// With both detached slots held by slow lookups, a small contract with no memo looks up in its own fill and is read: no
+// contract waits on or is refused by another's lookup.
+func TestDetachedTTLSlotsHeldStillReadASmallContract(t *testing.T) {
+	h := newMemoHarness(t)
+	for _, k := range h.keys {
+		h.conn.liveUntil[k] = h.conn.tip + 100
+	}
+	release := make(chan struct{})
+	defer close(release)
+	var running atomic.Int32
+	for _, id := range []string{"big-1", "big-2"} {
+		h.r.supplyTTL.refresh(id, blockedLookup(release, &running))
+	}
+	waitFor(t, "both slots held", func() bool { return running.Load() == detachedTTLLookupSlots })
+
+	h.script()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got, err := h.r.ContractStorageSupply(ctx, caocxwnxContractID)
+	if err != nil {
+		t.Fatalf("small contract with both slots held: %v, want a reading from its own lookup", err)
+	}
+	if got.Total == nil || got.Total.Sign() == 0 {
+		t.Fatalf("total = %v, want the storage sum", got.Total)
+	}
+	if ok, _ := memoAt(&h.r.supplyTTL, caocxwnxContractID); !ok {
+		t.Error("the fill's own full lookup stored no memo")
+	}
+}
+
+// Many contracts with no memo at once: two take the slots, every other one is told to look up in its own fill, none is refused.
+func TestDetachedTTLLookupManyColdContractsAreNeverRefused(t *testing.T) {
+	var m supplyTTLMemo
+	release := make(chan struct{})
+	var running atomic.Int32
+	const n = supplyTTLMemoMaxContracts + 8
+	type result struct {
+		detached bool
+		err      error
+	}
+	results := make(chan result, n)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	for i := range n {
+		go func() {
+			_, _, detached, err := m.detachedLookup(ctx, "c"+strconv.Itoa(i), blockedLookup(release, &running))
+			results <- result{detached, err}
+		}()
+	}
+	var detached, inFill int
+	for range n {
+		r := <-results
+		switch {
+		case !r.detached && r.err == nil:
+			inFill++
+		case r.detached && errors.Is(r.err, context.DeadlineExceeded):
+			detached++
+		default:
+			t.Errorf("detached=%v err=%v: neither its own lookup nor a wait on its own deadline", r.detached, r.err)
+		}
+	}
+	if detached != detachedTTLLookupSlots || inFill != n-detachedTTLLookupSlots {
+		t.Errorf("%d detached, %d in their own fill; want %d and %d", detached, inFill, detachedTTLLookupSlots, n-detachedTTLLookupSlots)
+	}
+	close(release)
+	waitFor(t, "the slots to free", func() bool { return flightsIdle(&m) })
+}
+
+// A second fill of a contract joins its running lookup; an early refresh with no free slot does not start and never blocks;
+// a panic releases the slot; the reader's Close ends running lookups and starts no more.
+func TestDetachedTTLLookupJoinPanicAndClose(t *testing.T) {
+	var m supplyTTLMemo
+	release := make(chan struct{})
+	var running atomic.Int32
+	slow := blockedLookup(release, &running)
 	leaderDone := make(chan error, 1)
 	go func() {
-		found, ran, err := m.detachedLookup(context.Background(), "A", slow)
+		found, ran, _, err := m.detachedLookup(context.Background(), "A", slow)
 		if err == nil && (!ran || found["k"] != 1) {
 			err = errors.New("leader did not get its own result")
 		}
 		leaderDone <- err
 	}()
-	for _, id := range []string{"B", "C"} {
-		m.refresh(id, slow)
-	}
-	waitFor(t, "two lookups running", func() bool { return running.Load() == 2 })
+	m.refresh("B", slow)
+	waitFor(t, "both slots held", func() bool { return running.Load() == 2 })
+	m.refresh("C", slow) // no slot: must return at once and start nothing
 	time.Sleep(20 * time.Millisecond)
 	if n := running.Load(); n != 2 {
 		t.Fatalf("%d lookups running, want %d", n, detachedTTLLookupSlots)
@@ -235,23 +307,16 @@ func TestDetachedTTLLookupsAreBoundedAndQueued(t *testing.T) {
 
 	joinCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, ran, err := m.detachedLookup(joinCtx, "A", slow); ran || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("joiner: ran=%v err=%v, want it to wait on its own deadline without starting a lookup", ran, err)
+	if _, ran, detached, err := m.detachedLookup(joinCtx, "A", slow); ran || !detached || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("joiner: ran=%v detached=%v err=%v, want it to wait on its own deadline without starting a lookup", ran, detached, err)
 	}
-	for i := 0; i < supplyTTLMemoMaxContracts; i++ {
-		m.refresh("q"+strconv.Itoa(i), slow)
-	}
-	if _, _, err := m.detachedLookup(t.Context(), "overflow", slow); !errors.Is(err, errDetachedTTLLookupsFull) {
-		t.Fatalf("err = %v, want errDetachedTTLLookupsFull once the queue is full", err)
-	}
-
 	close(release)
 	if err := <-leaderDone; err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the queue to drain", func() bool { return flightsIdle(&m) })
+	waitFor(t, "the slots to free", func() bool { return flightsIdle(&m) })
 
-	if _, _, err := m.detachedLookup(t.Context(), "P", func(context.Context) (map[string]uint32, error) { panic("boom") }); !errors.Is(err, errDetachedTTLLookupPanicked) {
+	if _, _, _, err := m.detachedLookup(t.Context(), "P", func(context.Context) (map[string]uint32, error) { panic("boom") }); !errors.Is(err, errDetachedTTLLookupPanicked) {
 		t.Fatalf("err = %v, want the panic reported", err)
 	}
 
@@ -259,7 +324,7 @@ func TestDetachedTTLLookupsAreBoundedAndQueued(t *testing.T) {
 	defer close(block)
 	stopped := make(chan error, 1)
 	go func() {
-		_, _, err := m.detachedLookup(context.Background(), "S", func(ctx context.Context) (map[string]uint32, error) {
+		_, _, _, err := m.detachedLookup(context.Background(), "S", func(ctx context.Context) (map[string]uint32, error) {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -269,12 +334,12 @@ func TestDetachedTTLLookupsAreBoundedAndQueued(t *testing.T) {
 		})
 		stopped <- err
 	}()
-	waitFor(t, "the lookup to queue", func() bool { return !flightsIdle(&m) })
+	waitFor(t, "the lookup to start", func() bool { return !flightsIdle(&m) })
 	m.stop()
 	if err := <-stopped; err == nil {
 		t.Fatal("a detached lookup survived the reader's Close")
 	}
-	if _, _, err := m.detachedLookup(t.Context(), "after", slow); !errors.Is(err, errReaderClosed) {
-		t.Fatalf("err = %v after Close, want errReaderClosed", err)
+	if _, _, detached, err := m.detachedLookup(t.Context(), "after", slow); detached || err != nil {
+		t.Fatalf("after Close: detached=%v err=%v, want no detached lookup started", detached, err)
 	}
 }

@@ -136,6 +136,91 @@ func TestRWADirectoryGateContextKeepsTheBuildDeadline(t *testing.T) {
 	}
 }
 
+// Valuation ends early enough that the gates always keep their budget before the build's deadline.
+func TestRWAValuationBudgetLeavesTheGateItsBudget(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	for _, tt := range []struct {
+		name string
+		left time.Duration
+		want time.Duration
+	}{
+		{"ample time", 20 * time.Second, rwaContractValuationBudget},
+		{"exactly valuation plus gate", rwaContractValuationBudget + rwaDirectoryGateBudget, rwaContractValuationBudget},
+		{"less: valuation shortened", 10 * time.Second, 10*time.Second - rwaDirectoryGateBudget},
+		{"exactly the gate budget", rwaDirectoryGateBudget, 0},
+		{"inside the gate budget: already past", 3 * time.Second, -2 * time.Second},
+	} {
+		if got := rwaValuationDeadline(now, now.Add(tt.left), true).Sub(now); got != tt.want {
+			t.Errorf("%s: valuation ends %s from now, want %s", tt.name, got, tt.want)
+		}
+	}
+	if got := rwaValuationDeadline(now, time.Time{}, false).Sub(now); got != rwaContractValuationBudget {
+		t.Errorf("no build deadline: valuation ends %s from now, want %s", got, rwaContractValuationBudget)
+	}
+}
+
+// A slow listing step leaves the build 6 s: valuation gets 1 s, and the gate still runs with its whole budget after it.
+// With 3 s left valuation gets nothing, its rows are cut, and the gate still runs.
+func TestRWAContractListingRows_SlowListingStepStillLeavesTheGateItsBudget(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		left    time.Duration
+		wantCut bool
+	}{
+		{"valuation shortened", 6 * time.Second, false},
+		{"no valuation left", 3 * time.Second, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			build, cancel := context.WithTimeout(t.Context(), tt.left)
+			defer cancel()
+			vctx, done := withRWAValuationBudget(build)
+			defer done()
+			buildDL, _ := build.Deadline()
+			if dl, _ := vctx.Deadline(); dl.After(buildDL.Add(-rwaDirectoryGateBudget)) {
+				t.Fatalf("valuation ends %v, later than the gate budget before the build deadline %v", dl, buildDL)
+			}
+			// The gate runs once valuation has ended; its deadline must still leave it the whole budget.
+			if dl, _ := vctx.Deadline(); buildDL.Sub(dl) < rwaDirectoryGateBudget {
+				t.Fatalf("the gate is left %s after valuation, want at least %s", buildDL.Sub(dl), rwaDirectoryGateBudget)
+			}
+
+			dir := &ctxDirectory{entries: map[string]timescale.DirectoryEntry{
+				budgetOtherContract: {Address: budgetOtherContract, Tags: []string{"malicious"}},
+			}}
+			ctx, spend := context.WithCancel(vctx)
+			defer spend()
+			decimals := TokenDecimalsReader(budgetSpendingDecimals{spend: spend})
+			if tt.wantCut {
+				decimals = stalledTokenDecimals{}
+			}
+			s := &Server{
+				Options: Options{
+					ContractCatalogue: pricedContractCatalogue(budgetCleanContract, budgetOtherContract),
+					TokenDecimals:     decimals,
+					Directory:         dir,
+				},
+				logger: discardLogger(),
+			}
+			out, cut, err := s.rwaContractListingRows(ctx, []rwaContractMember{{contractID: budgetCleanContract}, {contractID: budgetOtherContract}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cut != tt.wantCut {
+				t.Errorf("cut = %v, want %v", cut, tt.wantCut)
+			}
+			if dir.asked == 0 {
+				t.Fatal("the directory gate never ran")
+			}
+			if clean := out[budgetCleanContract]; clean.issuerDirectoryUnchecked {
+				t.Error("the clean contract was withheld as unchecked: the gate ran on a dead context")
+			}
+			if scam := out[budgetOtherContract]; scam.PriceUSD != nil {
+				t.Errorf("scam-tagged contract priced at %s, want withheld", *scam.PriceUSD)
+			}
+		})
+	}
+}
+
 // A directory lookup that fails is still no verdict: every row's pricing is withheld.
 func TestRWAContractListingRows_DirectoryFailureWithholdsEveryRow(t *testing.T) {
 	s := &Server{

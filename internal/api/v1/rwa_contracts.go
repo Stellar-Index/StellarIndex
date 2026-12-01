@@ -53,9 +53,21 @@ var contractSupplyReadWait = 2500 * time.Millisecond
 // deadline after the budget is spent.
 type rwaBuildCtxKey struct{}
 
-// withRWAValuationBudget bounds ctx (the view build's) by rwaContractValuationBudget, remembering ctx for the directory gates.
+// withRWAValuationBudget bounds ctx (the view build's) by [rwaValuationDeadline], remembering ctx for the directory gates.
 func withRWAValuationBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithValue(ctx, rwaBuildCtxKey{}, ctx), rwaContractValuationBudget)
+	dl, hasDeadline := ctx.Deadline()
+	return context.WithDeadline(context.WithValue(ctx, rwaBuildCtxKey{}, ctx), rwaValuationDeadline(time.Now(), dl, hasDeadline))
+}
+
+// rwaValuationDeadline ends the contract valuation at the earlier of rwaContractValuationBudget from now and
+// rwaDirectoryGateBudget before the build's deadline, so the gates that run after it always have their budget. A build already
+// closer to its deadline than that gets a deadline already past: no valuation, its rows unread and flagged, and the gates run.
+func rwaValuationDeadline(now, buildDeadline time.Time, hasDeadline bool) time.Time {
+	end := now.Add(rwaContractValuationBudget)
+	if gateStart := buildDeadline.Add(-rwaDirectoryGateBudget); hasDeadline && gateStart.Before(end) {
+		return gateStart
+	}
+	return end
 }
 
 // ─── storage seams ──────────────────────────────────────────────────
