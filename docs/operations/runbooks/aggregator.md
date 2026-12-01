@@ -480,10 +480,10 @@ Seed the missing spelling with the flagged row's decimals: [dex.md#dex-nonstanda
 
 ## stellarindex_decimals_guard_unconfirmed
 
-P3 ticket, `for: 1h`. A correction write is stranded, or the count of unreadable assets rose over the last day.
+P3 ticket, `for: 1h`. A correction write is stranded, or an unreadable asset's trading turned material in the last day.
 
 - `stellarindex_decimals_guard_pending_writes`: a token's `decimals()` was confirmed non-7 and the `nonstandard_decimals_assets` write keeps failing. Its pairs are served uncorrected. The guard retries every 15 minutes.
-- `stellarindex_decimals_guard_unresolved_assets`: the lake could not derive `decimals()` for a traded Soroban asset. Its pairs are priced on the 7-decimals assumption. The alert reads the per-asset series `stellarindex_decimals_guard_unresolved_asset` and fires for an asset that was not in the set a day earlier, so a standing member does not ticket and a new one tickets for one day, named in the `asset` label.
+- `stellarindex_decimals_guard_unresolved_asset_material`: the lake could not derive `decimals()` for a traded Soroban asset, and its trailing-24h USD volume across all its pairs reaches the price serve floor (`pricing_guard.substance_min_volume_usd`, default $1,000; any valued trade when the gate is off or its window exceeds 24h) or includes a trade with no USD valuation. Its pairs are priced on the 7-decimals assumption. The alert fires for an asset that was not material at any time in the previous day, so a standing member does not ticket and a new one tickets for one day, named in the `asset` label. An unresolved asset trading below the floor is counted in `stellarindex_decimals_guard_unresolved_asset` and logged, without a ticket; `/v1/vwap`, `/v1/twap`, `/v1/ohlc`, charts and market rows still serve its price, flagged `thin_market`.
 
 ### Check
 

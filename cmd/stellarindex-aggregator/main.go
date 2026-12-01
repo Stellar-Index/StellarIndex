@@ -804,7 +804,9 @@ func run(cfgPath string, dryRun bool) error {
 				Logger: logger.With("component", "decimals-guard"),
 				// Persists each confirmed offender into nonstandard_decimals_assets (migration 0093) so the API's read-time
 				// serving guard can decline pricing — turns detection into an actual stop-serving lever.
-				Writer: store,
+				Writer:            store,
+				Volume:            store,
+				MaterialVolumeUSD: decimalsMaterialFloor(withholding.Substance),
 			})
 			// Startup pass over the 90-day window: catches a non-7-decimal token that went DORMANT
 			// before the periodic sweep's short (20m) window saw it. Run repeats it every 6 h, so a
@@ -2282,6 +2284,19 @@ func buildAggregatorSubstanceGate(cfg config.PricingGuardConfig, store *timescal
 		cfg.SubstanceMinVolumeUSD, cfg.SubstanceMinBuckets,
 		cfg.SubstanceMinSpanMinutes, cfg.SubstanceWindowHours)
 	return pricingguard.NewSubstanceGate(store, pricingguard.SubstanceGateOptions{Policy: pol, Logger: logger})
+}
+
+// decimalsMaterialFloor is the trailing-24h USD volume at which the decimals guard tickets an unresolved asset: the price serve
+// floor, or any valued trade when the gate is off or measures over more than the guard's 24h read (it must alert more, not less).
+func decimalsMaterialFloor(gate *pricingguard.SubstanceGate) *big.Rat {
+	if gate == nil {
+		return new(big.Rat)
+	}
+	pol := gate.Policy()
+	if pol.Window > 24*time.Hour {
+		return new(big.Rat)
+	}
+	return pol.MinVolumeUSD
 }
 
 // mevObserver adapts the MEV worker's per-run outcomes to Prometheus (counter, duration histogram

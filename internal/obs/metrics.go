@@ -348,6 +348,7 @@ func registerAppMetricsTail() {
 		DecimalsGuardPendingWrites,
 		DecimalsGuardUnresolvedAssets,
 		DecimalsGuardUnresolvedAsset,
+		DecimalsGuardUnresolvedAssetMaterial,
 		PriceServeDeclinedNonstandardDecimalsTotal,
 		NonstandardDecimalsCacheRefreshFailuresTotal,
 		NonstandardDecimalsPartialAliasFamilyTotal,
@@ -3203,6 +3204,15 @@ var DecimalsGuardUnresolvedAsset = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
 		Name: "stellarindex_decimals_guard_unresolved_asset",
 		Help: "1 for each DEX-traded Soroban asset whose decimals() the decimals guard could not derive from the lake; the series is removed once the asset is read or seeded. The members of stellarindex_decimals_guard_unresolved_assets.",
+	},
+	[]string{"asset"},
+)
+
+// DecimalsGuardUnresolvedAssetMaterial names each unresolved asset whose trailing trading is material, the alert's signal.
+var DecimalsGuardUnresolvedAssetMaterial = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "stellarindex_decimals_guard_unresolved_asset_material",
+		Help: "1 for each member of stellarindex_decimals_guard_unresolved_asset whose trailing-24h USD trading volume reaches the price serve floor, or includes a trade with no USD valuation; absent otherwise. Removed once the asset is read, seeded or falls below the floor.",
 	},
 	[]string{"asset"},
 )

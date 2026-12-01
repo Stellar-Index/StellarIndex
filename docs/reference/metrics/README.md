@@ -2061,7 +2061,13 @@ Gauge, label `asset`.
 
 1 for each member of the unresolved set; the series is removed once the asset is read or seeded.
 
-Alert `stellarindex_decimals_guard_unconfirmed` (a pending write, or an unresolved asset that was not in the set a day earlier, for 1 h), scoped to the aggregator job.
+### `stellarindex_decimals_guard_unresolved_asset_material`
+
+Gauge, label `asset`.
+
+1 for each unresolved asset whose trailing-24h USD volume reaches the price serve floor or includes a trade with no USD valuation; absent otherwise. One series at most per unresolved asset.
+
+Alert `stellarindex_decimals_guard_unconfirmed` (a pending write, or an unresolved asset that was not material at any time in the previous day, for 1 h), scoped to the aggregator job.
 
 ## Nonstandard-decimals serving guard (API binary)
 
@@ -2329,6 +2335,7 @@ Emitted into `data_freshness.prom` by `stellarindex-ops cagg-history -textfile`,
 
 ## Changelog
 
+- 2026-12-01 — added `stellarindex_decimals_guard_unresolved_asset_material`; `stellarindex_decimals_guard_unconfirmed` reads it instead of `stellarindex_decimals_guard_unresolved_asset`.
 - 2026-11-15 — added `stellarindex_aggregator_supply_refresh_enabled` and the `stellarindex_prometheus_rules_failing`, `stellarindex_retention_reaper_failing` and `stellarindex_pricingguard_failing_open` alerts.
 - 2026-11-15 — added `stellarindex_decimals_guard_unresolved_asset`, `stellarindex_login_code_failures_total` and the `stellarindex_login_code_guessing` and `stellarindex_registration_table_growing` alerts.
 - 2026-11-14 — added `stellarindex_decimals_guard_pending_writes`, `stellarindex_decimals_guard_unresolved_assets` and `stellarindex_decimals_guard_unconfirmed` alert.

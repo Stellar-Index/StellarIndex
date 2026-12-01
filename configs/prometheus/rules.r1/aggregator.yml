@@ -569,17 +569,21 @@ groups:
       # written. These two gauges are the cases in between: confirmed but not
       # written, and enumerated but not readable. Scoped to the aggregator job
       # because every binary registers the gauges at zero. The unresolved arm
-      # looks back over the whole previous day, not one instant, so a gap in
-      # the series (a restart's backfill, a scrape outage) does not ticket
-      # every standing member a day later.
+      # reads the material subset (trailing-24h USD volume at the price serve
+      # floor, or a trade with no USD valuation); dust trading stays counted
+      # in stellarindex_decimals_guard_unresolved_asset without a ticket. It
+      # looks back over the whole previous day of the material series, not
+      # one instant, so a gap (a restart's backfill, a scrape outage) does not
+      # ticket every standing member a day later, while an asset that turns
+      # material days after it first traded still tickets.
       - alert: stellarindex_decimals_guard_unconfirmed
         expr: |
           stellarindex_decimals_guard_pending_writes{job="stellarindex-aggregator"} > 0
           or
           (
-            stellarindex_decimals_guard_unresolved_asset{job="stellarindex-aggregator"}
+            stellarindex_decimals_guard_unresolved_asset_material{job="stellarindex-aggregator"}
             unless
-            max_over_time(stellarindex_decimals_guard_unresolved_asset{job="stellarindex-aggregator"}[1d] offset 1d)
+            max_over_time(stellarindex_decimals_guard_unresolved_asset_material{job="stellarindex-aggregator"}[1d] offset 1d)
           )
         for: 1h
         labels:
@@ -588,19 +592,21 @@ groups:
           component: aggregator
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_decimals_guard_unconfirmed
-          summary: "Decimals guard holds an unwritten correction or a newly traded asset whose decimals() it could not read — pairs may be served on an unverified scale (P3)"
+          summary: "Decimals guard holds an unwritten correction or a materially traded asset whose decimals() it could not read — pairs may be served on an unverified scale (P3)"
           description: |
             The aggregator's decimals guard (internal/decimalsguard) reports
             either a confirmed non-7-decimal asset whose
             nonstandard_decimals_assets write keeps failing
             (stellarindex_decimals_guard_pending_writes; its pairs are served
-            uncorrected until the write lands) or a newly traded Soroban asset
-            whose decimals() the lake could not derive
-            (stellarindex_decimals_guard_unresolved_asset, whose asset label
-            names it; its pairs are priced on the 7-decimals assumption, not
-            on a reading; the arm fires for an asset that was not in the set
-            a day earlier, so it clears by itself a day after the asset
-            appeared). The aggregator log names the asset in both cases.
+            uncorrected until the write lands) or a Soroban asset whose
+            decimals() the lake could not derive and whose trailing-24h
+            trading reaches the price serve floor or cannot be valued in USD
+            (stellarindex_decimals_guard_unresolved_asset_material, whose
+            asset label names it; its pairs are priced on the 7-decimals
+            assumption, not on a reading; the arm fires for an asset that was
+            not material at any time in the previous day, so it clears by
+            itself a day after the asset turned material). The aggregator log
+            names the asset in both cases.
             Runbook: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/aggregator.md#stellarindex_decimals_guard_unconfirmed
 
       # ── Decimals-guard sweep heartbeat ──
