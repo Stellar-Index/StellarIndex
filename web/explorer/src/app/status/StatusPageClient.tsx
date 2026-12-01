@@ -26,10 +26,12 @@ import { useStatus } from '@/api/hooks';
 import { DataTrustTabs } from '@/components/nav/DataTrustTabs';
 import BackupsPanel from './BackupsPanel';
 import {
+  INGESTION_POLL_MS,
   InfoTip,
   LIVE_LAG_INFO,
   LiveLagCell,
   liveLagNowSeconds,
+  liveLagSnapshotAgeSeconds,
   VERIFIED_INFO,
   VerifiedCell,
 } from './CoverageFreshness';
@@ -604,7 +606,7 @@ export default function StatusPageClient({
   >({});
 
   // Per-region ingestion snapshot. One fetch per region per
-  // POLL_INTERVAL_MS (the backend response has Cache-Control
+  // INGESTION_POLL_MS (the backend response has Cache-Control
   // public, max-age=15 so the underlying load is minimal even
   // across many viewers). Each region polls independently —
   // r2 timing out doesn't stall r1's refresh.
@@ -654,7 +656,7 @@ export default function StatusPageClient({
       for (const r of REGIONS) {
         pollRegion(r);
       }
-    }, POLL_INTERVAL_MS);
+    }, INGESTION_POLL_MS);
     return () => {
       cancelled = true;
       stop();
@@ -2488,6 +2490,7 @@ function BackfillCoverageTable({
                   <LiveLagCell
                     lagS={liveLagNowSeconds(r.live_lag_seconds, builtAt, stale)}
                     from={r.live_lag_from}
+                    snapshotAgeS={liveLagSnapshotAgeSeconds(builtAt)}
                   />
                   <td className="tnum text-ink-muted px-3 py-2 text-right">
                     {r.entries.toLocaleString('en-US')}

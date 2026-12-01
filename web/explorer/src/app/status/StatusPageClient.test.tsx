@@ -144,7 +144,7 @@ function renderPage(seedIncidents: IncidentHistoryEntry[] = []) {
   return { client, ...utils };
 }
 
-// Captures the page's 30 s poll callbacks so a second poll fires
+// Captures the page's 30 s and 15 s poll callbacks so a second poll fires
 // deterministically (fake timers fight testing-library's waitFor).
 function capturePolls() {
   const polls: Array<() => void> = [];
@@ -154,7 +154,7 @@ function capturePolls() {
     ms?: number,
     ...rest: unknown[]
   ) => {
-    if (ms === 30_000) polls.push(fn);
+    if (ms === 30_000 || ms === 15_000) polls.push(fn);
     return realSetInterval(fn, ms, ...rest);
   }) as typeof setInterval);
   return () =>
