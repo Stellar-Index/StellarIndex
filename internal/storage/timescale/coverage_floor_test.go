@@ -228,6 +228,65 @@ func TestEarliestBucket_IssuedStatementCarriesTheClosedBucketGuard(t *testing.T)
 	}
 }
 
+// TestEarliestBuckets_OneStatementWithEverySingleReadsArms: a batch is one statement whose rows are exactly the arms each
+// lookup's single read runs (its legs' spellings, flipped unless as-stored, quote literal when asked), bound like them.
+func TestEarliestBuckets_OneStatementWithEverySingleReadsArms(t *testing.T) {
+	xu := testXLMUSDCPair(t) // native/USDC: native's three spellings against USDC's one
+	lookups := []FloorLookup{{Pair: xu}, {Pair: xu, AsStored: true}, {Pair: xu, LiteralQuote: true}}
+	day := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	store, conn := newScriptedStore(t, scriptedResult{cols: []string{"ord", "min"}, rows: [][]driver.Value{{int64(1), day}, {int64(2), nil}}})
+	to := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	from := to.Add(-90 * 24 * time.Hour)
+	got, err := store.EarliestBuckets(context.Background(), lookups, Granularity1d, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conn.stmts) != 1 {
+		t.Fatalf("%d statements for %d lookups, want 1", len(conn.stmts), len(lookups))
+	}
+	stmt := conn.stmts[0]
+	ords, bases, quotes := stmt.arg(t, 1).([]int64), stmt.arg(t, 2).([]string), stmt.arg(t, 3).([]string)
+	arms := map[int64][]string{}
+	for i := range ords {
+		arms[ords[i]] = append(arms[ords[i]], bases[i]+"/"+quotes[i])
+	}
+	bs, qs := earliestBucketLegs(xu, true)
+	_, lq := earliestBucketLegs(xu, false)
+	var either, stored, literal []string
+	for _, b := range bs {
+		for _, q := range qs {
+			either, stored = append(either, b+"/"+q, q+"/"+b), append(stored, b+"/"+q)
+		}
+		for _, q := range lq {
+			literal = append(literal, b+"/"+q, q+"/"+b)
+		}
+	}
+	for ord, want := range map[int64][]string{1: either, 2: stored, 3: literal} {
+		if fmt.Sprint(arms[ord]) != fmt.Sprint(want) {
+			t.Errorf("lookup %d arms %v, want %v", ord, arms[ord], want)
+		}
+	}
+	if stmt.arg(t, 4) != any(from) || stmt.arg(t, 5) != any(to) {
+		t.Errorf("bounds $4 %v $5 %v, want %v %v", stmt.arg(t, 4), stmt.arg(t, 5), from, to)
+	}
+	if ms := regexp.MustCompile(`p\.bucket <= \$5::timestamptz - INTERVAL '1 day'`).FindAllString(stmt.sql, -1); len(ms) != 1 {
+		t.Errorf("closed-bucket guard missing:\n%s", stmt.sql)
+	}
+	want := []FloorResult{{Floor: day, Found: true}, {}, {}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("results %v, want %v (a NULL or missing row is absent)", got, want)
+	}
+}
+
+// TestEarliestBuckets_StatementErrorIsAnError: a failed statement fails the batch, never reads as absent.
+func TestEarliestBuckets_StatementErrorIsAnError(t *testing.T) {
+	store, _ := newScriptedStore(t, scriptedResult{err: fmt.Errorf("prices_1d unavailable")})
+	to := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	if _, err := store.EarliestBuckets(context.Background(), []FloorLookup{{Pair: testXLMUSDCPair(t)}}, Granularity1d, to.Add(-time.Hour*48), to); err == nil {
+		t.Error("a failed statement returned no error")
+	}
+}
+
 // TestPricelessPricedIncludesServedSnapshot pins the served-price arm into the tripwire's priced set, in
 // both the sweep and the single-asset probe, with the listing's staleness bound: an asset /v1/assets prices
 // must never page as priceless.

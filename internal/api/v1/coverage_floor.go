@@ -353,6 +353,10 @@ func (s *Server) probeCoverageSet(ctx context.Context, set coverageSet) []covera
 	for i := range results {
 		results[i].outcome = coverageFloorFailed
 	}
+	if batch, ok := s.CoverageFloor.(CoverageFloorBatchReader); ok {
+		s.probeCoverageBatch(probeCtx, batch, pairs, set.span, results)
+		return results
+	}
 	var failed atomic.Bool
 	forEachBounded(s.logger, len(pairs), coverageFloorProbeParallel, func(i int) {
 		if failed.Load() {
