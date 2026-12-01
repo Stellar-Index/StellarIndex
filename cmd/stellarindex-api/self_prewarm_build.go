@@ -457,9 +457,7 @@ func (w *buildWarmer) askUntilAnswered(ctx context.Context, path string, fill bo
 		if wait == 0 {
 			return code
 		}
-		if refused.IsZero() {
-			refused = w.now()
-		}
+		refused = w.firstAt(refused)
 		if !w.sleepUntil(ctx, wait, deadline) || !fill || w.now().Sub(refused) >= buildWarmFillHold {
 			return code
 		}
@@ -495,9 +493,7 @@ func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Ti
 			held, heldSince = true, time.Time{}
 		}
 		rows, code, answered, wait := w.readListing(path)
-		if heldSince.IsZero() {
-			heldSince = w.now()
-		}
+		heldSince = w.firstAt(heldSince)
 		if answered || w.now().Sub(heldSince) >= buildWarmFillHold {
 			w.release(w.lanes, fill)
 			held = false
@@ -517,6 +513,14 @@ func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Ti
 		}
 		backoff = min(2*backoff, buildWarmBackoffMax)
 	}
+}
+
+// firstAt is t, or now when t is unset: the time of the first of a series of answers.
+func (w *buildWarmer) firstAt(t time.Time) time.Time {
+	if t.IsZero() {
+		return w.now()
+	}
+	return t
 }
 
 // readListing GETs a listing; answered is a 200 whose body decoded.
