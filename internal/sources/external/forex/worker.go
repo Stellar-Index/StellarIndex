@@ -482,6 +482,14 @@ func stampValueDates(raw *Snapshot, dates map[string]time.Time) {
 	}
 }
 
+// currentBucket is the fx_quotes day of c's current rate: its own value date, so a carried rate is not written as today's.
+func currentBucket(c Currency, today time.Time) time.Time {
+	if c.UpdateAt.IsZero() {
+		return today
+	}
+	return c.UpdateAt.UTC().Truncate(24 * time.Hour)
+}
+
 // servedSnapshot builds the cached snapshot from the raw one and the band's verdicts. An accepted rate is served as fetched; a refused
 // or absent one holds the last served entry (original UpdateAt) until [maxHeldRateAge], then drops it (fail closed). A heal-refuted
 // baseline drops at once.
@@ -631,13 +639,9 @@ func (w *Worker) guardSnapshot(snap *Snapshot) guardResult {
 		if !w.acceptRate(c.Ticker, c.RateUSD) {
 			continue
 		}
-		bucket := today
-		if !c.UpdateAt.IsZero() {
-			bucket = c.UpdateAt.UTC().Truncate(24 * time.Hour) // a carried rate stays on its own value date
-		}
 		currentRowIx[c.Ticker] = len(batch)
 		batch = append(batch, FXQuote{
-			Bucket:  bucket,
+			Bucket:  currentBucket(c, today),
 			Ticker:  c.Ticker,
 			RateUSD: c.RateUSD,
 			Source:  w.sourceLabel(),
