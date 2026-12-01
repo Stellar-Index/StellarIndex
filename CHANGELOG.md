@@ -20,6 +20,15 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.158.0] - 2026-12-01
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **api:** `GET /v1/status` counts an on-chain source as active when its contract is quiet and its reader is current: projector lag at most 256 ledgers, a non-error projector cycle in the last 15 minutes, and a ledger cursor that advanced in the last 5 minutes. It counted a source active only on events in the last seven days, so a dormant contract set `freshness_status` to `degraded`. A reader that is behind, hung, failing or fed by a stalled ingest still reads inactive; off-chain connectors keep the event rule.
+- **monitoring:** `stellarindex_derived_index_watermark_missing` excludes the `contract_invocations` index while its history has not been built. Built indexes still alert after 30 minutes at zero. Remove the matcher once the index is backfilled.
+
 ## [v0.157.0] - 2026-12-01
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -72,16 +81,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 ### Removed
 
 - **api, explorer, ops (breaking):** the curated RWA series read from an external query. Response fields `curated`, `curated_assets` and rows' `curator`, the enum values `third_party_curated`, `third_party_curator`, `curator_uploaded_price` and `reference_is_a_curator_price`, the `curated-rwa-sync` subcommand, the `[external.dune]` config table and the explorer panel are gone. A config that still has the table loads with a warning. `pkg/client` loses the matching exported types, among them `RWACurator` and `RWACuratedCensus` (#4536).
-
-## [v0.153.0] - 2026-11-30
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Added
-
-- **api, ops:** fiat reference rates can be switched to central-bank daily fixings at a configured `switch_at` instant, identical on every host. Until that instant is set and reached nothing served changes. New operator subcommands `fx-flip-check` and `fx-history-backfill` verify a host before the switch and re-derive the fiat history after it (#4531).
-
-### Fixed
-
-- **api:** after the post-start warm ends, the asset listing and every asset detail it lists are re-read once a minute for 30 minutes, so the explorer build no longer reads asset pages whose 120-second cache entries had expired. The cache lifetime and `/v1/readyz` are unchanged (#4532).
 
