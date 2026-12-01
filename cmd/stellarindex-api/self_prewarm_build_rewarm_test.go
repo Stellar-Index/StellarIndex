@@ -189,8 +189,8 @@ func TestBuildRewarm_EmbedChartsOnTheirOwnLane(t *testing.T) {
 			t.Fatalf("state %q, want done; log:\n%s", state, logs)
 		}
 		onlyRewarm(t, w, name)
-		if w.rewarms[0].lanes != w.embedChartLanes || !w.rewarms[0].aligned {
-			t.Errorf("%s re-warms off the embed chart lane or the chart grid", name)
+		if rr := w.rewarms[0]; rr.lanes != w.embedChartLanes || !rr.aligned || rr.bound != buildEmbedChartRewarmBound {
+			t.Errorf("%s re-warms off the embed chart lane, the chart grid or the 15-minute bound", name)
 		}
 		w.rewarm(context.Background())
 		for _, p := range reads {

@@ -55,6 +55,8 @@ const (
 	// assets with no 24h sparkline (at most 500) and ~44 fiat tickers, so at most ~544 reads a cycle, 10.9 min at 1.2 s a cold
 	// read, inside the 15-minute refresh bound. Each warm lane holds at most one of the API's eight chart rebuild slots.
 	buildEmbedChartRewarmLanes = 1
+	// buildEmbedChartRewarmBound is that refresh bound: an embed cycle longer than it warns that entries may have lapsed.
+	buildEmbedChartRewarmBound = 15 * time.Minute
 	// buildWarmFillHold bounds those re-asks, counted from the first refusal: a fill outlives that answer by at most its 30 s
 	// budget, so past it (with margin) the fill has ended. A path still refused then (a scan outlasting the budget) goes back to
 	// the next pass instead of pinning the lane for the whole warm.
@@ -205,20 +207,21 @@ func (w *buildWarmer) run(ctx context.Context) string {
 			})
 		}
 		// The charts re-warm on the chart grid, each cycle starting as an hour bucket closes; the pair charts fill their lane,
-		// so the embed charts take their own.
+		// so the embed charts take their own, bounded by the refresh bound their worst-case cycle fits.
 		for _, c := range []struct {
 			name, listingKey, template string
 			p                          buildWarmPhase
 			lanes                      chan struct{}
+			bound                      time.Duration
 		}{
-			{"asset_chart", "assetListing", "assetChart", assets, w.embedChartLanes},
-			{"pair_chart", "marketListing", "pairChart", markets, w.chartLanes},
-			{"currency_chart", "currencyListing", "currencyChart", currencies, w.embedChartLanes},
+			{"asset_chart", "assetListing", "assetChart", assets, w.embedChartLanes, buildEmbedChartRewarmBound},
+			{"pair_chart", "marketListing", "pairChart", markets, w.chartLanes, w.chartRewarmPeriod},
+			{"currency_chart", "currencyListing", "currencyChart", currencies, w.embedChartLanes, buildEmbedChartRewarmBound},
 		} {
 			if c.p.listingOK {
 				w.rewarms = append(w.rewarms, rewarmReads{
 					name: c.name, listingKey: c.listingKey, template: c.template, lanes: c.lanes,
-					period: w.chartRewarmPeriod, aligned: true, bound: w.chartRewarmPeriod, rows: c.p.rows,
+					period: w.chartRewarmPeriod, aligned: true, bound: c.bound, rows: c.p.rows,
 				})
 			}
 		}
