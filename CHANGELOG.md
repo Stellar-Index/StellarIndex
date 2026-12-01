@@ -20,6 +20,20 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.155.0] - 2026-12-01
+
+Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Changed
+
+- **api:** an expired `/v1/chart` entry is served for up to 60 seconds, marked `X-Stellarindex-Cache: STALE`, while one rebuild runs in the background, and at most eight chart builds run at once. A served chart trails a fresh read by at most 60 seconds past the moment the two could differ and is never older than 15 minutes (#4539).
+- **aggregator:** under the daily fiat primary a currency resolved from the multi-bank blend carries its newest published fixing for up to five days, as single-provider currencies do, and every carried rate keeps its own value date in the snapshot and in `fx_quotes` (#4538).
+
+### Fixed
+
+- **api:** the post-start warm no longer reports `incomplete` because some listed pairs have no chart. A 404 is not a client error for the verdict; a warm with no successful read, or with more than half of a phase's reads answered 404, reports `incomplete` (#4539).
+- **ops:** `fx-flip-check` no longer reports blend currencies as withheld when it runs shortly after 00:00 UTC (#4538).
+
 ## [v0.154.0] - 2026-12-01
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248.
@@ -81,18 +95,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 - **api, ci:** the post-start warm covers every read the explorer build makes, and the deploy workflow waits for it before dispatching the build, so a deploy no longer serves the build from cold caches (#4518).
 - **api:** the served-price guard retries its baseline read once on a stale pooled connection before serving a candidate unguarded; `stellarindex_pricingguard_trailing_fetch_recovered_total` counts the recoveries (#4522).
 - **ops:** the data-freshness check gives the Spiko NAV source a four-day bound, so a source that publishes on business days does not raise `stellarindex_data_source_stale` over a weekend (#4515).
-
-## [v0.150.0] - 2026-11-30
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Changed
-
-- **api:** `GET /v1/lending/protocols` is rebuilt by the self-prewarm on every pass, so a reader on this little-read route gets a value inside its fresh window instead of the previous reader's snapshot. Degraded responses from it and from the pool backstop and auctions routes now count under a named reason (`partial_read`, `refresh_failed`, `source_stale`) where they counted `other` (#4511, #4512).
-- **api:** an issuer NAV's age is counted in missed weekdays: labelled stale after more than one, refused as `reference_expired` after more than three. A holiday weekend no longer expires a figure. For a source that stamps every response with a new time the age runs from when the figure last changed, so a figure that stops moving goes stale and expires (#4513).
-
-### Fixed
-
-- **ops:** `ch-entry-history -lending-only` and the scheduled lending writer bring a newly deployed pool's interest rows up to the watermark themselves instead of stopping until `-interest-pool` was run by hand. A timer run shares its 100,000-ledger backlog across uncovered pools; the watermark still never passes an incomplete pool (#4512).
-- **aggregator, monitoring:** issuer NAV rows no longer register as unmapped oracle streams, which raised `stellarindex_oracle_stream_unmapped` for a source that has no oracle mapping to make. `stellarindex_issuer_nav_stale` uses the same missed-weekday count as the API (#4513).
 
