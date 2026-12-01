@@ -22,9 +22,11 @@
 # second is the same host once the API publishes the gauge, and both
 # numbers read one higher.
 #
-# 1h resolution, not 1m: the numerator's rate window is 7d, and at 1m a
-# week of samples per series is more than promtool's test engine will
-# load. 200 hourly points cover the window with room.
+# 1h resolution for the first three cases, not 1m: the numerator's rate
+# window is 7d, and at 1m a week of samples per series is more than
+# promtool's test engine will load. The projected-source cases below use
+# 1m instead, because the ledger-advance arm looks at a 5m window; their
+# event series are short and flat, which the 7d rate still reads as zero.
 #
 # LABEL SHAPES ARE POST-SCRAPE (see ops-job_test.yml's header): indexer
 # series carry job="stellarindex_indexer", API-binary series
@@ -70,7 +72,19 @@ tests:
           - value: 3
       - expr: |
           count(count by (source) (
-            (rate(stellarindex_source_events_total[7d]) > 0)
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
             and on (source) (stellarindex_source_enabled == 1)
           ))
         eval_time: 7d
@@ -109,7 +123,19 @@ tests:
           - value: 4
       - expr: |
           count(count by (source) (
-            (rate(stellarindex_source_events_total[7d]) > 0)
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
             and on (source) (stellarindex_source_enabled == 1)
           ))
         eval_time: 7d
@@ -145,9 +171,273 @@ tests:
           - value: 3
       - expr: |
           count(count by (source) (
-            (rate(stellarindex_source_events_total[7d]) > 0)
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
             and on (source) (stellarindex_source_enabled == 1)
           ))
         eval_time: 7d
         exp_samples:
           - value: 2
+
+  # ── a quiet contract is not a stalled reader ──────────────────────
+  # One source per case so each verdict is asserted for that source
+  # alone. Every source is enabled with no events in the window unless
+  # stated; "healthy" means lag 2, the runs counter advancing, and the
+  # ledgerstream cursor advancing.
+
+  # caught-up quiet source: active. disabled_quiet has the same healthy
+  # series but is switched off: on neither side.
+  - interval: 1m
+    name: quiet projected source with a healthy reader is active; a disabled one is on neither side
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_ok"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_ok"}'
+        values: '5+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="quiet_ok"}'
+        values: '2+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_ok",outcome="idle"}'
+        values: '0+6x200'
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="disabled_quiet"}'
+        values: '0+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="disabled_quiet"}'
+        values: '2+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="disabled_quiet",outcome="idle"}'
+        values: '0+6x200'
+      - series: 'stellarindex_cursor_last_ledger{job="stellarindex_indexer",instance="r1:9100",source="ledgerstream"}'
+        values: '1000+12x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+
+  # projector 5000 ledgers behind: the lag arm is false, no events: inactive.
+  # Each case below repeats the same two expressions; only the series differ.
+  - interval: 1m
+    name: quiet projected source with a lagging projector is inactive
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_stalled"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_stalled"}'
+        values: '5+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="quiet_stalled"}'
+        values: '5000+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_stalled",outcome="idle"}'
+        values: '0+6x200'
+      - series: 'stellarindex_cursor_last_ledger{job="stellarindex_indexer",instance="r1:9100",source="ledgerstream"}'
+        values: '1000+12x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples: []
+
+  # lag gauge frozen at 0 but the runs counter is flat: a wedged cycle.
+  - interval: 1m
+    name: quiet projected source whose projector stopped cycling is inactive
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_wedged"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_wedged"}'
+        values: '5+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="quiet_wedged"}'
+        values: '0+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_wedged",outcome="idle"}'
+        values: '50+0x200'
+      - series: 'stellarindex_cursor_last_ledger{job="stellarindex_indexer",instance="r1:9100",source="ledgerstream"}'
+        values: '1000+12x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples: []
+
+  # projector cycling at lag 0, but the ledgerstream cursor is flat: ingest
+  # has stalled, so lag measured against it proves nothing.
+  - interval: 1m
+    name: quiet projected source is inactive while ledger ingest is stalled
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_ingest_stalled"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_ingest_stalled"}'
+        values: '5+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="quiet_ingest_stalled"}'
+        values: '0+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_ingest_stalled",outcome="idle"}'
+        values: '0+6x200'
+      - series: 'stellarindex_cursor_last_ledger{job="stellarindex_indexer",instance="r1:9100",source="ledgerstream"}'
+        values: '1000+0x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples: []
+
+  # no ledgerstream cursor series at all (fresh install, or the indexer
+  # never published one): lag reads 0 but nothing proves it is current.
+  - interval: 1m
+    name: quiet projected source is inactive when no ledger cursor is published
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_no_tip"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_no_tip"}'
+        values: '5+0x200'
+      - series: 'stellarindex_projector_lag_ledgers{job="stellarindex_indexer",instance="r1:9100",source="quiet_no_tip"}'
+        values: '0+0x200'
+      - series: 'stellarindex_projector_runs_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_no_tip",outcome="idle"}'
+        values: '0+6x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples: []
+
+  # off-chain connector: no projector series, so quiet means inactive even
+  # with a healthy chain.
+  - interval: 1m
+    name: quiet external connector is inactive
+    input_series:
+      - series: 'stellarindex_source_enabled{job="stellarindex_indexer",instance="r1:9100",source="quiet_cex"}'
+        values: '1+0x200'
+      - series: 'stellarindex_source_events_total{job="stellarindex_indexer",instance="r1:9100",source="quiet_cex"}'
+        values: '5+0x200'
+      - series: 'stellarindex_cursor_last_ledger{job="stellarindex_indexer",instance="r1:9100",source="ledgerstream"}'
+        values: '1000+12x200'
+    promql_expr_test:
+      - expr: |
+          count(count by (source) (stellarindex_source_enabled == 1))
+        eval_time: 3h
+        exp_samples:
+          - value: 1
+      - expr: |
+          count(count by (source) (
+            (
+              (rate(stellarindex_source_events_total[7d]) > 0)
+              or on (source) (
+                (max by (source) (stellarindex_projector_lag_ledgers) <= 256)
+                and on (source) (sum by (source) (rate(stellarindex_projector_runs_total[15m])) > 0)
+                and on () (
+                  (
+                    max_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                    - min_over_time(stellarindex_cursor_last_ledger{source="ledgerstream"}[5m])
+                  ) > 0
+                )
+              )
+            )
+            and on (source) (stellarindex_source_enabled == 1)
+          ))
+        eval_time: 3h
+        exp_samples: []
