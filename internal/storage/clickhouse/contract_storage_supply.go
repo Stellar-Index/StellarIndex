@@ -144,7 +144,10 @@ func (r *ExplorerReader) ContractStorageSupply(ctx context.Context, contractID s
 type fillSteps struct {
 	entries int
 	skipped int // keys served from the previous fill's live set instead of looked up
-	parts   []string
+	// detached: the fill had no memo and its full lookup ran detached ([supplyTTLMemo.coldLookup]), which tells a cold fill
+	// from a refresh.
+	detached bool
+	parts    []string
 }
 
 // run times fn under name, recording it even when fn fails (the failing step is the one that matters).
@@ -156,7 +159,7 @@ func (f *fillSteps) run(name string, fn func() error) error {
 }
 
 func (f *fillSteps) String() string {
-	return fmt.Sprintf("entries=%d ttl_skipped=%d %s", f.entries, f.skipped, strings.Join(f.parts, " "))
+	return fmt.Sprintf("entries=%d ttl_skipped=%d ttl_detached=%t %s", f.entries, f.skipped, f.detached, strings.Join(f.parts, " "))
 }
 
 func (r *ExplorerReader) contractStorageSupply(ctx context.Context, contractID string, steps *fillSteps) (ContractStorageSupply, error) {
@@ -223,9 +226,34 @@ func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractSt
 	if err := steps.run("tip_read", func() (err error) { tip, err = r.LakeTipLedger(ctx); return }); err != nil {
 		return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
 	}
-	// Verdict for a key skipped here equals a full lookup's: its true live_until is >= the remembered one, which is >= tip, so
-	// settle sees it live either way.
 	prev := r.supplyTTL.get(s.ContractID)
+	var liveUntil map[string]uint32
+	if prev == nil {
+		found, ran, err := r.coldTTLLookup(ctx, s, tip, steps)
+		if err != nil {
+			return err
+		}
+		if ran {
+			liveUntil = found
+		}
+		prev = r.supplyTTL.get(s.ContractID) // a joined lookup stored it
+	}
+	if liveUntil == nil {
+		var err error
+		if liveUntil, err = r.memoTTLLookup(ctx, s, prev, tip, steps); err != nil {
+			return err
+		}
+	}
+	s.settle(liveUntil, tip)
+	r.supplyTTL.store(s.ContractID, liveKeys(s.balances, liveUntil, tip), steps.skipped == 0)
+	return nil
+}
+
+// memoTTLLookup reads the live_until of every balance prev cannot vouch for. Verdict for a key skipped here equals a full lookup's:
+// its true live_until is >= the remembered one, which is >= tip, so settle sees it live either way.
+func (r *ExplorerReader) memoTTLLookup(
+	ctx context.Context, s *ContractStorageSupply, prev map[[32]byte]supplyTTLEntry, tip uint32, steps *fillSteps,
+) (map[string]uint32, error) {
 	liveUntil := make(map[string]uint32, len(s.balances))
 	var keys []string
 	for _, b := range s.balances {
@@ -238,21 +266,52 @@ func (r *ExplorerReader) settleLapsedBalances(ctx context.Context, s *ContractSt
 		keys = append(keys, b.keyB64)
 	}
 	steps.skipped = len(liveUntil)
-	if len(keys) > 0 {
-		if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
-			return fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
-		}
-		var found map[string]uint32
-		if err := steps.run("ttl_lookup", func() (err error) { found, err = ttlLiveUntilBatch(ctx, r.conn, keys); return }); err != nil {
-			return fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", s.ContractID, err)
-		}
-		for k, lu := range found {
-			liveUntil[k] = lu
-		}
+	if len(keys) == 0 {
+		return liveUntil, nil
 	}
-	s.settle(liveUntil, tip)
-	r.supplyTTL.store(s.ContractID, liveKeys(s.balances, liveUntil, tip), steps.skipped == 0)
-	return nil
+	if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
+		return nil, fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
+	}
+	var found map[string]uint32
+	if err := steps.run("ttl_lookup", func() (err error) { found, err = ttlLiveUntilBatch(ctx, r.conn, keys); return }); err != nil {
+		return nil, fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", s.ContractID, err)
+	}
+	for k, lu := range found {
+		liveUntil[k] = lu
+	}
+	return liveUntil, nil
+}
+
+// coldTTLLookup runs the full lookup for a contract with no memo through [supplyTTLMemo.coldLookup]: detached, so a first lookup
+// that outlasts this fill's deadline still completes and stores the memo the next fill reads. ran=false leaves the lookup to
+// memoTTLLookup (another contract holds the detached slot, or this fill joined its contract's lookup).
+func (r *ExplorerReader) coldTTLLookup(
+	ctx context.Context, s *ContractStorageSupply, tip uint32, steps *fillSteps,
+) (found map[string]uint32, ran bool, err error) {
+	if err := steps.run("ttl_probe", func() error { return ensureTTLLiveUntilTable(ctx, r.conn) }); err != nil {
+		return nil, false, fmt.Errorf("clickhouse: contract storage supply %s: %w", s.ContractID, err)
+	}
+	keys := make([]string, 0, len(s.balances))
+	for _, b := range s.balances {
+		keys = append(keys, b.keyB64)
+	}
+	id, balances := s.ContractID, s.balances
+	err = steps.run("ttl_lookup", func() (err error) {
+		found, ran, err = r.supplyTTL.coldLookup(ctx, id, func(lctx context.Context) (map[string]uint32, error) {
+			got, err := ttlLiveUntilBatch(lctx, r.conn, keys)
+			if err != nil {
+				return nil, err
+			}
+			r.supplyTTL.store(id, liveKeys(balances, got, tip), true)
+			return got, nil
+		})
+		return err
+	})
+	steps.detached = ran
+	if err != nil {
+		return nil, false, fmt.Errorf("clickhouse: contract storage supply %s: clickhouse: ClassifyTTLLiveness: %w", id, err)
+	}
+	return found, ran, nil
 }
 
 // liveKeys is the next fill's skip set: every key whose live_until reaches tip, with the entry ledger it was read against.
