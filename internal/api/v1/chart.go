@@ -151,6 +151,12 @@ func (s *Server) seriesWithheldForScam(w http.ResponseWriter, r *http.Request, p
 // handleChart serves GET /v1/chart (defaults quote=USD, timeframe=24h, price_type=vwap): a CAGG series of CLOSED buckets
 // (ADR-0015). twap and market_cap are dispatched in dispatchSpecialisedChart first.
 func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
+	r, timing := withChartTiming(r)
+	var pair canonical.Pair
+	var tfRaw, gran, priceType string
+	defer func() {
+		s.logSlowChart(r, timing, pair.Base.String(), pair.Quote.String(), tfRaw, gran, priceType)
+	}()
 	if s.History == nil {
 		writeProblem(w, r,
 			"https://api.stellarindex.io/errors/history-unavailable",
@@ -184,6 +190,7 @@ func (s *Server) handleChart(w http.ResponseWriter, r *http.Request) {
 	if !middleware.ChargeRateLimit(w, r, cost) {
 		return
 	}
+	timing.since(chartPhasePre, timing.start)
 
 	build := func(w http.ResponseWriter, r *http.Request) {
 		s.buildChart(w, r, pair, tfRaw, tf, gran, priceType, from)
@@ -477,8 +484,12 @@ func (s *Server) handleChartTWAP(
 	}
 	series.markWindowStart(from, walk.withheldFrom)
 	series.markRowCap(walk)
+	timing, start := chartTimingOf(ctx), time.Now()
+	thin := s.chartThin(ctx, pair, walk)
+	timing.since(chartPhaseSubstance, start)
+	defer timing.since(chartPhaseWrite, time.Now())
 	writeChartJSON(w, series, walk.markWithheld(Flags{
-		Triangulated: walk.proxied, Stale: walk.degraded, Degraded: walk.degraded, ThinMarket: s.chartThin(ctx, pair, walk),
+		Triangulated: walk.proxied, Stale: walk.degraded, Degraded: walk.degraded, ThinMarket: thin,
 	}))
 }
 
@@ -1178,6 +1189,8 @@ func (s *Server) chartSeriesPoints(
 	win chartWindow,
 	read chartRead,
 ) ([]HistoryPoint, chartWalkResult, error) {
+	defer chartTimingOf(ctx).since(chartPhaseSeries, time.Now())
+	read = timedRead(ctx, read)
 	points, res, err := s.chartObservedPoints(ctx, pair, win, read)
 	if err != nil {
 		return nil, chartWalkResult{}, err

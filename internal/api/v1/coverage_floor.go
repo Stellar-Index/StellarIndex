@@ -349,13 +349,20 @@ func (s *Server) writeChartSeries(
 	pair canonical.Pair, series ChartSeries, walk chartWalkResult,
 ) {
 	series.markDiscontinuity()
+	timing := chartTimingOf(r.Context())
+	start := time.Now()
 	coverageFrom, outside := s.coverageAnnotationIfEmpty(
 		r.Context(), s.chartCoverageSet(pair), time.Now().UTC(), len(series.Points) == 0 && walk.withheldFrom.IsZero())
+	timing.since(chartPhaseCoverage, start)
+	start = time.Now()
+	thin := s.chartThin(r.Context(), pair, walk)
+	timing.since(chartPhaseSubstance, start)
+	defer timing.since(chartPhaseWrite, time.Now())
 	writeJSONCoverage(w, series, walk.markWithheld(Flags{
 		Triangulated:    walk.proxied,
 		Stale:           walk.degraded,
 		Degraded:        walk.degraded,
 		OutsideCoverage: outside,
-		ThinMarket:      s.chartThin(r.Context(), pair, walk),
+		ThinMarket:      thin,
 	}), coverageFrom)
 }

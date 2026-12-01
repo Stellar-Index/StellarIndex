@@ -164,6 +164,12 @@ Histogram, labels `cache`, `result`; buckets 10 ms to 30 s.
 
 How long the upstream call of a detached API cache fill took (the work behind a cold miss or a stale refresh). `cache` is the fill name, a fixed per-call-site string such as `api-markets-pairs-refresh`; never a key or asset id. `result`: `ok`, `error`, or `timeout` (the fill's own budget expired). A p99 near the 30 s fill budget means refreshes are close to running late. Not alerted.
 
+### `stellarindex_api_chart_slot_wait_seconds`
+
+Histogram, no labels; buckets 1 ms to 5 s.
+
+How long a cached `/v1/chart` build waited for one of the 8 rebuild slots before it took one, gave up (a reader builds anyway after 2 s and counts `result="slot_timeout"` in `stellarindex_api_cache_ops_total`; a background rebuild skips), or its client left. Mass above 100 ms means the cap, not the build, is holding chart reads. Not alerted.
+
 ### `stellarindex_api_cache_ops_total`
 
 Counter, labels `cache`, `op`, `result`.
