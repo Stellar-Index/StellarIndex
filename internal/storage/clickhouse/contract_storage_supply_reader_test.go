@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,12 +20,19 @@ type storageRowsConn struct {
 	liveUntil  map[string]uint32
 	tip        uint32
 	noTTLTable bool
+	// ttlLookups records how many key hashes each ttl_live_until lookup carried; ttlErr fails them.
+	ttlLookups []int
+	ttlErr     error
 }
 
 func (c *storageRowsConn) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {
 	if !strings.Contains(query, "ttl_live_until") {
 		return c.rows, nil
 	}
+	if c.ttlErr != nil {
+		return nil, c.ttlErr
+	}
+	c.ttlLookups = append(c.ttlLookups, len(ttlHashesArg(args)))
 	byHash := make(map[string]uint32, len(c.liveUntil))
 	for k, lu := range c.liveUntil {
 		h, err := TTLKeyHash(k)
@@ -125,6 +133,13 @@ func (r *storageRows) Scan(dest ...any) error {
 	*dest[0].(*string) = cols[0]
 	*dest[1].(*string) = cols[1]
 	*dest[2].(*uint32) = 0
+	if len(cols) > 2 {
+		n, err := strconv.ParseUint(cols[2], 10, 32)
+		if err != nil {
+			return err
+		}
+		*dest[2].(*uint32) = uint32(n)
+	}
 	return nil
 }
 
@@ -249,5 +264,33 @@ func TestContractStorageSupplyRefusesWithoutTTLProjection(t *testing.T) {
 	_, err := newExplorerReader(conn).ContractStorageSupply(context.Background(), caocxwnxContractID)
 	if !errors.Is(err, errTTLLiveUntilTableMissing) {
 		t.Fatalf("err = %v, want errTTLLiveUntilTableMissing", err)
+	}
+}
+
+type ttlFailConn struct {
+	*storageRowsConn
+	err error
+}
+
+func (c ttlFailConn) Query(ctx context.Context, query string, args ...any) (driver.Rows, error) {
+	if strings.Contains(query, "ttl_live_until") {
+		return nil, c.err
+	}
+	return c.storageRowsConn.Query(ctx, query, args...)
+}
+
+// A failed fill must say which step ate the deadline: the error names each step that ran with its elapsed
+// time, the entry count, and keeps the cause matchable.
+func TestContractStorageSupplyFailureNamesStepTimings(t *testing.T) {
+	cause := context.DeadlineExceeded
+	conn := ttlFailConn{&storageRowsConn{rows: &storageRows{lines: fixtureLines(caocxwnxStorageTSV)}, tip: 64_000_000}, cause}
+	_, err := newExplorerReader(conn).ContractStorageSupply(context.Background(), caocxwnxContractID)
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want the cause preserved", err)
+	}
+	for _, want := range []string{"entries=", "entries_read=", "tip_read=", "ttl_probe=", "ttl_lookup=", "ms"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
 	}
 }
