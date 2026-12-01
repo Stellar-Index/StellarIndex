@@ -359,7 +359,29 @@ func TestBuildWarmer_ClientErrorsPastTheirShareAreIncomplete(t *testing.T) {
 	}
 }
 
-// TestBuildWarmer_AFewClientErrorsAreDone: five 404s among about 500 reads (1 %) leave the warm done.
+// TestBuildWarmer_NotFoundIsAnsweredWhateverItsShare: a 404 is the API's answer for a listed pair with no chart (85 of 500 in
+// production), so however many there are the warm is done and nothing warns; the count is still logged by status.
+func TestBuildWarmer_NotFoundIsAnsweredWhateverItsShare(t *testing.T) {
+	script := map[string][]any{
+		testBuildReads[6]: {http.StatusNotFound},
+		testBuildReads[7]: {http.StatusNotFound},
+	}
+	w, buf, _ := fakeClockWarmer(t, &fakeAPI{script: script})
+	if state := w.run(context.Background()); state != v1.BuildWarmDone {
+		t.Fatalf("state %q with 2 of 8 reads 404, want done; log:\n%s", state, buf)
+	}
+	onlyRewarm(t, w, "pair_chart")
+	w.rewarm(context.Background())
+	logs := buf.String()
+	if !strings.Contains(logs, `state=done paths=8 ok=6 client_errors=2`) || !strings.Contains(logs, `status="200=6 404=2"`) {
+		t.Errorf("404s not logged by status:\n%s", logs)
+	}
+	if strings.Contains(logs, "past their share") {
+		t.Errorf("warned for 404s:\n%s", logs)
+	}
+}
+
+// TestBuildWarmer_AFewClientErrorsAreDone: five 400s among about 500 reads (1 %) leave the warm done.
 func TestBuildWarmer_AFewClientErrorsAreDone(t *testing.T) {
 	var rows strings.Builder
 	rows.WriteString(`{"data":[`)
@@ -372,7 +394,7 @@ func TestBuildWarmer_AFewClientErrorsAreDone(t *testing.T) {
 	rows.WriteString(`]}`)
 	script := map[string][]any{explorerBuildWarmSet["assetListing"]: {rows.String()}}
 	for i := range 5 {
-		script[fmt.Sprintf("/v1/assets/A%d", i)] = []any{http.StatusNotFound}
+		script[fmt.Sprintf("/v1/assets/A%d", i)] = []any{http.StatusBadRequest}
 	}
 	state, logs, _ := runWarm(t, &fakeAPI{script: script})
 	if state != v1.BuildWarmDone || !strings.Contains(logs, "paths=504 ok=499 client_errors=5") {

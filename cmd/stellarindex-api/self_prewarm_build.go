@@ -289,13 +289,13 @@ func clientError(code int) bool {
 	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
-// warnClientErrors logs msg at WARN with the per-status counts when the [clientError] statuses in counts are over
-// [buildWarmClientErrorPercent] of total reads (the API refusing the warm's own spellings, not a few withheld rows), and
-// reports whether they were. attrs lead the log line.
+// warnClientErrors logs msg at WARN with the per-status counts when the [clientError] statuses in counts other than 404 are
+// over [buildWarmClientErrorPercent] of total reads (the API refusing the warm's own spellings), and reports whether they
+// were. A 404 is the answer for a listed pair with no chart, however many there are. attrs lead the log line.
 func (w *buildWarmer) warnClientErrors(msg string, counts map[int]int, total int, attrs ...any) bool {
 	errs, n := map[int]int{}, 0
 	for code, c := range counts {
-		if clientError(code) {
+		if clientError(code) && code != http.StatusNotFound {
 			errs[code], n = c, n+c
 		}
 	}
