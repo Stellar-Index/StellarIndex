@@ -1553,6 +1553,20 @@ func TestClassifyTTLLiveness_ContractSizedKeySet(t *testing.T) {
 		t.Fatalf("InsertEntryChanges: %v", err)
 	}
 
+	trailingZeroWithTTL := 0
+	for _, k := range keys {
+		h, err := chstore.TTLKeyHash(k)
+		if err != nil {
+			t.Fatalf("TTLKeyHash: %v", err)
+		}
+		if strings.HasSuffix(h, "00") && want[k] != chstore.TTLUnknown {
+			trailingZeroWithTTL++
+		}
+	}
+	if trailingZeroWithTTL == 0 {
+		t.Fatal("fixture has no key hash ending in 0x00 with a TTL row; the FixedString padding case is uncovered")
+	}
+
 	got, err := chstore.ClassifyTTLLiveness(ctx, conn, keys, ttlAsOf)
 	if err != nil {
 		t.Fatalf("ClassifyTTLLiveness: %v", err)
