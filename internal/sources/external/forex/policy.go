@@ -100,6 +100,8 @@ type Resolved struct {
 	Source   string
 	Provider string
 	Policy   SourcePolicy
+	// ValueDate is the value date (YYYY-MM-DD) of the cells the rate came from, set by the daily provider.
+	ValueDate string
 }
 
 // errWithheld marks a ticker the policy or the evidence leaves without a rate.

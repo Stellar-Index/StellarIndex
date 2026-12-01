@@ -76,6 +76,7 @@ type FrankfurterProvider struct {
 
 	exact       map[string]map[string]string // value date → ticker → the decimal text behind each float handed out
 	exactLatest map[string]string
+	latestDates map[string]time.Time
 }
 
 // ExactUSDRate is the decimal text behind a rate this provider returned for ticker, from the value date day or the latest
@@ -149,17 +150,17 @@ func (f *FrankfurterProvider) LatestResolved(ctx context.Context) (map[string]Re
 	if len(dates) == 0 {
 		return nil, nil, errors.New("frankfurter: no blended rates in the window")
 	}
-	out, unresolved := f.resolvedAt(dates[len(dates)-1], true)
+	out, unresolved := f.resolvedAt(dates[len(dates)-1], resolveLive)
 	return out, unresolved, nil
 }
 
 // resolvedAt resolves every policy ticker at value date d; unresolved lists the non-withheld ones that got no rate, each as
 // "TICKER: reason".
-func (f *FrankfurterProvider) resolvedAt(d string, latest bool) (map[string]Resolved, []string) {
+func (f *FrankfurterProvider) resolvedAt(d string, mode resolveMode) (map[string]Resolved, []string) {
 	out := map[string]Resolved{}
 	var unresolved []string
 	for ticker, p := range f.policies {
-		r, err := f.resolve(ticker, d, latest)
+		r, err := f.resolve(ticker, d, mode)
 		if err != nil {
 			if p.Kind != PolicyWithhold {
 				unresolved = append(unresolved, ticker+": "+strings.TrimPrefix(err.Error(), ticker+": "))
@@ -183,14 +184,26 @@ func (f *FrankfurterProvider) HistoricalUSDRates(ctx context.Context, date strin
 	return f.ratesAt(date, false)
 }
 
-// ratesAt is the tip map for value date d; latest lets a provider series answer with its newest observation on or before d.
+// LatestValueDates is the value date of each rate the last [FrankfurterProvider.LatestUSDRates] returned: older than its
+// publishedAt for a rate carried from an earlier date.
+func (f *FrankfurterProvider) LatestValueDates() map[string]time.Time { return f.latestDates }
+
+// ratesAt is the tip map for value date d: with latest, the live view ([resolveLive]) that also records value dates and the
+// unresolved gauge; without, d's own cells.
 func (f *FrankfurterProvider) ratesAt(d string, latest bool) (map[string]float64, time.Time, error) {
 	out := map[string]float64{}
-	resolved, unresolved := f.resolvedAt(d, latest)
-	texts := map[string]string{}
+	mode := resolveAtDate
+	if latest {
+		mode = resolveLive
+	}
+	resolved, unresolved := f.resolvedAt(d, mode)
+	texts, dates := map[string]string{}, map[string]time.Time{}
 	for ticker, r := range resolved {
 		if v, err := strconv.ParseFloat(r.RateString(), 64); err == nil {
 			out[ticker], texts[ticker] = v, r.RateString()
+			if at, err := time.Parse(time.DateOnly, r.ValueDate); err == nil {
+				dates[ticker] = at.UTC()
+			}
 		}
 	}
 	if f.exact == nil {
@@ -198,7 +211,7 @@ func (f *FrankfurterProvider) ratesAt(d string, latest bool) (map[string]float64
 	}
 	f.exact[d] = texts
 	if latest {
-		f.exactLatest = texts
+		f.exactLatest, f.latestDates = texts, dates
 		obs.FXPolicyUnresolved.Set(float64(len(unresolved)))
 		if len(unresolved) > 0 {
 			f.logger.Warn("forex: fx policy unresolved", "value_date", d, "tickers", unresolved)
@@ -208,39 +221,71 @@ func (f *FrankfurterProvider) ratesAt(d string, latest bool) (map[string]float64
 	return out, day.UTC(), nil
 }
 
-// resolve applies the ticker's policy to value date d. A provider series answers for d itself, or with latest, its newest
-// observation on or before d.
-func (f *FrankfurterProvider) resolve(ticker, d string, latest bool) (Resolved, error) {
+// resolveMode selects which cells answer for value date d.
+type resolveMode int
+
+const (
+	// resolveAtDate reads only d's own cells: the fixing bars and the tip map of a past date.
+	resolveAtDate resolveMode = iota
+	// resolveProviderNewest lets a provider series answer with its newest observation on or before d: the history backfill.
+	resolveProviderNewest
+	// resolveLive also lets a blend ticker answer with its newest published cell on or before d, so a partial newest date leaves
+	// it on its last published value: the live tip only.
+	resolveLive
+)
+
+// resolve applies the ticker's policy to value date d under mode and stamps the value date its cells are for; a cross peg
+// takes its anchor's.
+func (f *FrankfurterProvider) resolve(ticker, d string, mode resolveMode) (Resolved, error) {
 	p, ok := f.policies[ticker]
 	if !ok {
 		return Resolved{}, errWithheld
 	}
-	cells := Cells{Blend: f.blend[d], Provider: map[string]map[string]string{}}
-	if p.Kind == PolicyProvider {
-		series, ok := f.providerOn(p.ProviderKey, d, latest)
-		if !ok {
-			return Resolved{}, fmt.Errorf("%s: %w", ticker, errProviderStale)
-		}
-		cells.Provider[p.ProviderKey] = series
+	cells, asOf, ok := f.cellsFor(p, d, mode)
+	if !ok {
+		return Resolved{}, fmt.Errorf("%s: %w", ticker, errProviderStale)
 	}
-	return Resolve(p, cells, func(anchor string) (Resolved, error) { return f.resolve(anchor, d, latest) })
+	r, err := Resolve(p, cells, func(anchor string) (Resolved, error) {
+		a, err := f.resolve(anchor, d, mode)
+		asOf = a.ValueDate
+		return a, err
+	})
+	if err != nil {
+		return Resolved{}, err
+	}
+	r.ValueDate = asOf
+	return r, nil
 }
 
-// providerStaleAfter bounds how far a provider series' newest observation may lag the value date it answers for.
+// cellsFor is the cells p resolves from at value date d and the date they are for; false when p's provider series has nothing
+// within [providerStaleAfter]. A blend ticker with no cell that recent keeps d's (empty) cells, so it is withheld as before.
+func (f *FrankfurterProvider) cellsFor(p SourcePolicy, d string, mode resolveMode) (Cells, string, bool) {
+	cells := Cells{Blend: f.blend[d], Provider: map[string]map[string]string{}}
+	switch {
+	case p.Kind == PolicyProvider && mode == resolveAtDate:
+		cells.Provider[p.ProviderKey] = f.prov[p.ProviderKey][d]
+	case p.Kind == PolicyProvider:
+		date, series, ok := f.providerLatest(p.ProviderKey, d)
+		if !ok {
+			return Cells{}, "", false
+		}
+		cells.Provider[p.ProviderKey] = series
+		return cells, date, true
+	case p.Kind == PolicyBlend && mode == resolveLive:
+		if date, ok := f.blendLatest(p.Ticker, d); ok {
+			cells.Blend = f.blend[date]
+			return cells, date, true
+		}
+	}
+	return cells, d, true
+}
+
+// providerStaleAfter bounds how far a provider series' newest observation, or a blend ticker's newest cell, may lag the value
+// date it answers for.
 const providerStaleAfter = 5 * 24 * time.Hour
 
 // errProviderStale names why a provider-policy ticker is withheld when its series has gone quiet.
 var errProviderStale = errors.New("provider observation older than 5 days")
-
-// providerOn is key's cells for value date d; with latest, its newest observation on or before d, refused (false) when that
-// is more than [providerStaleAfter] older than d.
-func (f *FrankfurterProvider) providerOn(key, d string, latest bool) (map[string]string, bool) {
-	if !latest {
-		return f.prov[key][d], true
-	}
-	_, series, ok := f.providerLatest(key, d)
-	return series, ok
-}
 
 // providerLatest is key's newest series on or before d and its date; false when that is past [providerStaleAfter].
 func (f *FrankfurterProvider) providerLatest(key, d string) (string, map[string]string, bool) {
@@ -251,12 +296,29 @@ func (f *FrankfurterProvider) providerLatest(key, d string) (string, map[string]
 			best = date
 		}
 	}
-	day, err1 := time.Parse(time.DateOnly, d)
-	obs, err2 := time.Parse(time.DateOnly, best)
-	if err1 != nil || err2 != nil || day.Sub(obs) > providerStaleAfter {
+	if !withinStaleLimit(d, best) {
 		return "", nil, false
 	}
 	return best, series[best], true
+}
+
+// blendLatest is the newest value date on or before d with a blend cell for ticker; false when there is none within
+// [providerStaleAfter]. It never mixes days: the cell is the one the blend published for that date.
+func (f *FrankfurterProvider) blendLatest(ticker, d string) (string, bool) {
+	var best string
+	for date, cells := range f.blend {
+		if date <= d && date > best && cells[ticker] != "" {
+			best = date
+		}
+	}
+	return best, withinStaleLimit(d, best)
+}
+
+// withinStaleLimit reports whether value date obs is a date no more than [providerStaleAfter] before d.
+func withinStaleLimit(d, obs string) bool {
+	day, err1 := time.Parse(time.DateOnly, d)
+	at, err2 := time.Parse(time.DateOnly, obs)
+	return err1 == nil && err2 == nil && day.Sub(at) <= providerStaleAfter
 }
 
 // refresh re-fetches the window when it is older than [dailyRefetchEvery]; a failed fetch keeps the previous window.
