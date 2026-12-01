@@ -22,6 +22,10 @@ set -euo pipefail
 : "${GITHUB_REF_NAME:?GITHUB_REF_NAME must be set}"
 : "${GITHUB_ENV:?GITHUB_ENV must be set}"
 
+# A production run first deploys to this label and smokes it (status-page.yml),
+# so no preview may claim it.
+candidate=status-candidate
+
 case "$DEPLOY_ENVIRONMENT" in
   production)
     if [ "$GITHUB_REF" != "refs/heads/main" ]; then
@@ -29,11 +33,16 @@ case "$DEPLOY_ENVIRONMENT" in
       exit 1
     fi
     branch=main
+    printf 'CANDIDATE_BRANCH=%s\n' "$candidate" >> "$GITHUB_ENV"
     ;;
   preview)
     branch="$GITHUB_REF_NAME"
     if [ "$branch" = main ]; then
       echo "::error::Refusing a preview deploy labelled 'main': Cloudflare Pages publishes that label as production (use environment=production, which is gated)" >&2
+      exit 1
+    fi
+    if [ "$branch" = "$candidate" ]; then
+      echo "::error::Refusing a preview deploy labelled '$candidate': that label is reserved for the production candidate" >&2
       exit 1
     fi
     ;;
