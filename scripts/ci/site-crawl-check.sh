@@ -212,6 +212,28 @@ except Exception:
   fi
 fi
 
+echo "== 10. status host is not behind the site (build badges)"
+# Each mainnet explorer deploy republishes the status host from its export;
+# a failed, skipped or unapproved status deploy leaves it on an older commit.
+# A hand-built status deploy (incident post) may be newer, which is fine.
+STATUS_SITE="${STATUS_SITE:-https://status.stellarindex.io}"
+STATUS_BADGE=$(fetch "$STATUS_SITE/" | grep -oE 'title="Built [^"]*"' | awk 'NR==1' || true)
+STATUS_SHA=$(grep -oE '[0-9a-fA-F]{40}' <<<"$STATUS_BADGE" | awk 'NR==1' || true)
+if [ -z "$STATUS_SHA" ]; then
+  fail "no build badge with a commit SHA on $STATUS_SITE/ — can't verify the status host is current"
+elif [ -n "${DEPLOY_SHA:-}" ] && [ "$STATUS_SHA" != "$DEPLOY_SHA" ]; then
+  STATUS_CMP=$(fetch_github "https://api.github.com/repos/Stellar-Index/StellarIndex/compare/$STATUS_SHA...$DEPLOY_SHA" || true)
+  STATUS_CMP_STATUS=$(python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("status", "unknown"))
+except Exception:
+    print("unknown")
+' <<<"$STATUS_CMP")
+  [ "$STATUS_CMP_STATUS" = behind ] ||
+    fail "status host build $STATUS_SHA is not newer than the site's $DEPLOY_SHA (compare: $STATUS_CMP_STATUS) — the status deploy after the last explorer deploy failed or never ran (docs/operations/status-page-setup.md)"
+fi
+
 echo
 if [ "$FAILURES" -gt 0 ]; then
   echo "site-crawl-check: $FAILURES failure(s)." >&2

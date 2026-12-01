@@ -34,11 +34,11 @@ on:
           - production
           - preview
       api_base_url:
-        description: "NEXT_PUBLIC_API_BASE_URL bake-in (default https://api.stellarindex.io)"
+        description: "NEXT_PUBLIC_API_BASE_URL bake-in (default https://api.stellarindex.io); only when building here, rejected with export_run_id"
         required: false
         default: "https://api.stellarindex.io"
       export_run_id:
-        description: "explorer-deploy run whose explorer-export artifact to publish (blank → build here)"
+        description: "explorer-deploy run whose status-export artifact to publish (blank → build here)"
         required: false
         default: ""
 
@@ -79,15 +79,23 @@ jobs:
 
       - name: Validate inputs
         # api_base_url is baked into the build; same bare-https-origin rule as
-        # explorer-deploy.yml's override.
+        # explorer-deploy.yml's override. A reused export already has its API
+        # origin baked in, so the two inputs are exclusive, and its run must be
+        # an explorer-deploy.yml dispatch (main-only for production).
         env:
           API_BASE_URL: ${{ inputs.api_base_url }}
           EXPORT_RUN_ID: ${{ inputs.export_run_id }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ -n "$EXPORT_RUN_ID" && ! "$EXPORT_RUN_ID" =~ ^[0-9]+$ ]]; then
-            echo "::error::export_run_id '$EXPORT_RUN_ID' is not a run id"
-            exit 1
+          if [ -n "$EXPORT_RUN_ID" ]; then
+            if [ "$API_BASE_URL" != "https://api.stellarindex.io" ]; then
+              echo "::error::api_base_url applies only when building here; the export of run $EXPORT_RUN_ID has its own"
+              exit 1
+            fi
+            bash scripts/ci/status-export-provenance.sh "$EXPORT_RUN_ID" "$DEPLOY_ENVIRONMENT"
           fi
           if [[ ! "$API_BASE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
             echo "::error::api_base_url '$API_BASE_URL' is not a bare https origin"
@@ -128,12 +136,13 @@ jobs:
         if: inputs.export_run_id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: explorer-export
+          name: status-export
           path: web/explorer/out
           run-id: ${{ inputs.export_run_id }}
           github-token: ${{ github.token }}
 
       - name: Reduce the export to the status surface
+        # A downloaded status-export is already reduced; the script is idempotent.
         run: bash scripts/ci/status-pages-redirects.sh web/explorer/out "$SITE_ORIGIN"
 
       - name: Verify build artefact
@@ -148,7 +157,11 @@ jobs:
           [ "$last" = "/*  $SITE_ORIGIN/:splat  301" ] || { echo "::error::last rule is '$last', not the site catch-all"; exit 1; }
           stray="$(find out -name '*.html' ! -path 'out/status/*' ! -path out/404.html)"
           [ -z "$stray" ] || { echo "::error::non-status pages remain:"; echo "$stray"; exit 1; }
-          echo "$(find out -type f | wc -l) files, $(wc -l < out/_redirects) redirect rules"
+          # The footer build badge is the freshness marker site-crawl-check.sh
+          # compares against the site's; without it a stale status host is invisible.
+          sha="$(grep -oE 'title="Built [^"]* from commit [0-9a-f]{40}"' out/status/index.html | awk 'NR==1')"
+          [ -n "$sha" ] || { echo "::error::status page has no build badge with a commit SHA"; exit 1; }
+          echo "$(find out -type f | wc -l) files, $(wc -l < out/_redirects) redirect rules; ${sha#title=}"
 
       - name: Resolve deploy branch
         # The Pages branch label is the production switch, so it must agree
@@ -161,6 +174,7 @@ jobs:
         run: bash scripts/ci/resolve-pages-branch.sh
 
       - name: Deploy to Cloudflare Pages
+        id: deploy
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0  # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -170,3 +184,14 @@ jobs:
             pages deploy out
             --project-name stellarindex-status
             --branch ${{ env.BRANCH }}
+
+      - name: Smoke the deployed status host
+        # Probes this deployment's own URL (preview or production): the
+        # status surface answers 200 and every other path 301s to the site
+        # with its query, which is what the `_redirects` precedence implies.
+        env:
+          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOY_URL" ] || { echo "::error::wrangler reported no deployment URL"; exit 1; }
+          bash scripts/ci/status-host-smoke.sh "$DEPLOY_URL" "$SITE_ORIGIN" web/explorer/out

@@ -19,7 +19,10 @@ not. Live component health is at `stellarindex.io/status` — see
 ## Hosting
 
 Cloudflare Pages project `stellarindex-status` with custom
-domain `status.stellarindex.io`. Bootstrap config managed by
+domain `status.stellarindex.io`, published by `status-page.yml` only: keep the
+project's git-connected build paused or disconnected (see
+[status-page-setup.md](../../docs/operations/status-page-setup.md#ci--deploy)).
+Bootstrap config managed by
 [`scripts/ops/cf-pages-bootstrap.sh`](../../scripts/ops/cf-pages-bootstrap.sh):
 - Root: `web/explorer`
 - Build command: `pnpm install --frozen-lockfile && pnpm build && bash ../../scripts/ci/status-pages-redirects.sh out https://stellarindex.io`

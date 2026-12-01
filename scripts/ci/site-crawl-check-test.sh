@@ -33,6 +33,7 @@ fail=0
 
 SITE="https://example-site.test"
 API="https://example-api.test"
+STATUS_SITE="https://status.example-site.test"
 
 # A 40-hex-char commit SHA fixture — not a credential, just satisfies the
 # git-SHA shape the build badge parser looks for.
@@ -84,7 +85,9 @@ chmod +x "$TMP/bin/curl"
 # default fills in below in Python so bash never has to embed JSON
 # literals in a parameter expansion.
 build_manifest() {
-  SITE="$SITE" API="$API" FRESH_SHA="$FRESH_SHA" \
+  SITE="$SITE" API="$API" FRESH_SHA="$FRESH_SHA" STATUS_SITE="$STATUS_SITE" \
+    STATUS_SHA="${STATUS_SHA-}" \
+    STATUS_COMPARE_BODY="${STATUS_COMPARE_BODY-}" \
     SITEMAP_BODY="${SITEMAP_BODY-}" \
     ISSUERS_BODY="${ISSUERS_BODY-}" \
     ASSETS_BODY="${ASSETS_BODY-}" \
@@ -109,12 +112,17 @@ assets_rows = [{"asset_id": f"a{i}", "slug": f"asset{i}"} for i in range(60)]
 issuers_default = json.dumps(
     {"data": [{"g_strkey": "GISSUERONEXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"}]}
 )
-home_html = (
-    "<html><head><title>Stellar Index</title></head><body>"
-    f'<footer><a title="Built {time} from commit {sha}" '
-    f'href="https://github.com/x/commit/{sha}">build {sha[:8]}</a></footer>'
-    "</body></html>"
-)
+def badge_html(commit):
+    return (
+        "<html><head><title>Stellar Index</title></head><body>"
+        f'<footer><a title="Built {time} from commit {commit}" '
+        f'href="https://github.com/x/commit/{commit}">build {commit[:8]}</a></footer>'
+        "</body></html>"
+    )
+
+
+home_html = badge_html(sha)
+status_sha = os.environ["STATUS_SHA"] or sha
 compare_default = json.dumps({"status": "identical", "ahead_by": 0})
 
 exact = [
@@ -124,6 +132,7 @@ exact = [
         or f"<urlset><url><loc>{SITE}/assets/</loc></url></urlset>",
     },
     {"url": f"{SITE}/", "body": home_html},
+    {"url": f"{os.environ['STATUS_SITE']}/", "body": badge_html(status_sha)},
     {
         "url": f"{API}/v1/assets?asset_class=all&limit=100",
         "body": os.environ["ASSETS_BODY"] or json.dumps({"data": assets_rows}),
@@ -151,6 +160,11 @@ if os.environ["PROBE_OVERRIDE_MATCH"]:
 contains += [
     {"match": f"{API}/v1/issuers/", "status": 200, "body": "{}"},
     {
+        "match": f"/compare/{status_sha}...{sha}",
+        "status": 200,
+        "body": os.environ["STATUS_COMPARE_BODY"] or compare_default,
+    },
+    {
         "match": "api.github.com/repos/Stellar-Index/StellarIndex/compare/",
         "status": 200,
         "body": os.environ["COMPARE_BODY"] or compare_default,
@@ -175,7 +189,7 @@ PYEOF
 # run — invoke the real script against the fixture manifest.
 run() {
   build_manifest
-  OUT="$(PATH="$TMP/bin:$PATH" MANIFEST="$TMP/manifest.json" SITE="$SITE" API="$API" bash "$CHECK" 2>&1)"
+  OUT="$(PATH="$TMP/bin:$PATH" MANIFEST="$TMP/manifest.json" SITE="$SITE" API="$API" STATUS_SITE="$STATUS_SITE" bash "$CHECK" 2>&1)"
   RC=$?
 }
 
@@ -283,6 +297,19 @@ HOME_BADGE_TIME="2020-01-01T00:00:00Z" run
 expect_fail "Q225: a wall-clock-stale deploy is caught" \
   "freshness budget"
 unset HOME_BADGE_TIME
+
+# --- The status host left on an older commit than the site is caught; a
+# newer hand-built status deploy is not ---
+OLD_SHA="def4567890abcdef4567890abcdef4567890abcd" # gitleaks:allow — fake git SHA, not a secret
+STATUS_SHA="$OLD_SHA" STATUS_COMPARE_BODY='{"status":"ahead","ahead_by":3}' run
+expect_fail "a status host behind the site is caught" \
+  "status deploy after the last explorer deploy failed or never ran"
+STATUS_SHA="$OLD_SHA" STATUS_COMPARE_BODY='{"status":"behind","ahead_by":0}' run
+expect_pass "a status host newer than the site passes"
+STATUS_SHA="dev" run
+expect_fail "a status host without a commit badge is caught" \
+  "can't verify the status host is current"
+unset STATUS_SHA STATUS_COMPARE_BODY
 
 echo
 echo "site-crawl-check-test: ${pass} passed, ${fail} failed"

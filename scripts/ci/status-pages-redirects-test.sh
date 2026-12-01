@@ -69,6 +69,13 @@ Allow: /" "$(cat "$TMP/out/robots.txt")"
 same "only the error beacon stays a Function" '{"version":1,"include":["/client-errors"],"exclude":[]}' \
   "$(cat "$TMP/out/_routes.json")"
 
+# status-page.yml reduces a downloaded, already-reduced build again.
+before="$(cd "$TMP/out" && find . -type f | sort && cat _redirects robots.txt _routes.json)"
+run "$TMP/out" https://site.example
+expect "a second reduction succeeds" 0
+same "a second reduction changes nothing" "$before" \
+  "$(cd "$TMP/out" && find . -type f | sort && cat _redirects robots.txt _routes.json)"
+
 # 2. Refusals.
 fixture; rm "$TMP/out/status/index.html"
 run "$TMP/out" https://site.example
@@ -102,7 +109,9 @@ expect "2001 static rules fail" 1 "2001 static rules (limit 2000)"
 # 4. Wiring: the explorer deploy publishes the status build from its own export.
 # shellcheck disable=SC2016 # literal workflow text
 if grep -q 'gh workflow run status-page.yml .*-f export_run_id="$RUN_ID"' .github/workflows/explorer-deploy.yml &&
-  grep -q 'run-id: ${{ inputs.export_run_id }}' .github/workflows/status-page.yml; then
+  grep -q 'run-id: ${{ inputs.export_run_id }}' .github/workflows/status-page.yml &&
+  grep -q 'name: status-export' .github/workflows/explorer-deploy.yml &&
+  grep -q 'name: status-export' .github/workflows/status-page.yml; then
   echo "ok: explorer-deploy.yml hands its export to status-page.yml"; pass=$((pass + 1))
 else
   echo "FAIL: explorer-deploy.yml no longer hands its export to status-page.yml" >&2; fail=$((fail + 1))

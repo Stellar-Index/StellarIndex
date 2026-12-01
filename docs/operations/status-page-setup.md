@@ -104,16 +104,48 @@ The page has two incident feeds, and only one is editorial:
 
 `ci.yml`'s `web/explorer` job runs `pnpm typecheck`, `pnpm lint`, `pnpm test` and
 a trivy scan of `pnpm-lock.yaml` on every PR/push touching `web/explorer/`; the
-status route is covered there, and `repo-gates` runs
-`scripts/ci/status-pages-redirects-test.sh`.
+status route is covered there, and `repo-gates` runs the self-tests of the
+three scripts below.
 
 `.github/workflows/status-page.yml` deploys the `stellarindex-status` project.
 Every mainnet run of `explorer-deploy.yml` (including the one `deploy.yml`
-dispatches after an r1 release) dispatches it with `export_run_id`, so the
-status host publishes the export the site just published. Run by hand without
-`export_run_id`, it builds its own export with `EXPLORER_BUILD_OFFLINE=1`
-(no build-time API call, so it publishes during an outage). Both paths assert
-the `status-<environment>` approval gate.
+dispatches after an r1 release) reduces a copy of its export to the status
+surface, uploads it as `status-export` (kept 7 days, so a deploy waiting on
+approval still finds it) and dispatches `status-page.yml` with
+`export_run_id`. `scripts/ci/status-export-provenance.sh` refuses that run id
+unless it is an `explorer-deploy.yml` dispatch of this repository that has not
+failed and, for production, ran on `main`; `api_base_url` cannot be combined
+with it. A failed reduction or upload does not fail the explorer `deploy` job;
+the `status` job fails instead and names the miss. Run by hand without
+`export_run_id`, `status-page.yml` builds its own export with
+`EXPLORER_BUILD_OFFLINE=1` (no build-time API call, so it publishes during an
+outage). Both paths assert the `status-<environment>` approval gate.
+
+`stellarindex-status` must have no git-connected build in the Cloudflare
+dashboard: one would be a second, ungated writer. Confirm under the project's
+Settings → Builds that automatic deployments are paused or disconnected
+(`scripts/ops/cf-pages-bootstrap.sh` would configure one on a new zone).
+
+### Verifying a deploy
+
+The workflow's last step, `scripts/ci/status-host-smoke.sh`, probes the
+deployment's own URL (the preview URL for a preview run) and fails the job
+unless `/` answers 200 with the status page title, a `/_next/static/` script
+of the build answers 200, `/status` and `/incident/x` 301 within the host,
+`/assets/?a=1` 301s to `https://stellarindex.io/assets/?a=1`, and `GET
+/client-errors` reaches its Function (405). To check a preview by hand before
+production, run `status-page.yml` with `environment=preview` and
+`bash scripts/ci/status-host-smoke.sh <preview url> https://stellarindex.io <status build dir>`
+with a local reduced build, or read the job log.
+
+Freshness: the footer build badge carries the commit. The verify step fails
+without one, and `scripts/ci/site-crawl-check.sh` (daily `site-crawl.yml`)
+fails when the status host's badge is older than the site's, so a failed,
+skipped or unapproved status deploy shows up as the site-crawl issue.
+
+Next prefetches the site links on the status page; they hit the catch-all
+redirect and fail cross-origin (console noise only, clicks still navigate).
+The shared nav has no prefetch switch, so this is left as is.
 
 Cloudflare Pages applies a `_redirects` rule even where an asset exists, so
 the generated file lists 200 rules for every kept path above the catch-all

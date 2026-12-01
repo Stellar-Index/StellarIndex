@@ -81,6 +81,8 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      status_export: ${{ steps.status_upload.outcome }}
     permissions:
       contents: read
       deployments: write
@@ -236,15 +238,31 @@ jobs:
             --project-name ${{ steps.net.outputs.project }}
             --branch ${{ env.BRANCH }}
 
-      - name: Hand the export to the status deploy
+      # The two status-export steps cannot fail this job: its result is the
+      # explorer publish. The `status` job reports a miss.
+      - name: Reduce a copy of the export to the status surface
+        id: status_build
         if: steps.net.outputs.network == 'mainnet'
+        continue-on-error: true
+        env:
+          STATUS_OUT: ${{ runner.temp }}/status-out
+        run: |
+          set -euo pipefail
+          cp -R web/explorer/out "$STATUS_OUT"
+          bash scripts/ci/status-pages-redirects.sh "$STATUS_OUT" https://stellarindex.io
+
+      - name: Hand the status build to the status deploy
+        id: status_upload
+        if: steps.status_build.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: explorer-export
-          path: web/explorer/out
-          include-hidden-files: true  # out/.well-known/security.txt
+          name: status-export
+          path: ${{ runner.temp }}/status-out
+          include-hidden-files: true  # .well-known/security.txt
           if-no-files-found: error
-          retention-days: 1
+          # Outlives a status deploy left waiting on its approval gate.
+          retention-days: 7
 
   status:
     # status.stellarindex.io is published from the export just deployed, so it
@@ -258,6 +276,12 @@ jobs:
     permissions:
       actions: write
     steps:
+      - name: Report a missing status build
+        if: needs.deploy.outputs.status_export != 'success'
+        run: |
+          echo "::error::the explorer deployed, but no status build was uploaded; status.stellarindex.io still serves the previous one (re-run status-page.yml)"
+          exit 1
+
       - name: Dispatch status-page with this run's export
         env:
           GH_TOKEN: ${{ github.token }}

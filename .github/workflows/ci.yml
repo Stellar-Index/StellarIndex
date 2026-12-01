@@ -802,6 +802,12 @@ jobs:
         # The status hostname serves only the status surface; every other
         # path must redirect to the site.
         run: bash scripts/ci/status-pages-redirects-test.sh
+      - name: status-export-provenance self-test
+        # Only an explorer-deploy.yml dispatch of this repo (main for
+        # production) may be republished on the status hostname.
+        run: bash scripts/ci/status-export-provenance-test.sh
+      - name: status-host-smoke self-test
+        run: bash scripts/ci/status-host-smoke-test.sh
       - name: lint-remote-tmp-staging
         # No workflow may scp to a fixed /tmp path on a remote host; a
         # predictable name there can be pre-planted before a privileged run.
