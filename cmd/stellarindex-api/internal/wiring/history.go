@@ -70,6 +70,27 @@ func (r StoreCoverageFloorReader) EarliestBucketLiteralQuote(ctx context.Context
 	return r.S.EarliestBucketLiteralQuote(ctx, pair, timescale.HistoryGranularity(granularity), from, to)
 }
 
+// EarliestBuckets adapts [timescale.Store.EarliestBuckets], so a response's floors are read in one statement.
+func (r StoreCoverageFloorReader) EarliestBuckets(
+	ctx context.Context, lookups []v1.CoverageFloorLookup, granularity string, from, to time.Time,
+) ([]v1.CoverageFloorResult, error) {
+	in := make([]timescale.FloorLookup, len(lookups))
+	for i, l := range lookups {
+		in[i] = timescale.FloorLookup{Pair: l.Pair, AsStored: l.AsStored, LiteralQuote: l.LiteralQuote}
+	}
+	got, err := r.S.EarliestBuckets(ctx, in, timescale.HistoryGranularity(granularity), from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]v1.CoverageFloorResult, len(got))
+	for i, g := range got {
+		out[i] = v1.CoverageFloorResult{Floor: g.Floor, Found: g.Found}
+	}
+	return out, nil
+}
+
+var _ v1.CoverageFloorBatchReader = StoreCoverageFloorReader{}
+
 // TWAPPointsInRange adapts [timescale.Store.TWAPPointsInRange] to the v1.HistoryReader interface; only 1h / 1d have a TWAP CAGG, other granularities propagate as v1.ErrUnknownGranularity.
 func (r StoreHistoryReader) TWAPPointsInRange(ctx context.Context, pair canonical.Pair, granularity string, from, to time.Time, limit int) ([]v1.HistoryPoint, error) {
 	g := timescale.HistoryGranularity(granularity)

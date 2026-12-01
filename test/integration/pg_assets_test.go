@@ -2238,6 +2238,52 @@ func TestEarliestBucket_AgainstTimescale(t *testing.T) {
 		}
 	})
 
+	// The batched read answers every lookup above in one statement exactly as its single read does: found and absent, both
+	// directions, alias spellings, the stored orientation and the literal quote.
+	t.Run("batch matches every single read", func(t *testing.T) {
+		type single func(context.Context, c.Pair, timescale.HistoryGranularity, time.Time, time.Time) (time.Time, bool, error)
+		var lookups []timescale.FloorLookup
+		var reads []single
+		for _, tc := range cases {
+			if tc.from.Equal(epoch) {
+				lookups, reads = append(lookups, timescale.FloorLookup{Pair: tc.pair}), append(reads, store.EarliestBucket)
+			}
+		}
+		for _, tc := range storedCases {
+			lookups = append(lookups, timescale.FloorLookup{Pair: tc.pair, AsStored: true})
+			reads = append(reads, store.EarliestBucketAsStored)
+		}
+		for _, tc := range literalCases {
+			lookups = append(lookups, timescale.FloorLookup{Pair: tc.pair, LiteralQuote: true})
+			reads = append(reads, store.EarliestBucketLiteralQuote)
+		}
+		lookups = append(lookups, timescale.FloorLookup{Pair: mustPair(other, native)}, timescale.FloorLookup{Pair: mustPair(other, native), LiteralQuote: true})
+		reads = append(reads, store.EarliestBucket, store.EarliestBucketLiteralQuote)
+		// The same floor twice in one statement answers both.
+		lookups, reads = append(lookups, lookups[0]), append(reads, reads[0])
+		got, err := store.EarliestBuckets(ctx, lookups, timescale.Granularity1d, epoch, now)
+		if err != nil {
+			t.Fatalf("EarliestBuckets: %v", err)
+		}
+		found := 0
+		for i, l := range lookups {
+			floor, ok, err := reads[i](ctx, l.Pair, timescale.Granularity1d, epoch, now)
+			if err != nil {
+				t.Fatalf("single read %d: %v", i, err)
+			}
+			if got[i].Found != ok || !got[i].Floor.Equal(floor) {
+				t.Errorf("lookup %d (%s/%s stored=%v literal=%v): batch (%v, %v), single (%v, %v)",
+					i, l.Pair.Base, l.Pair.Quote, l.AsStored, l.LiteralQuote, got[i].Floor, got[i].Found, floor, ok)
+			}
+			if ok {
+				found++
+			}
+		}
+		if found == 0 || found == len(lookups) {
+			t.Errorf("%d of %d lookups found; the fixture must hold both found and absent", found, len(lookups))
+		}
+	})
+
 	// The served surfaces, wired as the binary wires them, against this prices_1d. The request window ends two days before
 	// market B's only bucket, so every answer is empty and the floor is the whole signal.
 	srv := v1.New(v1.Options{

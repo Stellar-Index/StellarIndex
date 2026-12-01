@@ -94,6 +94,96 @@ func earliestBucketLegs(p canonical.Pair, quoteAliases bool) (bases, quotes []st
 	return bases, []string{p.Quote.String()}
 }
 
+// earliestBucketsSQL is every floor read of a batch in one statement: $1..$3 are flat (lookup ordinal, base spelling, quote
+// spelling) rows, one per arm [Store.EarliestBucket] and its siblings would run for that lookup, each the same correlated
+// min(bucket) Index Only Scan; the lookup's floor is the earliest over its rows.
+const earliestBucketsSQL = `
+	SELECT t.ord, min(t.m) FROM (
+	    SELECT r.ord, (SELECT min(p.bucket)
+	                     FROM %[1]s p
+	                    WHERE p.base_asset  = r.b
+	                      AND p.quote_asset = r.q
+	                      AND p.bucket >= $4::timestamptz
+	                      AND p.bucket <= $5::timestamptz - INTERVAL '%[2]s') AS m
+	      FROM unnest($1::bigint[], $2::text[], $3::text[]) AS r(ord, b, q)
+	) t
+	GROUP BY t.ord
+`
+
+// FloorLookup is one floor read of an [Store.EarliestBuckets] batch: AsStored matches [Store.EarliestBucketAsStored],
+// LiteralQuote [Store.EarliestBucketLiteralQuote], neither [Store.EarliestBucket].
+type FloorLookup struct {
+	Pair                   canonical.Pair
+	AsStored, LiteralQuote bool
+}
+
+// FloorResult is one lookup's answer: the start of its oldest closed bucket, and whether there is one.
+type FloorResult struct {
+	Floor time.Time
+	Found bool
+}
+
+// earliestBucketsRows expands lookups into the statement's flat rows: every (base, quote) spelling pair of each lookup's legs,
+// and its flipped arm unless the lookup reads as stored. ord is the lookup's 1-based position.
+func earliestBucketsRows(lookups []FloorLookup) (ords []int64, bases, quotes []string) {
+	for i, l := range lookups {
+		bs, qs := earliestBucketLegs(l.Pair, !l.LiteralQuote)
+		for _, b := range bs {
+			for _, q := range qs {
+				ords, bases, quotes = append(ords, int64(i+1)), append(bases, b), append(quotes, q)
+				if !l.AsStored {
+					ords, bases, quotes = append(ords, int64(i+1)), append(bases, q), append(quotes, b)
+				}
+			}
+		}
+	}
+	return ords, bases, quotes
+}
+
+// EarliestBuckets answers every lookup in one statement, each exactly as its single read would; result i is lookup i's.
+func (s *Store) EarliestBuckets(
+	ctx context.Context, lookups []FloorLookup, granularity HistoryGranularity, from, to time.Time,
+) ([]FloorResult, error) {
+	if err := granularity.Validate(); err != nil {
+		return nil, err
+	}
+	if !to.After(from) {
+		return nil, fmt.Errorf("timescale: EarliestBuckets: to %v <= from %v", to, from)
+	}
+	out := make([]FloorResult, len(lookups))
+	if len(lookups) == 0 {
+		return out, nil
+	}
+	// #nosec G201 — table + interval come from the validated HistoryGranularity enum, not user input.
+	q := fmt.Sprintf(earliestBucketsSQL, "prices_"+string(granularity), granularity.closedBucketInterval())
+	ords, bases, quotes := earliestBucketsRows(lookups)
+	rows, err := s.db.QueryContext(ctx, q, ords, bases, quotes, from.UTC(), to.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("timescale: EarliestBuckets[%s]: %w", granularity, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			ord    int64
+			bucket sql.NullTime
+		)
+		if err := rows.Scan(&ord, &bucket); err != nil {
+			return nil, fmt.Errorf("timescale: EarliestBuckets[%s]: %w", granularity, err)
+		}
+		i, err := keyIndex(ord, len(lookups), "EarliestBuckets")
+		if err != nil {
+			return nil, err
+		}
+		if bucket.Valid {
+			out[i] = FloorResult{Floor: bucket.Time.UTC(), Found: true}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("timescale: EarliestBuckets[%s]: %w", granularity, err)
+	}
+	return out, nil
+}
+
 // earliestBucket runs one floor read; `tmpl` binds the table as %[1]s and the interval as %[2]s. Legs are bound, never interpolated.
 func (s *Store) earliestBucket(
 	ctx context.Context,
