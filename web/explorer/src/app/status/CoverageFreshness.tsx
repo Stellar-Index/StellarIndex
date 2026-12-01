@@ -13,7 +13,7 @@ export const VERIFIED_INFO =
   "Every source's history is re-checked for gaps on a schedule (every 30 minutes; every 6 hours for the largest), and its completeness verdict is recomputed daily. A tick means the last verdict found the history complete and both checks are on schedule. Hover a tick for the exact times. This is not how old the data is — see Live lag.";
 
 export const LIVE_LAG_INFO =
-  "How far behind the latest ledger our processing of this source is. A quiet source still reads a few seconds, because every ledger up to the tip has been read; it is not the time since the source's last event. '—' means it could not be measured.";
+  "How far behind the latest ledger our processing of this source is: the time since the close of the newest ledger we have processed for it, as of the last refresh (every 15 s). A caught-up source reads a few seconds, because a ledger closes about every 5 s; a quiet source reads the same, since every ledger up to the tip has been read. It is not the time since the source's last event. '—' means it could not be measured.";
 
 // InfoTip — an (i) button that shows a short explanation on hover, focus or
 // tap, and hides it when the pointer or focus leaves. Click only opens: a tap
@@ -120,9 +120,17 @@ export function VerifiedCell(s: VerifiedState) {
   );
 }
 
-// liveLagNowSeconds ages the served lag by the time since the snapshot was
-// built, so a cached snapshot never reads fresher than it is. Null when
-// unmeasured, the snapshot is flagged stale, or its build time is unknown.
+// The page refreshes the snapshot every INGESTION_POLL_MS and the API caches
+// it for 15 s, so a snapshot up to this old is the current reading, not a
+// missed refresh.
+export const INGESTION_POLL_MS = 15_000;
+export const LIVE_LAG_SNAPSHOT_GRACE_S = 30;
+
+// liveLagNowSeconds is the served lag, as measured when the snapshot was
+// built. Within the refresh window that reading stands; past it the page has
+// missed refreshes and the snapshot's extra age counts as lag, so a frozen
+// feed cannot keep a source looking healthy. Null when unmeasured, the
+// snapshot is flagged stale, or its build time is unknown.
 export function liveLagNowSeconds(
   lagS: number | undefined,
   builtAt: string,
@@ -130,7 +138,8 @@ export function liveLagNowSeconds(
 ): number | null {
   const t = new Date(builtAt).getTime();
   if (stale || lagS == null || Number.isNaN(t)) return null;
-  return Math.floor(lagS + Math.max(0, (Date.now() - t) / 1000));
+  const ageS = Math.max(0, (Date.now() - t) / 1000);
+  return Math.floor(lagS + Math.max(0, ageS - LIVE_LAG_SNAPSHOT_GRACE_S));
 }
 
 export function LiveLagCell({

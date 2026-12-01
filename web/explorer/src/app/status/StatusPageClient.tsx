@@ -26,6 +26,7 @@ import { useStatus } from '@/api/hooks';
 import { DataTrustTabs } from '@/components/nav/DataTrustTabs';
 import BackupsPanel from './BackupsPanel';
 import {
+  INGESTION_POLL_MS,
   InfoTip,
   LIVE_LAG_INFO,
   LiveLagCell,
@@ -604,7 +605,7 @@ export default function StatusPageClient({
   >({});
 
   // Per-region ingestion snapshot. One fetch per region per
-  // POLL_INTERVAL_MS (the backend response has Cache-Control
+  // INGESTION_POLL_MS (the backend response has Cache-Control
   // public, max-age=15 so the underlying load is minimal even
   // across many viewers). Each region polls independently —
   // r2 timing out doesn't stall r1's refresh.
@@ -654,7 +655,7 @@ export default function StatusPageClient({
       for (const r of REGIONS) {
         pollRegion(r);
       }
-    }, POLL_INTERVAL_MS);
+    }, INGESTION_POLL_MS);
     return () => {
       cancelled = true;
       stop();
