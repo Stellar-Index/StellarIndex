@@ -179,18 +179,18 @@ func TestBuildRewarm_ChartsOnTheTenMinuteGrid(t *testing.T) {
 	}
 }
 
-// TestBuildRewarm_EmbedChartsOnTheChartLane: the asset and currency embeds' charts expire on the same grid as the pair charts,
-// so they are re-warmed on the chart lane each cycle too.
-func TestBuildRewarm_EmbedChartsOnTheChartLane(t *testing.T) {
-	for name, reads := range map[string][]string{"asset_chart": testBuildReads[8:10], "currency_chart": testBuildReads[10:]} {
+// TestBuildRewarm_EmbedChartsOnTheirOwnLane: the asset and currency embeds' charts expire on the same grid as the pair charts,
+// so they are re-warmed each cycle too, on their own lane because the pair charts fill theirs.
+func TestBuildRewarm_EmbedChartsOnTheirOwnLane(t *testing.T) {
+	for name, reads := range map[string][]string{"asset_chart": testBuildReads[8:9], "currency_chart": testBuildReads[9:]} {
 		f := &fakeAPI{}
 		w, logs, _ := fakeClockWarmer(t, f)
 		if state := w.run(context.Background()); state != v1.BuildWarmDone {
 			t.Fatalf("state %q, want done; log:\n%s", state, logs)
 		}
 		onlyRewarm(t, w, name)
-		if w.rewarms[0].lanes != w.chartLanes || !w.rewarms[0].aligned {
-			t.Errorf("%s re-warms off the chart lane or grid", name)
+		if w.rewarms[0].lanes != w.embedChartLanes || !w.rewarms[0].aligned {
+			t.Errorf("%s re-warms off the embed chart lane or the chart grid", name)
 		}
 		w.rewarm(context.Background())
 		for _, p := range reads {

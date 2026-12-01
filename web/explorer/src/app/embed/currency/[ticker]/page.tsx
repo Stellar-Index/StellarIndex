@@ -94,6 +94,8 @@ type ChartPoint = components['schemas']['HistoryPoint'];
 async function fetchFxSeries(
   ticker: string,
 ): Promise<{ date: string; inverse_usd: number; raw: string }[]> {
+  // fiat:USD against itself is an identity pair the API refuses.
+  if (ticker.toUpperCase() === 'USD') return [];
   const data = await buildFetchOptional<{ points?: ChartPoint[] }>(
     buildWarmPath(BUILD_WARM_SET.currencyChart, { ticker }),
   );

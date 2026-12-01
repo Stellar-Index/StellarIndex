@@ -51,8 +51,13 @@ const (
 	// read (past it the cycle warns). Every entry expires at the hour close, so pair n, in listing (volume) order, is cold for n
 	// reads' time after it; past 1.8 s a read a cycle outlasts the 15-minute refresh bound and the tail lapses between rebuilds.
 	buildChartRewarmLanes = 1
-	// buildWarmFillHold bounds those re-asks: one 30 s fill budget plus margin. Past it the path's fill has ended, so a path still
-	// refused (a scan outlasting the budget) goes back to the next pass instead of pinning the lane for the whole warm.
+	// buildEmbedChartRewarmLanes is the embed charts' re-warm lane, beside the pair charts' full one: the asset charts of listed
+	// assets with no 24h sparkline (at most 500) and ~44 fiat tickers, so at most ~544 reads a cycle, 10.9 min at 1.2 s a cold
+	// read, inside the 15-minute refresh bound. Each warm lane holds at most one of the API's eight chart rebuild slots.
+	buildEmbedChartRewarmLanes = 1
+	// buildWarmFillHold bounds those re-asks, counted from the first refusal: a fill outlives that answer by at most its 30 s
+	// budget, so past it (with margin) the fill has ended. A path still refused then (a scan outlasting the budget) goes back to
+	// the next pass instead of pinning the lane for the whole warm.
 	buildWarmFillHold = 40 * time.Second
 	// buildWarmBudget bounds the whole warm, retries included; past it the verdict is incomplete and the deploy proceeds.
 	buildWarmBudget = 15 * time.Minute
@@ -87,6 +92,8 @@ type buildWarmListing []struct {
 	Quote   string `json:"quote"`
 	Ticker  string `json:"ticker"`
 	Class   string `json:"class"`
+	// PriceHistory24h is only counted: the asset embed reads its chart only when the listing row has none.
+	PriceHistory24h []struct{} `json:"price_history_24h"`
 }
 
 // buildWarmer warms every [explorerBuildWarmSet] read for every row of the listings the build enumerates, retrying a listing
@@ -99,8 +106,8 @@ type buildWarmer struct {
 	// sleep waits d, reporting false when ctx ended first.
 	sleep func(ctx context.Context, d time.Duration) bool
 	// lanes and fillLanes are the [buildWarmLanes] and [buildWarmFillLanes] slots, shared by every listing's reads; chartLanes is
-	// [buildChartRewarmLanes].
-	lanes, fillLanes, chartLanes chan struct{}
+	// [buildChartRewarmLanes], embedChartLanes [buildEmbedChartRewarmLanes].
+	lanes, fillLanes, chartLanes, embedChartLanes chan struct{}
 	// rewarmPeriod, chartRewarmPeriod and rewarmWindow are [buildRewarmPeriod], [buildChartRewarmPeriod] and [buildRewarmWindow].
 	rewarmPeriod, chartRewarmPeriod, rewarmWindow time.Duration
 	// rewarmEnd is when [buildWarmer.rewarm] stops; rewarms the reads it keeps warm, one per listing that answered.
@@ -112,7 +119,7 @@ func newBuildWarmer(logger *slog.Logger, get func(string) *http.Response) *build
 	return &buildWarmer{
 		logger: logger, get: get, budget: buildWarmBudget, now: time.Now, sleep: sleepCtx,
 		lanes: make(chan struct{}, buildWarmLanes), fillLanes: make(chan struct{}, buildWarmFillLanes),
-		chartLanes:   make(chan struct{}, buildChartRewarmLanes),
+		chartLanes: make(chan struct{}, buildChartRewarmLanes), embedChartLanes: make(chan struct{}, buildEmbedChartRewarmLanes),
 		rewarmPeriod: buildRewarmPeriod, chartRewarmPeriod: buildChartRewarmPeriod, rewarmWindow: buildRewarmWindow,
 	}
 }
@@ -197,18 +204,20 @@ func (w *buildWarmer) run(ctx context.Context) string {
 				period: w.rewarmPeriod, bound: v1.AssetDetailCacheTTL, rows: assets.rows,
 			})
 		}
-		// The charts share the one chart lane and the chart grid: each cycle starts as an hour bucket closes.
+		// The charts re-warm on the chart grid, each cycle starting as an hour bucket closes; the pair charts fill their lane,
+		// so the embed charts take their own.
 		for _, c := range []struct {
 			name, listingKey, template string
 			p                          buildWarmPhase
+			lanes                      chan struct{}
 		}{
-			{"asset_chart", "assetListing", "assetChart", assets},
-			{"pair_chart", "marketListing", "pairChart", markets},
-			{"currency_chart", "currencyListing", "currencyChart", currencies},
+			{"asset_chart", "assetListing", "assetChart", assets, w.embedChartLanes},
+			{"pair_chart", "marketListing", "pairChart", markets, w.chartLanes},
+			{"currency_chart", "currencyListing", "currencyChart", currencies, w.embedChartLanes},
 		} {
 			if c.p.listingOK {
 				w.rewarms = append(w.rewarms, rewarmReads{
-					name: c.name, listingKey: c.listingKey, template: c.template, lanes: w.chartLanes,
+					name: c.name, listingKey: c.listingKey, template: c.template, lanes: c.lanes,
 					period: w.chartRewarmPeriod, aligned: true, bound: w.chartRewarmPeriod, rows: c.p.rows,
 				})
 			}
@@ -224,7 +233,7 @@ func (w *buildWarmer) run(ctx context.Context) string {
 // rewarmReads is one listing's re-warmed reads: its template's read for every row, re-asked each period.
 type rewarmReads struct {
 	name, listingKey, template string
-	// lanes are the slots its reads take: the asset re-warm keeps the warm's, the chart re-warms the one chart lane.
+	// lanes are the slots its reads take: the asset re-warm keeps the warm's, the chart re-warms a chart lane.
 	lanes  chan struct{}
 	period time.Duration
 	// aligned starts cycles on the wall-clock multiples of period, so one starts as each bucket of that grid closes.
@@ -442,13 +451,16 @@ func (w *buildWarmer) release(lanes chan struct{}, fill bool) {
 // A fill-backed read then asks the SAME path again, joining the fill its refused ask started, instead of starting another; any
 // other read, or one still refused after [buildWarmFillHold], returns its refusal for a later pass.
 func (w *buildWarmer) askUntilAnswered(ctx context.Context, path string, fill bool, deadline time.Time) int {
-	start := w.now()
+	var refused time.Time
 	for {
 		code, wait := w.ask(path)
 		if wait == 0 {
 			return code
 		}
-		if !w.sleepUntil(ctx, wait, deadline) || !fill || w.now().Sub(start) >= buildWarmFillHold {
+		if refused.IsZero() {
+			refused = w.now()
+		}
+		if !w.sleepUntil(ctx, wait, deadline) || !fill || w.now().Sub(refused) >= buildWarmFillHold {
 			return code
 		}
 	}
@@ -480,9 +492,12 @@ func (w *buildWarmer) listing(ctx context.Context, path string, deadline time.Ti
 			if !w.acquire(ctx, w.lanes, fill) {
 				return nil, false
 			}
-			held, heldSince = true, w.now()
+			held, heldSince = true, time.Time{}
 		}
 		rows, code, answered, wait := w.readListing(path)
+		if heldSince.IsZero() {
+			heldSince = w.now()
+		}
 		if answered || w.now().Sub(heldSince) >= buildWarmFillHold {
 			w.release(w.lanes, fill)
 			held = false
@@ -554,7 +569,8 @@ func statusBreakdown(counts map[int]int) string {
 }
 
 // buildWarmPaths expands every per-row template of set whose slot listingKey's rows fill ([buildWarmSlots]); listing templates
-// are skipped. A currency row fills {ticker} only when fiat, as the build renders a currency page for fiat rows only.
+// are skipped. As the build reads them: assetChart only for a row with no 24h sparkline, and {ticker} only for a fiat row other
+// than USD (fiat:USD against itself is refused as an identity pair).
 func buildWarmPaths(set map[string]string, listingKey string, rows buildWarmListing) []string {
 	slot := buildWarmSlots[listingKey]
 	var paths []string
@@ -565,12 +581,12 @@ func buildWarmPaths(set map[string]string, listingKey string, rows buildWarmList
 		}
 		for _, row := range rows {
 			switch {
-			case slot == "{asset}" && row.AssetID != "":
+			case slot == "{asset}" && row.AssetID != "" && (key != "assetChart" || len(row.PriceHistory24h) == 0):
 				paths = append(paths, strings.ReplaceAll(tmpl, "{asset}", escapeSlot(tmpl, row.AssetID)))
 			case slot == "{base}" && row.Base != "" && row.Quote != "":
 				r := strings.NewReplacer("{base}", url.QueryEscape(row.Base), "{quote}", url.QueryEscape(row.Quote))
 				paths = append(paths, r.Replace(tmpl))
-			case slot == "{ticker}" && row.Ticker != "" && row.Class == "fiat":
+			case slot == "{ticker}" && row.Ticker != "" && row.Class == "fiat" && !strings.EqualFold(row.Ticker, "USD"):
 				paths = append(paths, strings.ReplaceAll(tmpl, "{ticker}", url.QueryEscape(row.Ticker)))
 			}
 		}
