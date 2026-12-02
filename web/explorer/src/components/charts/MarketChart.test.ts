@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
 
 import type { components } from '@/api/types';
-import { coverageCaption, toChartBar } from './MarketChart';
+import {
+  ALL_SPAN_SEC,
+  coverageCaption,
+  limitFor,
+  toChartBar,
+} from './MarketChart';
 
 type OHLCBar = components['schemas']['OHLCSeriesBar'];
 
@@ -66,5 +71,15 @@ describe('MarketChart coverage caption', () => {
 
   it('omits the caption for an empty series', () => {
     expect(coverageCaption([], 30 * DAY)).toBeNull();
+  });
+});
+
+describe('MarketChart All window', () => {
+  it('asks for every weekly bar the API serves, not a fixed lookback', () => {
+    expect(limitFor(ALL_SPAN_SEC, '1w')).toBe(1000);
+  });
+
+  it('covers a decade of monthly bars', () => {
+    expect(limitFor(ALL_SPAN_SEC, '1mo')).toBeGreaterThan(120);
   });
 });
