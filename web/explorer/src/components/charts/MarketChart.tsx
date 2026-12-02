@@ -88,6 +88,7 @@ const INTERVAL_SEC: Record<string, number> = {
   '1mo': 2592000,
 };
 const OHLC_CAP = 1000;
+export const ALL_SPAN_SEC = OHLC_CAP * 604_800;
 
 const OHLC_CSV_COLUMNS = [
   't',
@@ -175,7 +176,8 @@ const WINDOWS: {
   {
     key: 'all',
     label: 'All',
-    spanSec: 157_680_000,
+    // No fixed lookback: the weekly grain asks for the API's bar ceiling, about 19 years.
+    spanSec: ALL_SPAN_SEC,
     grains: ['1w', '1mo'],
     def: '1w',
   },
@@ -189,7 +191,7 @@ const BAND_WINDOWS = [
   { key: '24h', sec: 86_400 },
 ];
 
-function limitFor(spanSec: number, interval: string): number {
+export function limitFor(spanSec: number, interval: string): number {
   const isec = INTERVAL_SEC[interval] ?? 3600;
   return Math.min(OHLC_CAP, Math.ceil(spanSec / isec) + 2);
 }
