@@ -227,6 +227,10 @@ func (m *memEmisStore) row(t *testing.T, pool string, day time.Time, stream, lin
 	return d
 }
 
+// emisTipClosed is when the fixture's tip ledger closed: fixed, so the span stays inside one self-fill chunk whatever
+// day the test runs.
+var emisTipClosed = emisAt(27, 12)
+
 // emisRollupServer is emisUSDServer over a windowed reader.
 func emisRollupServer(t *testing.T, lr *windowEmisLending, token string, prices map[time.Time]string, opts v1.Options) *v1.Server {
 	t.Helper()
@@ -234,7 +238,7 @@ func emisRollupServer(t *testing.T, lr *windowEmisLending, token string, prices 
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
+	now := emisTipClosed
 	st := emissionStreams(t, 1)
 	st.EmissionToken = token
 	opts.Explorer = emisHistExplorer{
@@ -425,7 +429,7 @@ func blendV2RollupServer(t *testing.T) (*v1.Server, *memEmisStore, string) {
 func TestLendingEmissionsRollup_StoredEqualsServed(t *testing.T) {
 	srv, store, pool := blendV2RollupServer(t)
 	st := rollOnce(t, srv, store)
-	through := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	through := emisTipClosed.Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	if c := store.covs[pool]; !c.FloorDay.Equal(emisDay(0)) || !c.ThroughDay.Equal(through) || c.Protocol != "blend" {
 		t.Fatalf("coverage %+v, want days %s..%s", c, emisDay(0).Format(time.DateOnly), through.Format(time.DateOnly))
 	}
@@ -614,7 +618,7 @@ func TestLendingEmissionsRollup_OffDayPointFailsThePool(t *testing.T) {
 // so the fill re-values the pool from its floor rather than past that coverage, and the empty days stay counted as such.
 func TestLendingEmissionsRollup_OldRevisionCoverageIsReproved(t *testing.T) {
 	srv, store, pool := blendV2RollupServer(t)
-	through := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	through := emisTipClosed.Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	store.covs[pool] = timescale.LendingEmissionsUSDCoverage{Pool: pool, Protocol: "blend", FloorDay: emisDay(0), ThroughDay: through}
 	st := rollOnce(t, srv, store)
 	for i := range 5 {
@@ -631,7 +635,7 @@ func TestLendingEmissionsRollup_OldRevisionCoverageIsReproved(t *testing.T) {
 // is not stored and coverage stays before it, and the endpoint serves that read degraded; a token whose decimals are
 // genuinely unknown is a settled answer, stored and covered.
 func TestLendingEmissionsRollup_DecimalsReadErrorIsNotFinal(t *testing.T) {
-	yesterday := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	yesterday := emisTipClosed.Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	for _, tc := range []struct {
 		name    string
 		dec     *lockstepDecStub
