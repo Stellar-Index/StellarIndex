@@ -512,11 +512,14 @@ func run(cfgPath string, dryRun bool) error {
 	// not fail boot. chLiveSink.Load() is nil until the dial succeeds.
 	// The projector is built further down; the lake sink and the cursor wake it once it exists.
 	var liveProjector atomic.Pointer[projector.Projector]
-	tip := &tipGate{wake: func() {
-		if p := liveProjector.Load(); p != nil {
-			p.Wake()
-		}
-	}}
+	tip := &tipGate{
+		lakeless: !cfg.Storage.ClickHouseLiveSink || !cfg.Storage.ClickHouseProjectorSource,
+		wake: func() {
+			if p := liveProjector.Load(); p != nil {
+				p.Wake()
+			}
+		},
+	}
 	var chLiveSink atomic.Pointer[clickhouse.LiveSink]
 	if cfg.Storage.ClickHouseLiveSink {
 		// The struct-tag default is docs-only and not applied at runtime, so default the address

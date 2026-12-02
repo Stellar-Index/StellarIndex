@@ -17,7 +17,7 @@ type LiveSinkOptions struct {
 	// on ClickHouse.
 	BufferSize int
 	// FlushInterval is how often the worker flushes whatever is buffered (default 2s). A ledger pushed while the inbox
-	// is otherwise empty is flushed at once when the last flush is at least a second old, so at the live tip the lake
+	// is otherwise empty is flushed at once when the last flush is at least two seconds old, so at the live tip the lake
 	// trails ingest by one insert while a fast replay still batches.
 	FlushInterval time.Duration
 	// WriteTimeout caps one flush (default 30s).
@@ -182,7 +182,10 @@ func (l *LiveSink) run() {
 				l.doFlush()
 			}
 		case <-ticker.C:
-			l.doFlush()
+			// An idle flush that just wrote stands in for this tick, so a replay keeps one insert per interval.
+			if time.Since(l.lastFlush) >= l.flush {
+				l.doFlush()
+			}
 		case <-l.stopping:
 			// Drain whatever's buffered, then a final flush, then exit.
 			for {
@@ -200,7 +203,7 @@ func (l *LiveSink) run() {
 
 // idleFlushMinGap is the least time between a written flush and a flush triggered by an empty inbox. Live ledgers
 // arrive seconds apart and clear it; a replay that feeds ledgers faster batches them instead of writing one part each.
-const idleFlushMinGap = time.Second
+const idleFlushMinGap = 2 * time.Second
 
 // idleFlushDue reports whether the ledger just added should be flushed now rather than on the ticker: nothing else
 // is queued and the last flush that wrote ledgers is at least [idleFlushMinGap] old.

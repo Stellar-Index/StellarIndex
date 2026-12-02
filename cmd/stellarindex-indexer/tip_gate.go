@@ -15,6 +15,9 @@ const tipGateLiveWithin = 30 * time.Second
 type tipGate struct {
 	wake func()
 
+	// lakeless is set when the projector does not scan to the lake: the cursor alone then decides.
+	lakeless bool
+
 	mu           sync.Mutex
 	live         bool
 	cursor, lake uint32
@@ -28,7 +31,12 @@ func (g *tipGate) observe(closedAt, now time.Time) {
 	g.mu.Unlock()
 }
 
-func (g *tipGate) cursorAt(ledger uint32) { g.advance(&g.cursor, ledger) }
+func (g *tipGate) cursorAt(ledger uint32) {
+	if g.lakeless {
+		g.advance(&g.lake, ledger)
+	}
+	g.advance(&g.cursor, ledger)
+}
 
 func (g *tipGate) lakeAt(ledger uint32) { g.advance(&g.lake, ledger) }
 

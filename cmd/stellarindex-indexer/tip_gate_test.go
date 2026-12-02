@@ -54,3 +54,17 @@ func TestTipGate_NoWakeWhileReplaying(t *testing.T) {
 		t.Fatalf("wakes = %d at the first live ledger, want 1", wakes)
 	}
 }
+
+// With no lake in the projector's scan bound the cursor alone wakes it, once per ledger.
+func TestTipGate_LakelessWakesOnTheCursor(t *testing.T) {
+	now := time.Now()
+	wakes := 0
+	g := &tipGate{lakeless: true, wake: func() { wakes++ }}
+	g.observe(now, now)
+	g.cursorAt(101)
+	g.cursorAt(101)
+	g.cursorAt(102)
+	if wakes != 2 {
+		t.Fatalf("wakes = %d, want 2", wakes)
+	}
+}
