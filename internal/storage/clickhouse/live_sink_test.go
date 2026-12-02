@@ -160,3 +160,25 @@ func TestLiveSink_FlushesWhenInboxIsEmpty(t *testing.T) {
 		t.Fatalf("WrittenCount = %d, want 1", got)
 	}
 }
+
+// A replay feeds ledgers faster than one a second with an empty inbox each time: those must batch, not flush one
+// part per ledger. A queued ledger also defers the flush.
+func TestLiveSink_IdleFlushIsRateLimited(t *testing.T) {
+	l := newLiveSink(&Sink{conn: &fakeOrderConn{}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: time.Hour, WriteTimeout: time.Second})
+	now := time.Now()
+	if !l.idleFlushDue(now) {
+		t.Fatal("first ledger on an idle sink must flush at once")
+	}
+	l.doFlush()
+	if l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap - time.Millisecond)) {
+		t.Fatal("a ledger inside the minimum gap must wait for the ticker or the next ledger")
+	}
+	if !l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap)) {
+		t.Fatal("a ledger at the minimum gap must flush at once")
+	}
+	l.ch <- LedgerExtract{}
+	if l.idleFlushDue(l.lastFlush.Add(time.Minute)) {
+		t.Fatal("a queued ledger means a backlog: keep batching")
+	}
+}

@@ -16,8 +16,9 @@ type LiveSinkOptions struct {
 	// during a CH write hiccup, where a full buffer DROPS (see PushLedger) rather than blocking: the live ingest hot path must never stall
 	// on ClickHouse.
 	BufferSize int
-	// FlushInterval is how often the worker retries a flush that failed or was skipped (default 2s). A ledger pushed
-	// while the inbox is otherwise empty is flushed at once, so at the live tip the lake trails ingest by one insert.
+	// FlushInterval is how often the worker flushes whatever is buffered (default 2s). A ledger pushed while the inbox
+	// is otherwise empty is flushed at once when the last flush is at least a second old, so at the live tip the lake
+	// trails ingest by one insert while a fast replay still batches.
 	FlushInterval time.Duration
 	// WriteTimeout caps one flush (default 30s).
 	WriteTimeout time.Duration
@@ -43,6 +44,7 @@ type LiveSink struct {
 	timeout     time.Duration
 	stopTimeout time.Duration
 	flush       time.Duration
+	lastFlush   time.Time // worker-owned: start of the last flush attempt
 
 	// base parents every CH operation; Stop cancels it when stopTimeout
 	// elapses, which is what makes the shutdown drain bounded.
@@ -80,7 +82,7 @@ func NewLiveSink(ctx context.Context, addr string, opts LiveSinkOptions) (*LiveS
 	if logger == nil {
 		logger = slog.Default()
 	}
-	// flushEvery is large so Add buffers; the worker's ticker drives flushes. Every flush writes
+	// flushEvery is large so Add buffers; the worker decides when to flush. Every flush writes
 	// stellar.supply_flows, so ensure it exists (idempotent) before Open's schema check, which
 	// refuses a lake missing any table Flush writes to.
 	if err := EnsureSupplyFlowsTable(ctx, addr); err != nil {
@@ -171,8 +173,7 @@ func (l *LiveSink) run() {
 		select {
 		case ext := <-l.ch:
 			l.add(ext)
-			// Caught up: nothing else is queued, so batching would only add delay. A backlog keeps batching.
-			if len(l.ch) == 0 {
+			if l.idleFlushDue(time.Now()) {
 				l.doFlush()
 			}
 		case <-ticker.C:
@@ -190,6 +191,16 @@ func (l *LiveSink) run() {
 			}
 		}
 	}
+}
+
+// idleFlushMinGap is the least time between two flushes triggered by an empty inbox. Live ledgers arrive seconds
+// apart and always clear it; a replay that feeds ledgers faster batches them instead of writing one part each.
+const idleFlushMinGap = time.Second
+
+// idleFlushDue reports whether the ledger just added should be flushed now rather than on the ticker: nothing else
+// is queued and the last flush attempt is at least [idleFlushMinGap] old.
+func (l *LiveSink) idleFlushDue(now time.Time) bool {
+	return len(l.ch) == 0 && now.Sub(l.lastFlush) >= idleFlushMinGap
 }
 
 func (l *LiveSink) add(ext LedgerExtract) {
@@ -217,6 +228,7 @@ func (l *LiveSink) add(ext LedgerExtract) {
 }
 
 func (l *LiveSink) doFlush() {
+	l.lastFlush = time.Now()
 	ctx, cancel := context.WithTimeout(l.base, l.timeout)
 	defer cancel()
 	if err := l.sink.Flush(ctx); err != nil {

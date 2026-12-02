@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -153,5 +154,26 @@ func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
 	c.checkpoint(context.Background())
 	if len(moved) != 0 {
 		t.Fatalf("an unchanged cursor reported %d extra move(s)", len(moved))
+	}
+}
+
+// The producer and the follower checkpoint concurrently. The race detector fails this test if commit stops
+// serialising them (the fake store and written are unsynchronised on purpose).
+func TestDurableCursor_ConcurrentCheckpointsAreSerialised(t *testing.T) {
+	store := &fakeCursorWriter{}
+	c := &durableCursor{
+		store: store, marks: pipeline.NewLedgerMarks(500), logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				c.checkpoint(context.Background())
+			}
+		})
+	}
+	wg.Wait()
+	if store.cursor != 500 {
+		t.Fatalf("cursor = %d, want 500", store.cursor)
 	}
 }

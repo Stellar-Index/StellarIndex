@@ -267,7 +267,7 @@ func New(store *timescale.Store, registry Registry, sink SinkFunc, logger *slog.
 	return p
 }
 
-// Wake asks every source to cycle now instead of at its next tick. Call it when the ledgerstream cursor or the lake
+// Wake asks every source that is not retrying a failed row to cycle now instead of at its next tick. Call it when the ledgerstream cursor or the lake
 // watermark moved. It never blocks: a source already signalled or mid-cycle keeps its one pending signal.
 func (p *Projector) Wake() {
 	for _, ch := range p.wake {
@@ -563,6 +563,11 @@ func (p *Projector) runOneSource(ctx context.Context, src Source) {
 		case <-t.C:
 			p.cycleOneSource(ctx, src, &window, &tracker, &wedge, lake)
 		case <-p.wake[src.Name]:
+			// The give-up budgets count cycles as [Interval]s of time, so a source retrying a failed row keeps the
+			// ticker's pace; a wake must never spend that budget faster.
+			if tracker.retrying() {
+				continue
+			}
 			p.cycleOneSource(ctx, src, &window, &tracker, &wedge, lake)
 			t.Reset(Interval)
 		}
