@@ -56,6 +56,14 @@ func (m *LedgerMarks) AllLanded() {
 	clear(m.pending)
 }
 
+// Track counts one row of ledger that a writer outside the sink lane has accepted and not yet written; it holds
+// [LedgerMarks.DurableThrough] below ledger until the matching [LedgerMarks.Settle]. Call it before the ledger is
+// finished, on the goroutine that processes the ledger.
+func (m *LedgerMarks) Track(ledger uint32) { m.enqueued(ledger) }
+
+// Settle releases one row counted by [LedgerMarks.Track].
+func (m *LedgerMarks) Settle(ledger uint32) { m.landed(ledger) }
+
 func (m *LedgerMarks) enqueued(ledger uint32) {
 	if m == nil || ledger == 0 {
 		return

@@ -348,6 +348,8 @@ func run(cfgPath string, dryRun bool) error {
 		return fmt.Errorf("resolve start ledger: %w", err)
 	}
 	logger.Info("starting ledger resolved", "from", from)
+	// from-1 is what the persisted cursor already covers (or nothing, on a first start from backfill_from_ledger).
+	marks := pipeline.NewLedgerMarks(from - 1)
 
 	if dryRun {
 		logger.Info("dry-run complete — exiting")
@@ -467,6 +469,9 @@ func run(cfgPath string, dryRun bool) error {
 		WriteTimeout:     10 * time.Second,
 		DrainGrace:       pipeline.RawEventDrainBudget,
 		Logger:           logger.With("component", "soroban-events"),
+		// The cursor is committed at the marks' durable ledger, so it stays below a ledger whose raw rows are unwritten.
+		OnAccepted: marks.Track,
+		OnSettled:  marks.Settle,
 	})
 	rawEventSink.Start()
 	rawEventMetricsStop, rawEventMetricsDone := watchSorobanEventsSink(rawEventSink, logger.With("component", "soroban-events"))
@@ -728,12 +733,10 @@ func run(cfgPath string, dryRun bool) error {
 		)
 	}
 
-	// from-1 is what the persisted cursor already covers (or nothing, on a first start from backfill_from_ledger).
-	marks := pipeline.NewLedgerMarks(from - 1)
 	cursor := &durableCursor{
 		store: store, marks: marks, logger: logger, written: from - 1,
 		accountObserverActive: accountObserverActive, classicObserverActive: classicObserverActive,
-		onAdvance: tip.cursorAt, rawBarrier: rawEventSink.Sync,
+		onAdvance: tip.cursorAt,
 	}
 	go func() {
 		// RECOVER: without the follower the cursor is still committed per ledger by the producer, one close late.
@@ -856,7 +859,10 @@ func run(cfgPath string, dryRun bool) error {
 		// the loss's only fix.
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		lossCovered = rewindCursorForSinkLoss(rctx, store, sinkLoss, streamExited, logger) //nolint:contextcheck // deliberate fresh ctx, see above
-		cursor.finalCommit(rctx, sinkLoss, safeToClose)                                    //nolint:contextcheck // deliberate fresh ctx, see above
+		// Stop returns once the raw event sink has drained; the watcher on rootCtx already started it.
+		rawEventSink.Stop()
+		_, rawUnlanded := rawEventSink.LowestUnlandedLedger()
+		cursor.finalCommit(rctx, sinkLoss, safeToClose, !rawUnlanded) //nolint:contextcheck // deliberate fresh ctx, see above
 		rcancel()
 	case <-shutdownCtx.Done():
 		// No rewind is needed: the cursor was only ever committed at the durable ledger, so it is already below

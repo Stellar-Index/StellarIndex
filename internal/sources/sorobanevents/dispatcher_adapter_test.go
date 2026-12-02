@@ -861,3 +861,91 @@ func TestAsyncSink_SyncIdleReturnsImmediately(t *testing.T) {
 		t.Fatalf("Sync on an idle sink = %v, want nil", err)
 	}
 }
+
+// ledgerTally records the accept and settle callbacks per ledger.
+type ledgerTally struct {
+	mu                sync.Mutex
+	accepted, settled map[uint32]int
+}
+
+func newLedgerTally() *ledgerTally {
+	return &ledgerTally{accepted: map[uint32]int{}, settled: map[uint32]int{}}
+}
+
+func (l *ledgerTally) accept(ledger uint32) { l.mu.Lock(); l.accepted[ledger]++; l.mu.Unlock() }
+func (l *ledgerTally) settle(ledger uint32) { l.mu.Lock(); l.settled[ledger]++; l.mu.Unlock() }
+func (l *ledgerTally) counts(ledger uint32) (accepted, settled int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.accepted[ledger], l.settled[ledger]
+}
+
+// A row is reported accepted before it is queued and settled only once its batch committed: a caller holding its
+// resume cursor below unsettled ledgers must never see a ledger settled while its row is still unwritten.
+func TestAsyncSink_SettlesARowOnlyAfterItIsWritten(t *testing.T) {
+	t.Parallel()
+	w := newBlockableWriter()
+	tally := newLedgerTally()
+	sink := NewAsyncSink(w, AsyncSinkOptions{
+		BufferSize: 8, BatchSize: 2, FlushInterval: 10 * time.Millisecond, WriteTimeout: 5 * time.Second,
+		OnAccepted: tally.accept, OnSettled: tally.settle,
+	})
+	sink.Start()
+	sink.PushEvent(captureableEvent(t, 700))
+	sink.PushEvent(captureableEvent(t, 700))
+	sink.PushEvent(captureableEvent(t, 701))
+	time.Sleep(50 * time.Millisecond) // the worker is now blocked inside the write
+	if a, s := tally.counts(700); a != 2 || s != 0 {
+		t.Fatalf("ledger 700 accepted=%d settled=%d with the write still blocked, want 2 and 0", a, s)
+	}
+	close(w.release)
+	sink.Stop()
+	for _, l := range []uint32{700, 701} {
+		if a, s := tally.counts(l); a != s || a == 0 {
+			t.Fatalf("ledger %d accepted=%d settled=%d after a clean stop, want equal and non-zero", l, a, s)
+		}
+	}
+}
+
+// A row dropped as a permanent data fault is settled, because a re-walk cannot land it; a row dropped or abandoned
+// at shutdown is not, so the caller's cursor stays below it and the next start writes it.
+func TestAsyncSink_SettlesPermanentFaultsButNotShutdownLosses(t *testing.T) {
+	t.Parallel()
+	permErr := &pgconn.PgError{Code: "23505", Message: "duplicate key"}
+	tally := newLedgerTally()
+	poison := NewAsyncSink(&flakyWriter{failErr: permErr, failN: -1}, AsyncSinkOptions{
+		BufferSize: 4, BatchSize: 1, FlushInterval: 10 * time.Millisecond, WriteTimeout: time.Second,
+		Logger:           slog.New(slog.DiscardHandler),
+		IsPermanentFault: func(error) bool { return true },
+		OnAccepted:       tally.accept, OnSettled: tally.settle,
+	})
+	poison.Start()
+	poison.PushEvent(captureableEvent(t, 800))
+	poison.Stop()
+	if a, s := tally.counts(800); a != 1 || s != 1 {
+		t.Fatalf("permanent fault: accepted=%d settled=%d, want 1 and 1", a, s)
+	}
+
+	stalled := newLedgerTally()
+	sink := NewAsyncSink(newBlockableWriter(), AsyncSinkOptions{ // never releases
+		BufferSize: 1, BatchSize: 1, FlushInterval: 10 * time.Second, WriteTimeout: 100 * time.Millisecond,
+		DrainGrace: 100 * time.Millisecond, Logger: slog.New(slog.DiscardHandler),
+		OnAccepted: stalled.accept, OnSettled: stalled.settle,
+	})
+	sink.Start()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := uint32(0); i < 4; i++ {
+			sink.PushEvent(captureableEvent(t, 900+i))
+		}
+	}()
+	time.Sleep(100 * time.Millisecond)
+	sink.Stop()
+	<-done
+	for l := uint32(900); l < 904; l++ {
+		if a, s := stalled.counts(l); a != 1 || s != 0 {
+			t.Fatalf("ledger %d accepted=%d settled=%d after a stop with nothing written, want 1 and 0", l, a, s)
+		}
+	}
+}

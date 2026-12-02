@@ -317,3 +317,24 @@ func TestLedgerMarks_AdvancedSignalsOnLastLandedRow(t *testing.T) {
 	default:
 	}
 }
+
+// A row tracked by a writer outside the sink lane holds the durable ledger exactly as a sink row does, and its
+// settle signals the cursor follower.
+func TestLedgerMarks_TrackedRowHoldsDurableLedger(t *testing.T) {
+	m := NewLedgerMarks(100)
+	m.Track(101)
+	m.finished(101)
+	m.finished(102)
+	if got := m.DurableThrough(); got != 100 {
+		t.Fatalf("DurableThrough = %d, want 100 while a tracked row of 101 is unwritten", got)
+	}
+	m.Settle(101)
+	if got := m.DurableThrough(); got != 102 {
+		t.Fatalf("DurableThrough = %d, want 102 once the tracked row settled", got)
+	}
+	select {
+	case <-m.Advanced():
+	default:
+		t.Fatal("settling the last tracked row did not signal")
+	}
+}

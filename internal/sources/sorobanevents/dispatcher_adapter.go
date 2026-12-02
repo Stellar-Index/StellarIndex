@@ -57,6 +57,11 @@ type AsyncSinkOptions struct {
 	// Logger is used for warn/error lines from the worker. nil falls
 	// through to slog.Default().
 	Logger *slog.Logger
+
+	// OnAccepted and OnSettled, when both set, let the caller hold its resume cursor below unwritten rows.
+	// OnAccepted runs on the producer before a row is queued. OnSettled runs once the row is committed or dropped
+	// as a permanent data fault. A row dropped or abandoned at shutdown is never settled.
+	OnAccepted, OnSettled func(ledger uint32)
 }
 
 // AsyncSink is the back-pressuring adapter between the raw-event hook and a batched writer (build with [NewAsyncSink] + Start; Stop drains); PushEvent blocks when full so rows are never silently lost (a precondition for the backfill cursor-advance contract), is safe for concurrent callers, and a single worker serialises writes.
@@ -70,6 +75,8 @@ type AsyncSink struct {
 	flush      time.Duration
 	batchSz    int
 	drainGrace time.Duration
+
+	onAccepted, onSettled func(ledger uint32)
 
 	// abortFlush interrupts an in-flight or retrying flush: s.stopping in steady state, a bounded grace timer during drainOnStop.
 	// Interrupted rows return to the worker for retry or are abandoned at grace expiry. abortFlush and draining: single worker goroutine only.
@@ -131,6 +138,8 @@ func NewAsyncSink(w BatchWriter, opts AsyncSinkOptions) *AsyncSink {
 		flush:            opts.FlushInterval,
 		batchSz:          opts.BatchSize,
 		drainGrace:       opts.DrainGrace,
+		onAccepted:       opts.OnAccepted,
+		onSettled:        opts.OnSettled,
 		stopping:         make(chan struct{}),
 		quiesced:         make(chan struct{}),
 		done:             make(chan struct{}),
@@ -161,6 +170,10 @@ func (s *AsyncSink) PushEvent(ev events.Event) {
 	}
 	s.pushMu.RLock()
 	defer s.pushMu.RUnlock()
+	// Before either drop path below: a row dropped at shutdown is unwritten, and must hold the caller's cursor too.
+	if s.onAccepted != nil {
+		s.onAccepted(row.Ledger)
+	}
 	// Checked before the blocking select: once Stop has fired a row must never enter ch,
 	// because the drain's final poll may already be past.
 	select {
@@ -403,6 +416,7 @@ func (s *AsyncSink) flushBatch(rows []Row) []Row {
 			s.mu.Lock()
 			s.written += uint64(len(rows))
 			s.mu.Unlock()
+			s.settle(rows)
 			return nil
 		}
 		if s.isPermanentFault(err) {
@@ -433,6 +447,7 @@ func (s *AsyncSink) flushBatch(rows []Row) []Row {
 func (s *AsyncSink) isolatePermanentFault(rows []Row, err error) []Row {
 	if len(rows) <= 1 {
 		s.abandonBatch(rows, err, "permanent data fault")
+		s.settle(rows)
 		return nil
 	}
 	mid := len(rows) / 2
@@ -446,6 +461,16 @@ func (s *AsyncSink) isolatePermanentFault(rows []Row, err error) []Row {
 	carried := make([]Row, 0, len(left)+len(right))
 	carried = append(carried, left...)
 	return append(carried, right...)
+}
+
+// settle reports rows that will not be written again: committed, or a permanent fault a re-walk cannot land.
+func (s *AsyncSink) settle(rows []Row) {
+	if s.onSettled == nil {
+		return
+	}
+	for i := range rows {
+		s.onSettled(rows[i].Ledger)
+	}
 }
 
 // abandonBatch counts and loudly logs rows as lost, with the ledger range to re-derive from the

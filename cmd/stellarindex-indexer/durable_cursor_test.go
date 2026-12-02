@@ -97,11 +97,13 @@ func TestDurableCursor_FinalCommit(t *testing.T) {
 		name        string
 		loss        pipeline.ShutdownLoss
 		safeToClose bool
+		rawLanded   bool
 		want        uint32
 	}{
-		{"abandoned rows keep the durable mark", pipeline.ShutdownLoss{Rows: 1, MinLedger: 104}, true, 102},
-		{"channel left open keeps the durable mark", pipeline.ShutdownLoss{}, false, 102},
-		{"clean drain commits the processed ledger", pipeline.ShutdownLoss{}, true, 105},
+		{"abandoned rows keep the durable mark", pipeline.ShutdownLoss{Rows: 1, MinLedger: 104}, true, true, 102},
+		{"channel left open keeps the durable mark", pipeline.ShutdownLoss{}, false, true, 102},
+		{"unwritten raw event rows keep the durable mark", pipeline.ShutdownLoss{}, true, false, 102},
+		{"clean drain commits the processed ledger", pipeline.ShutdownLoss{}, true, true, 105},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeCursorWriter{}
@@ -112,7 +114,7 @@ func TestDurableCursor_FinalCommit(t *testing.T) {
 			}
 			c.checkpoint(context.Background())
 
-			c.finalCommit(context.Background(), tc.loss, tc.safeToClose)
+			c.finalCommit(context.Background(), tc.loss, tc.safeToClose, tc.rawLanded)
 
 			if store.cursor != tc.want || store.account != tc.want || store.classic != tc.want {
 				t.Fatalf("cursor=%d account=%d classic=%d, want %d each", store.cursor, store.account, store.classic, tc.want)
@@ -205,38 +207,6 @@ func TestDurableCursor_FollowHoldsAtCensusedLedger(t *testing.T) {
 	<-done
 	if got != 101 || store.cursor != 101 {
 		t.Fatalf("follow moved to %d, cursor = %d; want 101: ledger 102 has no census row yet", got, store.cursor)
-	}
-}
-
-// The follower waits for the raw event sink before it commits, and commits only what was censused before the wait:
-// a ledger that became durable and censused during the wait may still have raw rows in flight.
-func TestDurableCursor_FollowWaitsForRawEventSink(t *testing.T) {
-	store := &fakeCursorWriter{}
-	marks := &fixedMarks{processed: 101, durable: 101}
-	c := &durableCursor{store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100}
-	c.censused.Store(101)
-	c.rawBarrier = func(context.Context) error {
-		if store.cursor != 0 {
-			t.Errorf("cursor = %d committed before the raw event sink settled", store.cursor)
-		}
-		marks.processed, marks.durable = 102, 102
-		c.censused.Store(102)
-		return nil
-	}
-	c.followOnce(context.Background())
-	if store.cursor != 101 {
-		t.Fatalf("cursor = %d, want 101: ledger 102 arrived during the wait", store.cursor)
-	}
-
-	// A barrier that fails or times out commits nothing; the producer's checkpoint still does.
-	c.rawBarrier = func(context.Context) error { return context.DeadlineExceeded }
-	c.followOnce(context.Background())
-	if store.cursor != 101 {
-		t.Fatalf("cursor = %d moved although the raw event sink had not settled", store.cursor)
-	}
-	c.checkpoint(context.Background())
-	if store.cursor != 102 {
-		t.Fatalf("producer cursor = %d, want 102", store.cursor)
 	}
 }
 
