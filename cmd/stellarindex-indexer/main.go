@@ -343,11 +343,11 @@ func run(cfgPath string, dryRun bool) error {
 	// ─── Starting ledger + dry-run exit ────────────────────────
 	// Dry-run exits before ANY background worker starts: the taggers UPDATE trades on their first
 	// pass and the stats flusher writes on shutdown (TestMainWiringRules/dry_run_exits_before_background_workers).
-	from, err := resolveStartLedger(rootCtx, store, cfg.Ingestion.BackfillFromLedger)
+	from, covered, err := resolveResume(rootCtx, store, cfg.Ingestion.BackfillFromLedger)
 	if err != nil {
 		return fmt.Errorf("resolve start ledger: %w", err)
 	}
-	logger.Info("starting ledger resolved", "from", from)
+	logger.Info("starting ledger resolved", "from", from, "cursor", covered)
 
 	if dryRun {
 		logger.Info("dry-run complete — exiting")
@@ -728,12 +728,12 @@ func run(cfgPath string, dryRun bool) error {
 		)
 	}
 
-	// from-1 is what the persisted cursor already covers (or nothing, on a first start from backfill_from_ledger).
+	// The marks start below the re-walked ledgers; the cursor row stays at covered until the walk passes it.
 	marks := pipeline.NewLedgerMarks(from - 1)
 	cursor := &durableCursor{
-		store: store, marks: marks, logger: logger, written: from - 1,
+		store: store, marks: marks, logger: logger, written: covered,
 		accountObserverActive: accountObserverActive, classicObserverActive: classicObserverActive,
-		onAdvance: tip.cursorAt, rawBarrier: rawEventSink.Sync,
+		onAdvance: tip.cursorAt,
 	}
 	go func() {
 		// RECOVER: without the follower the cursor is still committed per ledger by the producer, one close late.

@@ -166,3 +166,44 @@ func TestResolveStartLedger_ReadsTheIndexerCursorRow(t *testing.T) {
 		t.Errorf("read sub_source %q, want the empty (whole-source) row", store.gotSub)
 	}
 }
+
+// Every restart re-walks resumeOverlapLedgers below the cursor so writers that trail the cursor are rewritten after a
+// hard kill, while the cursor row itself stays where it was.
+func TestResolveResume_RewalksBelowTheCursor(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                string
+		cursor              timescale.Cursor
+		wantFrom, wantCover uint32
+	}{
+		{"steady state", timescale.Cursor{FirstLedger: 62_763_648, LastLedger: 65_790_851}, 65_790_852 - resumeOverlapLedgers, 65_790_851},
+		{"cursor near its first ledger", timescale.Cursor{FirstLedger: 1000, LastLedger: 1010}, 1000, 1010},
+		{"fresh network", timescale.Cursor{FirstLedger: 2, LastLedger: 5}, 2, 5},
+		{"first ledger above the overlap", timescale.Cursor{FirstLedger: 2, LastLedger: 20}, 21 - resumeOverlapLedgers, 20},
+		{"no recorded first ledger", timescale.Cursor{LastLedger: 5000}, 5001, 5000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			from, covered, err := resolveResume(context.Background(), &fakeCursorStore{cursor: tc.cursor}, 0)
+			if err != nil {
+				t.Fatalf("resolveResume: %v", err)
+			}
+			if from != tc.wantFrom || covered != tc.wantCover {
+				t.Fatalf("from=%d covered=%d, want from=%d covered=%d", from, covered, tc.wantFrom, tc.wantCover)
+			}
+		})
+	}
+}
+
+// A first start has no cursor and nothing below backfill_from_ledger to re-walk.
+func TestResolveResume_FirstStartHasNoOverlap(t *testing.T) {
+	t.Parallel()
+	from, covered, err := resolveResume(context.Background(), &fakeCursorStore{err: timescale.ErrNotFound}, 63_000_000)
+	if err != nil {
+		t.Fatalf("resolveResume: %v", err)
+	}
+	if from != 63_000_000 || covered != 62_999_999 {
+		t.Fatalf("from=%d covered=%d, want 63000000 and 62999999", from, covered)
+	}
+}
