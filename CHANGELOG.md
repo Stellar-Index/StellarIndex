@@ -20,6 +20,18 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.160.0] - 2026-12-02
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Changed
+
+- **indexer:** served data follows a closed ledger sooner. The ledgerstream cursor is committed when a ledger's last row lands instead of when the next ledger arrives, the ClickHouse live sink flushes a lone ledger at once (at most one such flush per 2 s; a backlog still batches), and each projector source cycles when both the cursor and the lake hold a new live ledger. The 5 s projector timer remains as the fallback. The cursor is also held below a ledger whose `soroban_events` rows are not yet written, which closes a window where a hard kill could resume past them. No row changes.
+
+### Fixed
+
+- **explorer:** on `/network`, each protocol upgrade is a dated rule with a short label placed on its own day, close labels step onto a second row, and no label is clipped by the pane edge. The three network charts use compact axis numbers.
+
 ## [v0.159.0] - 2026-12-02
 
 Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -71,18 +83,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 - **api:** a response to a request the client abandoned is counted under `request_cancelled`, and the degraded-ratio alerts leave that reason out of both sides of the ratio. The lookup failure it caused logs at debug unless the request had run five seconds (#4541).
 - **storage:** TTL liveness for a contract's storage entries is one lookup for any key count; it was a serial read per 1,500 keys and timed out the `contract_storage_supply` refresh for a large contract under load (#4542).
 - **api:** a warm lane no longer gives up on a fill that is still running, which let a third fill start (#4543).
-
-## [v0.155.0] - 2026-12-01
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Changed
-
-- **api:** an expired `/v1/chart` entry is served for up to 60 seconds, marked `X-Stellarindex-Cache: STALE`, while one rebuild runs in the background, and at most eight chart builds run at once. A served chart trails a fresh read by at most 60 seconds past the moment the two could differ and is never older than 15 minutes (#4539).
-- **aggregator:** under the daily fiat primary a currency resolved from the multi-bank blend carries its newest published fixing for up to five days, as single-provider currencies do, and every carried rate keeps its own value date in the snapshot and in `fx_quotes` (#4538).
-
-### Fixed
-
-- **api:** the post-start warm no longer reports `incomplete` because some listed pairs have no chart. A 404 is not a client error for the verdict; a warm with no successful read, or with more than half of a phase's reads answered 404, reports `incomplete` (#4539).
-- **ops:** `fx-flip-check` no longer reports blend currencies as withheld when it runs shortly after 00:00 UTC (#4538).
 
