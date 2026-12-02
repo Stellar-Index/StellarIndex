@@ -1974,6 +1974,7 @@ func processAndPersistCursor(
 	// reconcile is what proves the rows landed. Best-effort: a write failure must not stall
 	// ingest, because the gap surfaces in the substrate continuity check.
 	recordLedgerIngest(ctx, store, logger, lcm, networkPassphrase)
+	cursor.censused.Store(lcm.LedgerSequence())
 	cursor.checkpoint(ctx)
 	return nil
 }

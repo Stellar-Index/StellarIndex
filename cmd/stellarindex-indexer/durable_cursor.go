@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/pipeline"
@@ -36,6 +38,9 @@ type durableCursor struct {
 	logger                                       *slog.Logger
 	accountObserverActive, classicObserverActive bool
 	written                                      uint32 // last ledger committed by this process, or the resume cursor
+	// censused is the last ledger whose ledger_ingest_log write the producer attempted. The follower never commits
+	// past it: a crash between a cursor at N and N's census row would leave a census gap no restart refills.
+	censused atomic.Uint32
 }
 
 // finalCommit runs after the sink lane returned. Workers stop acking at cancel, so the durable mark sits below the
@@ -55,25 +60,29 @@ func (c *durableCursor) follow(ctx context.Context, advanced <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-advanced:
-			c.checkpoint(ctx)
+			c.checkpointUpTo(ctx, c.censused.Load())
 		}
 	}
 }
 
 // checkpoint commits the durable ledger if it moved. Best-effort: a failed write lags the cursor, which the next ledger
 // catches up, and the forward-only upserts make a repeat a no-op.
-func (c *durableCursor) checkpoint(ctx context.Context) {
-	if through, moved := c.commit(ctx); moved && c.onAdvance != nil {
+func (c *durableCursor) checkpoint(ctx context.Context) { c.checkpointUpTo(ctx, math.MaxUint32) }
+
+// checkpointUpTo is checkpoint held at or below limit.
+func (c *durableCursor) checkpointUpTo(ctx context.Context, limit uint32) {
+	if through, moved := c.commit(ctx, limit); moved && c.onAdvance != nil {
 		c.onAdvance(through)
 	}
 }
 
-// commit returns the durable ledger and whether the cursor row moved to it.
-func (c *durableCursor) commit(ctx context.Context) (through uint32, moved bool) {
+// commit returns the ledger it committed at, the durable ledger capped at limit, and whether the cursor row moved.
+func (c *durableCursor) commit(ctx context.Context, limit uint32) (through uint32, moved bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	through = c.marks.DurableThrough()
 	obs.CursorDurableLagLedgers.Set(float64(c.marks.Processed() - through))
+	through = min(through, limit)
 	if through <= c.written {
 		return through, false
 	}

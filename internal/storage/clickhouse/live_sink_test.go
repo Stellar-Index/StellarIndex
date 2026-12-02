@@ -131,6 +131,43 @@ func TestLiveSink_StopBoundedByStopTimeout(t *testing.T) {
 	}
 }
 
+// A failing flush must start the idle gap too: otherwise every live ledger arriving during a ClickHouse blip adds a
+// retry on top of the ticker's and spends the consecutive-failure budget early.
+func TestLiveSink_FailedFlushStartsIdleGap(t *testing.T) {
+	l := newLiveSink(&Sink{conn: &fakeOrderConn{failTable: "ledgers"}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: 2 * time.Second, WriteTimeout: time.Second})
+	l.add(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.doFlush()
+	if got := l.ErroredCount(); got != 1 {
+		t.Fatalf("ErroredCount = %d, want the injected flush failure", got)
+	}
+	if l.lastFlush.IsZero() {
+		t.Fatal("a failed flush did not start the gap")
+	}
+	if l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap - time.Millisecond)) {
+		t.Fatal("a ledger arriving right after a failed flush retried it ahead of the gap")
+	}
+}
+
+// Only an idle flush stands in for a tick. A tick-driven flush must not suppress the next tick, or a replay would
+// flush every second interval.
+func TestLiveSink_TickSkippedOnlyAfterIdleFlush(t *testing.T) {
+	l := newLiveSink(&Sink{conn: &fakeOrderConn{}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: 2 * time.Second, WriteTimeout: time.Second})
+	l.add(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.doFlush()
+	if !l.tickFlushDue(l.lastFlush.Add(time.Millisecond)) {
+		t.Fatal("a tick-driven flush suppressed the next tick")
+	}
+	l.lastIdle = l.lastFlush
+	if l.tickFlushDue(l.lastIdle.Add(2*time.Second - time.Millisecond)) {
+		t.Fatal("a tick inside the interval after an idle flush must be skipped")
+	}
+	if !l.tickFlushDue(l.lastIdle.Add(2 * time.Second)) {
+		t.Fatal("a tick one interval after an idle flush must run")
+	}
+}
+
 // closingOrderConn is fakeOrderConn with the Close that LiveSink.Stop calls.
 type closingOrderConn struct{ *fakeOrderConn }
 

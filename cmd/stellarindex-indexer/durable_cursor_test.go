@@ -143,6 +143,7 @@ func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
 	go func() { defer close(done); c.follow(ctx, advanced) }()
 
 	marks.durable = 101
+	c.censused.Store(101)
 	advanced <- struct{}{}
 	if got := <-moved; got != 101 {
 		t.Fatalf("reported move to %d, want 101", got)
@@ -156,6 +157,31 @@ func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
 	c.checkpoint(context.Background())
 	if len(moved) != 0 {
 		t.Fatalf("an unchanged cursor reported %d extra move(s)", len(moved))
+	}
+}
+
+// The follower must not commit a ledger whose census row the producer has not written yet: a crash there would
+// resume past the ledger and leave ledger_ingest_log without it. The producer's own checkpoint commits it.
+func TestDurableCursor_FollowerStopsAtCensusedLedger(t *testing.T) {
+	store := &fakeCursorWriter{}
+	marks := &fixedMarks{processed: 102, durable: 102}
+	var moves []uint32
+	c := &durableCursor{
+		store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+		onAdvance: func(through uint32) { moves = append(moves, through) },
+	}
+	c.censused.Store(101)
+	c.checkpointUpTo(context.Background(), c.censused.Load())
+	if store.cursor != 101 {
+		t.Fatalf("follower cursor = %d, want 101: ledger 102 is durable but not censused", store.cursor)
+	}
+	c.censused.Store(102)
+	c.checkpoint(context.Background())
+	if store.cursor != 102 {
+		t.Fatalf("producer cursor = %d, want 102 after its census write", store.cursor)
+	}
+	if len(moves) != 2 || moves[0] != 101 || moves[1] != 102 {
+		t.Fatalf("moves = %v, want [101 102]", moves)
 	}
 }
 
