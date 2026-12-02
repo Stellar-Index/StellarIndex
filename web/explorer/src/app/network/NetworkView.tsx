@@ -142,6 +142,7 @@ export function NetworkView() {
       {
         time: Math.floor(Date.parse(`${b.day ?? ''}T00:00:00Z`) / 1000),
         label: `protocol v${cur}`,
+        short: `v${cur}`,
       },
     ];
   });
