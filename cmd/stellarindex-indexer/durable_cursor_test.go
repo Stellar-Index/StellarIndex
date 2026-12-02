@@ -119,3 +119,39 @@ func TestDurableCursor_FinalCommit(t *testing.T) {
 		})
 	}
 }
+
+// The cursor for a ledger must be committed when its last row lands, not when the next ledger arrives: follow commits
+// on the marks' signal and reports the move once.
+func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
+	store := &fakeCursorWriter{}
+	marks := &fixedMarks{processed: 101, durable: 100}
+	moved := make(chan struct{}, 4)
+	c := &durableCursor{
+		store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+		onAdvance: func() { moved <- struct{}{} },
+	}
+	// The producer's own checkpoint for 101 finds its row still pending.
+	c.checkpoint(context.Background())
+	if store.cursor != 0 || len(moved) != 0 {
+		t.Fatalf("cursor=%d moved=%d before the row landed, want no commit", store.cursor, len(moved))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	advanced := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); c.follow(ctx, advanced) }()
+
+	marks.durable = 101
+	advanced <- struct{}{}
+	<-moved
+	cancel()
+	<-done
+	if store.cursor != 101 {
+		t.Fatalf("cursor = %d, want 101 committed on the landed signal", store.cursor)
+	}
+	// A repeat signal for the same ledger is a no-op and reports nothing.
+	c.checkpoint(context.Background())
+	if len(moved) != 0 {
+		t.Fatalf("an unchanged cursor reported %d extra move(s)", len(moved))
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/pipeline"
@@ -24,8 +25,12 @@ type durableMarks interface {
 
 // durableCursor commits the ledgerstream cursor and the observer watermarks at the marks' durable ledger, never at the
 // processed one: a crash or forced exit then resumes below every row the sink had not landed, and replay is idempotent
-// (served-tier writes are ON CONFLICT). Not safe for concurrent use; the producer owns it until it has exited.
+// (served-tier writes are ON CONFLICT). checkpoint is serialised: the producer calls it per ledger and [durableCursor.follow]
+// calls it when a ledger's rows land.
 type durableCursor struct {
+	mu sync.Mutex
+	// onAdvance, when set, runs after the cursor row moved (outside the lock).
+	onAdvance                                    func()
 	store                                        cursorWriter
 	marks                                        durableMarks
 	logger                                       *slog.Logger
@@ -42,13 +47,35 @@ func (c *durableCursor) finalCommit(ctx context.Context, loss pipeline.ShutdownL
 	}
 }
 
+// follow commits the cursor each time the marks report a newly durable ledger, until ctx ends. Without it the cursor
+// for ledger N is written only when ledger N+1 arrives, one close interval late.
+func (c *durableCursor) follow(ctx context.Context, advanced <-chan struct{}) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-advanced:
+			c.checkpoint(ctx)
+		}
+	}
+}
+
 // checkpoint commits the durable ledger if it moved. Best-effort: a failed write lags the cursor, which the next ledger
 // catches up, and the forward-only upserts make a repeat a no-op.
 func (c *durableCursor) checkpoint(ctx context.Context) {
+	if c.commit(ctx) && c.onAdvance != nil {
+		c.onAdvance()
+	}
+}
+
+// commit reports whether the cursor row moved.
+func (c *durableCursor) commit(ctx context.Context) (moved bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	through := c.marks.DurableThrough()
 	obs.CursorDurableLagLedgers.Set(float64(c.marks.Processed() - through))
 	if through <= c.written {
-		return
+		return false
 	}
 	if err := c.store.UpsertCursor(ctx, cursorSource, "", through); err != nil {
 		// The gauge tracks the durable resume position, so it must not advance past a failed upsert.
@@ -56,6 +83,7 @@ func (c *durableCursor) checkpoint(ctx context.Context) {
 	} else {
 		c.written = through
 		recordCursorMetric(through)
+		moved = true
 	}
 	// The observer watermarks are the supply freshness anchors; they advance per ledger whether or not a watched
 	// balance changed, but only for a live observer and only as far as its rows have landed.
@@ -69,4 +97,5 @@ func (c *durableCursor) checkpoint(ctx context.Context) {
 			c.logger.Warn("classic observer watermark upsert", "ledger", through, "err", err)
 		}
 	}
+	return moved
 }

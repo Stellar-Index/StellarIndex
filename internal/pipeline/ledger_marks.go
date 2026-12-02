@@ -14,11 +14,12 @@ type LedgerMarks struct {
 	mu        sync.Mutex
 	processed uint32         // last ledger whose events were all enqueued
 	pending   map[uint32]int // ledger -> rows enqueued, not yet landed
+	advanced  chan struct{}  // one buffered signal per burst of ledgers that became durable
 }
 
 // NewLedgerMarks starts tracking after lastDurable, the ledger the persisted cursor already covers.
 func NewLedgerMarks(lastDurable uint32) *LedgerMarks {
-	return &LedgerMarks{processed: lastDurable, pending: make(map[uint32]int)}
+	return &LedgerMarks{processed: lastDurable, pending: make(map[uint32]int), advanced: make(chan struct{}, 1)}
 }
 
 // Processed returns the last ledger whose events were all enqueued.
@@ -42,6 +43,10 @@ func (m *LedgerMarks) DurableThrough() uint32 {
 	}
 	return d
 }
+
+// Advanced is signalled after a ledger's last pending row lands, so the cursor can be committed then instead of at
+// the next ledger. Signals coalesce; a receiver re-reads [LedgerMarks.DurableThrough].
+func (m *LedgerMarks) Advanced() <-chan struct{} { return m.advanced }
 
 // AllLanded records that the sink lane drained every enqueued row with nothing abandoned, so every processed ledger
 // is durable. Call it only after the lane returned with a zero [ShutdownLoss] from a closed channel.
@@ -68,6 +73,10 @@ func (m *LedgerMarks) landed(ledger uint32) {
 	defer m.mu.Unlock()
 	if m.pending[ledger] <= 1 {
 		delete(m.pending, ledger)
+		select {
+		case m.advanced <- struct{}{}:
+		default:
+		}
 		return
 	}
 	m.pending[ledger]--

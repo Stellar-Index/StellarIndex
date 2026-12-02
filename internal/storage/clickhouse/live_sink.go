@@ -16,9 +16,8 @@ type LiveSinkOptions struct {
 	// during a CH write hiccup, where a full buffer DROPS (see PushLedger) rather than blocking: the live ingest hot path must never stall
 	// on ClickHouse.
 	BufferSize int
-	// FlushInterval bounds how long a partial batch waits before the worker
-	// flushes it to ClickHouse (default 2s). This is the freshness floor: CH
-	// lags the chain by at most ~FlushInterval + the indexer's own lag.
+	// FlushInterval is how often the worker retries a flush that failed or was skipped (default 2s). A ledger pushed
+	// while the inbox is otherwise empty is flushed at once, so at the live tip the lake trails ingest by one insert.
 	FlushInterval time.Duration
 	// WriteTimeout caps one flush (default 30s).
 	WriteTimeout time.Duration
@@ -33,6 +32,8 @@ type LiveSinkOptions struct {
 	MaxBufferLedgers int
 	// Logger for worker warn/error lines; nil → slog.Default().
 	Logger *slog.Logger
+	// OnFlushed, when set, runs on the worker after each successful flush of at least one ledger. It must not block.
+	OnFlushed func()
 }
 
 // LiveSink is the real-time fan-out adapter (ADR-0034) batching pushed ledger extracts into ClickHouse; PushLedger is NON-BLOCKING and DROPS on a full buffer, leaving a lake HOLE that ch-live-catchup must heal below CH_max.
@@ -121,7 +122,12 @@ func newLiveSink(sink *Sink, logger *slog.Logger, opts LiveSinkOptions) *LiveSin
 	}
 	// Credit `written` wherever a flush succeeds, not only in doFlush: once
 	// the buffer passes flushEvery (a recovering CH outage), Add flushes inline.
-	sink.onFlushed = func(n int) { l.add64(&l.written, uint64(n)) }
+	sink.onFlushed = func(n int) {
+		l.add64(&l.written, uint64(n))
+		if n > 0 && opts.OnFlushed != nil {
+			opts.OnFlushed()
+		}
+	}
 	return l
 }
 
@@ -165,6 +171,10 @@ func (l *LiveSink) run() {
 		select {
 		case ext := <-l.ch:
 			l.add(ext)
+			// Caught up: nothing else is queued, so batching would only add delay. A backlog keeps batching.
+			if len(l.ch) == 0 {
+				l.doFlush()
+			}
 		case <-ticker.C:
 			l.doFlush()
 		case <-l.stopping:

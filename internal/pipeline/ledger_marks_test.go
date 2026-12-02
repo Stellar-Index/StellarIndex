@@ -280,3 +280,40 @@ func TestLedgerMarks_DurableThroughIsMinOutstanding(t *testing.T) {
 		t.Fatalf("DurableThrough = %d, want 12 while 13 is mid-enqueue", got)
 	}
 }
+
+// Advanced fires when a ledger's LAST pending row lands, not before, and coalesces instead of blocking the sink worker.
+func TestLedgerMarks_AdvancedSignalsOnLastLandedRow(t *testing.T) {
+	m := NewLedgerMarks(100)
+	m.enqueued(101)
+	m.enqueued(101)
+	m.finished(101)
+
+	m.landed(101)
+	select {
+	case <-m.Advanced():
+		t.Fatal("signalled with a row of ledger 101 still pending")
+	default:
+	}
+	m.landed(101)
+	select {
+	case <-m.Advanced():
+	default:
+		t.Fatal("no signal after ledger 101's last row landed")
+	}
+	if got := m.DurableThrough(); got != 101 {
+		t.Fatalf("DurableThrough = %d, want 101", got)
+	}
+
+	// Two ledgers land with no reader: the second send must not block.
+	for _, l := range []uint32{102, 103} {
+		m.enqueued(l)
+		m.finished(l)
+		m.landed(l)
+	}
+	<-m.Advanced()
+	select {
+	case <-m.Advanced():
+		t.Fatal("signals did not coalesce")
+	default:
+	}
+}

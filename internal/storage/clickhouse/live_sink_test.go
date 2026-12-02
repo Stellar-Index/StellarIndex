@@ -130,3 +130,33 @@ func TestLiveSink_StopBoundedByStopTimeout(t *testing.T) {
 		t.Errorf("ErroredCount = 0; the unflushed shutdown ledger must be counted, not discarded silently")
 	}
 }
+
+// closingOrderConn is fakeOrderConn with the Close that LiveSink.Stop calls.
+type closingOrderConn struct{ *fakeOrderConn }
+
+func (closingOrderConn) Close() error { return nil }
+
+// At the live tip one ledger arrives with an empty inbox: it must reach ClickHouse at once, not on the flush timer,
+// and the flush must be reported so the projector can be woken.
+func TestLiveSink_FlushesWhenInboxIsEmpty(t *testing.T) {
+	flushed := make(chan struct{}, 4)
+	l := newLiveSink(&Sink{conn: closingOrderConn{&fakeOrderConn{}}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{
+			BufferSize:    8,
+			FlushInterval: time.Hour,
+			WriteTimeout:  time.Second,
+			OnFlushed:     func() { flushed <- struct{}{} },
+		})
+	l.Start()
+	defer l.Stop()
+
+	l.PushLedger(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	select {
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a ledger pushed to an idle sink was not flushed before the timer")
+	}
+	if got := l.WrittenCount(); got != 1 {
+		t.Fatalf("WrittenCount = %d, want 1", got)
+	}
+}

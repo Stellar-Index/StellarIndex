@@ -510,6 +510,13 @@ func run(cfgPath string, dryRun bool) error {
 	// ch-live-catchup timer backstops anything dropped under CH pressure. The sink never blocks
 	// ingest, even its own dial: a ClickHouse not up yet after a cold reboot must delay the sink,
 	// not fail boot. chLiveSink.Load() is nil until the dial succeeds.
+	// The projector is built further down; the lake sink and the cursor wake it once it exists.
+	var liveProjector atomic.Pointer[projector.Projector]
+	wakeProjector := func() {
+		if p := liveProjector.Load(); p != nil {
+			p.Wake()
+		}
+	}
 	var chLiveSink atomic.Pointer[clickhouse.LiveSink]
 	if cfg.Storage.ClickHouseLiveSink {
 		// The struct-tag default is docs-only and not applied at runtime, so default the address
@@ -518,7 +525,7 @@ func run(cfgPath string, dryRun bool) error {
 		if chAddr == "" {
 			chAddr = "127.0.0.1:9300"
 		}
-		chSinkStop, chSinkDone := startCHLiveSink(rootCtx, chAddr, &chLiveSink, logger.With("component", "ch-live-sink"))
+		chSinkStop, chSinkDone := startCHLiveSink(rootCtx, chAddr, &chLiveSink, wakeProjector, logger.With("component", "ch-live-sink"))
 		defer func() {
 			chSinkStop()
 			<-chSinkDone
@@ -598,6 +605,7 @@ func run(cfgPath string, dryRun bool) error {
 			return pipeline.HandleEvent(ctx, logger, store, ev)
 		})
 		proj := projector.New(store, registry, sinkFn, logger.With("component", "projector"))
+		liveProjector.Store(proj)
 		// soroban_events mode only: the cursor advances when a ledger's rows are enqueued to
 		// rawEventSink, not when they commit.
 		proj.SetRawEventBarrier(rawEventSink.Sync)
@@ -722,7 +730,13 @@ func run(cfgPath string, dryRun bool) error {
 	cursor := &durableCursor{
 		store: store, marks: marks, logger: logger, written: from - 1,
 		accountObserverActive: accountObserverActive, classicObserverActive: classicObserverActive,
+		onAdvance: wakeProjector,
 	}
+	go func() {
+		// RECOVER: without the follower the cursor is still committed per ledger by the producer, one close late.
+		defer worker.Recover(logger, "cursor-follow")
+		cursor.follow(rootCtx, marks.Advanced())
+	}()
 	streamErr := make(chan error, 1)
 	go func() {
 		// CRASH, but drain on the way out. Recovering in place is the worst option: nothing would
@@ -1401,7 +1415,7 @@ const (
 // startCHLiveSink dials the ClickHouse real-time dual-sink in its own goroutine (retrying until ctx ends) so a dial failure
 // cannot fail boot; sink.Load() is nil until then and the ledgerstream callback skips the push. The caller MUST cancel() and
 // wait on done: the shutdown drain runs in it.
-func startCHLiveSink(parent context.Context, chAddr string, sink *atomic.Pointer[clickhouse.LiveSink], logger *slog.Logger) (context.CancelFunc, <-chan struct{}) {
+func startCHLiveSink(parent context.Context, chAddr string, sink *atomic.Pointer[clickhouse.LiveSink], onFlushed func(), logger *slog.Logger) (context.CancelFunc, <-chan struct{}) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -1416,6 +1430,7 @@ func startCHLiveSink(parent context.Context, chAddr string, sink *atomic.Pointer
 				l, err := clickhouse.NewLiveSink(ctx, chAddr, clickhouse.LiveSinkOptions{
 					StopTimeout: pipeline.CHLiveSinkStopBudget,
 					Logger:      logger,
+					OnFlushed:   onFlushed,
 				})
 				if err != nil {
 					return err

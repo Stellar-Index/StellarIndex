@@ -27,7 +27,8 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/worker"
 )
 
-// Interval is the catch-up cadence, trading freshness against Postgres scan overhead.
+// Interval is the fallback cadence: a source also cycles when [Projector.Wake] is called, so the timer only covers a
+// missed wake.
 const Interval = 5 * time.Second
 
 // BatchLimit caps ledgers read per source per cycle so a post-outage catch-up cannot stream millions of rows in one transaction; it must stay small enough that dense ranges (Aquarius reserve updates) finish inside PerSourceTimeout.
@@ -179,6 +180,9 @@ type Projector struct {
 	// WRITTEN, so its loss signal needs its own observability.
 	decoderStatsMu sync.Mutex
 	decoderStats   map[string]decoderLossCounters
+
+	// wake holds one buffered signal per source, created in New so Wake is safe before Run.
+	wake map[string]chan struct{}
 }
 
 // decoderLossCounters is a decoder's last cumulative loss snapshot, for the per-cycle delta.
@@ -250,6 +254,10 @@ func New(store *timescale.Store, registry Registry, sink SinkFunc, logger *slog.
 		registry: registry,
 		sink:     sink,
 		logger:   logger,
+		wake:     make(map[string]chan struct{}, len(registry.Sources)),
+	}
+	for _, src := range registry.Sources {
+		p.wake[src.Name] = make(chan struct{}, 1)
 	}
 	// Assign through the nil check: a nil *timescale.Store in the eventStore interface is non-nil
 	// and would defeat Run's nil-store guard (typed-nil trap).
@@ -257,6 +265,17 @@ func New(store *timescale.Store, registry Registry, sink SinkFunc, logger *slog.
 		p.store = store
 	}
 	return p
+}
+
+// Wake asks every source to cycle now instead of at its next tick. Call it when the ledgerstream cursor or the lake
+// watermark moved. It never blocks: a source already signalled or mid-cycle keeps its one pending signal.
+func (p *Projector) Wake() {
+	for _, ch := range p.wake {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // replayWindowWorkerName is the worker_panics_total label for the shared replay-window watcher.
@@ -543,6 +562,9 @@ func (p *Projector) runOneSource(ctx context.Context, src Source) {
 			return
 		case <-t.C:
 			p.cycleOneSource(ctx, src, &window, &tracker, &wedge, lake)
+		case <-p.wake[src.Name]:
+			p.cycleOneSource(ctx, src, &window, &tracker, &wedge, lake)
+			t.Reset(Interval)
 		}
 	}
 }
