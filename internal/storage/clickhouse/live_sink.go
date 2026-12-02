@@ -44,7 +44,7 @@ type LiveSink struct {
 	timeout     time.Duration
 	stopTimeout time.Duration
 	flush       time.Duration
-	lastFlush   time.Time // worker-owned: start of the last flush attempt
+	lastFlush   time.Time // worker-owned: when a flush last wrote ledgers
 
 	// base parents every CH operation; Stop cancels it when stopTimeout
 	// elapses, which is what makes the shutdown drain bounded.
@@ -126,7 +126,12 @@ func newLiveSink(sink *Sink, logger *slog.Logger, opts LiveSinkOptions) *LiveSin
 	// the buffer passes flushEvery (a recovering CH outage), Add flushes inline.
 	sink.onFlushed = func(n int) {
 		l.add64(&l.written, uint64(n))
-		if n > 0 && opts.OnFlushed != nil {
+		if n == 0 {
+			return
+		}
+		// Only a flush that wrote ledgers counts: an empty ticker flush must not delay the next live ledger.
+		l.lastFlush = time.Now()
+		if opts.OnFlushed != nil {
 			opts.OnFlushed()
 		}
 	}
@@ -193,12 +198,12 @@ func (l *LiveSink) run() {
 	}
 }
 
-// idleFlushMinGap is the least time between two flushes triggered by an empty inbox. Live ledgers arrive seconds
-// apart and always clear it; a replay that feeds ledgers faster batches them instead of writing one part each.
+// idleFlushMinGap is the least time between a written flush and a flush triggered by an empty inbox. Live ledgers
+// arrive seconds apart and clear it; a replay that feeds ledgers faster batches them instead of writing one part each.
 const idleFlushMinGap = time.Second
 
 // idleFlushDue reports whether the ledger just added should be flushed now rather than on the ticker: nothing else
-// is queued and the last flush attempt is at least [idleFlushMinGap] old.
+// is queued and the last flush that wrote ledgers is at least [idleFlushMinGap] old.
 func (l *LiveSink) idleFlushDue(now time.Time) bool {
 	return len(l.ch) == 0 && now.Sub(l.lastFlush) >= idleFlushMinGap
 }
@@ -228,7 +233,6 @@ func (l *LiveSink) add(ext LedgerExtract) {
 }
 
 func (l *LiveSink) doFlush() {
-	l.lastFlush = time.Now()
 	ctx, cancel := context.WithTimeout(l.base, l.timeout)
 	defer cancel()
 	if err := l.sink.Flush(ctx); err != nil {

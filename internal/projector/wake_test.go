@@ -56,14 +56,25 @@ func TestProjector_WakeCyclesBeforeTheTicker(t *testing.T) {
 	}
 }
 
-// A source counting a failed row toward a give-up budget must not be woken: the budgets are counted in cycles.
-func TestPoisonTracker_RetryingWhileAFailureIsCounted(t *testing.T) {
+// Only a source at the live tip with no failed row cycles on a wake. A retrying source would spend its cycle-counted
+// give-up budget early, and a source catching up is woken on every cursor move.
+func TestProjector_WakeAllowedOnlyAtTheTipWithNoFailedRow(t *testing.T) {
+	p := New(nil, Registry{Sources: []Source{{Name: "a"}}}, nil, nil)
 	var tr poisonTracker
-	if tr.retrying() {
-		t.Fatal("a fresh tracker is not retrying")
+	if p.wakeAllowed("a", &tr) {
+		t.Fatal("a source with no measured lag must wait for its tick")
 	}
+	p.publishLag("a", 101, 101)
+	if !p.wakeAllowed("a", &tr) {
+		t.Fatal("a source one ledger behind the tip must cycle on a wake")
+	}
+	p.publishLag("a", 101, 101+wakeMaxLagLedgers)
+	if p.wakeAllowed("a", &tr) {
+		t.Fatal("a source catching up must keep the ticker's pace")
+	}
+	p.publishLag("a", 101, 101)
 	tr.fail(rowIdentity{})
-	if !tr.retrying() {
-		t.Fatal("a counted failure must report retrying")
+	if p.wakeAllowed("a", &tr) {
+		t.Fatal("a source retrying a failed row must keep the ticker's pace")
 	}
 }

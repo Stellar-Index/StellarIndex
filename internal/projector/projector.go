@@ -169,6 +169,7 @@ type Projector struct {
 	// replay-window watcher costs one query per refresh, not a cursor read per source.
 	cursorMu   sync.Mutex
 	lastCursor map[string]uint32
+	lastLag    map[string]float64 // each source's last published lag, in ledgers
 
 	// seedMu guards seeds: each cursor-less source's start ledger, reused until its first commit so
 	// the seek runs once.
@@ -267,7 +268,7 @@ func New(store *timescale.Store, registry Registry, sink SinkFunc, logger *slog.
 	return p
 }
 
-// Wake asks every source that is not retrying a failed row to cycle now instead of at its next tick. Call it when the ledgerstream cursor or the lake
+// Wake asks every source at the live tip (see [Projector.wakeAllowed]) to cycle now instead of at its next tick. Call it when the ledgerstream cursor or the lake
 // watermark moved. It never blocks: a source already signalled or mid-cycle keeps its one pending signal.
 func (p *Projector) Wake() {
 	for _, ch := range p.wake {
@@ -563,9 +564,7 @@ func (p *Projector) runOneSource(ctx context.Context, src Source) {
 		case <-t.C:
 			p.cycleOneSource(ctx, src, &window, &tracker, &wedge, lake)
 		case <-p.wake[src.Name]:
-			// The give-up budgets count cycles as [Interval]s of time, so a source retrying a failed row keeps the
-			// ticker's pace; a wake must never spend that budget faster.
-			if tracker.retrying() {
+			if !p.wakeAllowed(src.Name, &tracker) {
 				continue
 			}
 			p.cycleOneSource(ctx, src, &window, &tracker, &wedge, lake)
@@ -787,13 +786,13 @@ func (p *Projector) cycleOneSource(ctx context.Context, src Source, window *uint
 		p.logger.Warn("projector: tip resolve failed", "source", src.Name, "err", err)
 		obs.ProjectorRunsTotal.WithLabelValues(src.Name, "error").Inc()
 		if durableTip > 0 {
-			publishLag(src.Name, fromLedger, durableTip)
+			p.publishLag(src.Name, fromLedger, durableTip)
 		}
 		return
 	}
 	// Published before the scan so every later exit (stream error, failed commit) reports the true
 	// lag, not a stale gauge; a committing cycle overwrites it with its post-commit value.
-	publishLag(src.Name, fromLedger, durableTip)
+	p.publishLag(src.Name, fromLedger, durableTip)
 	if tip < fromLedger {
 		// Must be `<`, not `<=`: fromLedger is the next UNPROCESSED ledger and the scan is inclusive,
 		// so tip == fromLedger still has one ledger to project.
@@ -1071,7 +1070,7 @@ func (p *Projector) cycleOneSource(ctx context.Context, src Source, window *uint
 		*window = recoverWindow(*window)
 	}
 
-	obs.ProjectorLagLedgers.WithLabelValues(src.Name).Set(float64(durableTip - commitTo))
+	p.setLag(src.Name, float64(durableTip-commitTo))
 	// eventsEmitted excludes outputs whose sink write failed, so a sink-lost event is never "ok".
 	obs.ProjectorEventsDecoded.WithLabelValues(src.Name, "ok").Add(float64(eventsEmitted))
 	if decodeErrors > 0 {
@@ -1159,7 +1158,7 @@ func recoverWindow(current uint32) uint32 {
 // ledgerstream already holds, the source is HELD at a lake hole: counted watermark_held with lag measured to the durable tip, so a
 // stalled watermark pages via lag.
 func (p *Projector) recordNothingToScan(source string, fromLedger, scanTip, durableTip uint32) {
-	publishLag(source, fromLedger, durableTip)
+	p.publishLag(source, fromLedger, durableTip)
 	if durableTip < fromLedger {
 		obs.ProjectorRunsTotal.WithLabelValues(source, "idle").Inc()
 		return
@@ -1171,12 +1170,39 @@ func (p *Projector) recordNothingToScan(source string, fromLedger, scanTip, dura
 
 // publishLag sets the lag gauge to the ledgers in [fromLedger, durableTip], or 0 once the cursor
 // has reached the tip.
-func publishLag(source string, fromLedger, durableTip uint32) {
+func (p *Projector) publishLag(source string, fromLedger, durableTip uint32) {
 	lag := 0.0
 	if durableTip >= fromLedger {
 		lag = float64(durableTip - fromLedger + 1)
 	}
+	p.setLag(source, lag)
+}
+
+// setLag publishes a source's lag and remembers it for [Projector.wakeAllowed].
+func (p *Projector) setLag(source string, lag float64) {
 	obs.ProjectorLagLedgers.WithLabelValues(source).Set(lag)
+	p.cursorMu.Lock()
+	defer p.cursorMu.Unlock()
+	if p.lastLag == nil {
+		p.lastLag = make(map[string]float64)
+	}
+	p.lastLag[source] = lag
+}
+
+// wakeMaxLagLedgers is the most a source may trail the durable tip and still cycle on a wake.
+const wakeMaxLagLedgers = 4
+
+// wakeAllowed reports whether src may cycle on a wake rather than wait for its tick. Only a source at the live tip
+// with no failed row may: the give-up budgets and the one-shed-per-cycle cap count cycles as [Interval]s of time, and
+// a source catching up is woken on every cursor move, so both keep the ticker's pace.
+func (p *Projector) wakeAllowed(source string, tracker *poisonTracker) bool {
+	if tracker.retrying() {
+		return false
+	}
+	p.cursorMu.Lock()
+	defer p.cursorMu.Unlock()
+	lag, known := p.lastLag[source]
+	return known && lag <= wakeMaxLagLedgers
 }
 
 // publishLagFromLastRead keeps the lag gauge live when the cursor read failed: only this projector
@@ -1190,7 +1216,7 @@ func (p *Projector) publishLagFromLastRead(ctx context.Context, source string) {
 	if err != nil {
 		return
 	}
-	publishLag(source, last+1, c.LastLedger)
+	p.publishLag(source, last+1, c.LastLedger)
 }
 
 // seedFromLedger returns the first ledger a source with no cursor scans. Every ledger below it is proven to hold nothing the stream would

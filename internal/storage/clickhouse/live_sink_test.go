@@ -166,11 +166,19 @@ func TestLiveSink_FlushesWhenInboxIsEmpty(t *testing.T) {
 func TestLiveSink_IdleFlushIsRateLimited(t *testing.T) {
 	l := newLiveSink(&Sink{conn: &fakeOrderConn{}, flushEvery: 1000, maxBufferLedgers: 10},
 		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: time.Hour, WriteTimeout: time.Second})
-	now := time.Now()
-	if !l.idleFlushDue(now) {
+	if !l.idleFlushDue(time.Now()) {
 		t.Fatal("first ledger on an idle sink must flush at once")
 	}
+	// An empty ticker flush writes nothing and must not start the gap.
 	l.doFlush()
+	if !l.idleFlushDue(time.Now()) {
+		t.Fatal("an empty flush delayed the next live ledger")
+	}
+	l.add(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.doFlush()
+	if l.lastFlush.IsZero() {
+		t.Fatal("a flush that wrote a ledger did not start the gap")
+	}
 	if l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap - time.Millisecond)) {
 		t.Fatal("a ledger inside the minimum gap must wait for the ticker or the next ledger")
 	}
