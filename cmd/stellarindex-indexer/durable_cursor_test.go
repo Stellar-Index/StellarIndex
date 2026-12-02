@@ -185,6 +185,29 @@ func TestDurableCursor_FollowerStopsAtCensusedLedger(t *testing.T) {
 	}
 }
 
+// The same rule through follow itself: a landed signal for a durable but uncensused ledger commits only the censused one.
+func TestDurableCursor_FollowHoldsAtCensusedLedger(t *testing.T) {
+	store := &fakeCursorWriter{}
+	moved := make(chan uint32, 4)
+	c := &durableCursor{
+		store: store, marks: &fixedMarks{processed: 102, durable: 102},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+		onAdvance: func(through uint32) { moved <- through },
+	}
+	c.censused.Store(101)
+	ctx, cancel := context.WithCancel(context.Background())
+	advanced := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); c.follow(ctx, advanced) }()
+	advanced <- struct{}{}
+	got := <-moved
+	cancel()
+	<-done
+	if got != 101 || store.cursor != 101 {
+		t.Fatalf("follow moved to %d, cursor = %d; want 101: ledger 102 has no census row yet", got, store.cursor)
+	}
+}
+
 // The producer and the follower checkpoint concurrently. The race detector fails this test if commit stops
 // serialising them (the fake store and written are unsynchronised on purpose).
 func TestDurableCursor_ConcurrentCheckpointsAreSerialised(t *testing.T) {
