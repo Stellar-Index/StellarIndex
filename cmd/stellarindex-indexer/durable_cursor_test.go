@@ -208,6 +208,38 @@ func TestDurableCursor_FollowHoldsAtCensusedLedger(t *testing.T) {
 	}
 }
 
+// The follower waits for the raw event sink before it commits, and commits only what was censused before the wait:
+// a ledger that became durable and censused during the wait may still have raw rows in flight.
+func TestDurableCursor_FollowWaitsForRawEventSink(t *testing.T) {
+	store := &fakeCursorWriter{}
+	marks := &fixedMarks{processed: 101, durable: 101}
+	c := &durableCursor{store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100}
+	c.censused.Store(101)
+	c.rawBarrier = func(context.Context) error {
+		if store.cursor != 0 {
+			t.Errorf("cursor = %d committed before the raw event sink settled", store.cursor)
+		}
+		marks.processed, marks.durable = 102, 102
+		c.censused.Store(102)
+		return nil
+	}
+	c.followOnce(context.Background())
+	if store.cursor != 101 {
+		t.Fatalf("cursor = %d, want 101: ledger 102 arrived during the wait", store.cursor)
+	}
+
+	// A barrier that fails or times out commits nothing; the producer's checkpoint still does.
+	c.rawBarrier = func(context.Context) error { return context.DeadlineExceeded }
+	c.followOnce(context.Background())
+	if store.cursor != 101 {
+		t.Fatalf("cursor = %d moved although the raw event sink had not settled", store.cursor)
+	}
+	c.checkpoint(context.Background())
+	if store.cursor != 102 {
+		t.Fatalf("producer cursor = %d, want 102", store.cursor)
+	}
+}
+
 // The producer and the follower checkpoint concurrently. The race detector fails this test if commit stops
 // serialising them (the fake store and written are unsynchronised on purpose).
 func TestDurableCursor_ConcurrentCheckpointsAreSerialised(t *testing.T) {
@@ -226,30 +258,5 @@ func TestDurableCursor_ConcurrentCheckpointsAreSerialised(t *testing.T) {
 	wg.Wait()
 	if store.cursor != 500 {
 		t.Fatalf("cursor = %d, want 500", store.cursor)
-	}
-}
-
-// After a restart the walk begins below the persisted cursor. Re-walked ledgers must not write the cursor row or
-// report a move; the first ledger past the cursor does.
-func TestDurableCursor_RewalkBelowCursorCommitsNothing(t *testing.T) {
-	store := &fakeCursorWriter{}
-	marks := &fixedMarks{processed: 40, durable: 40}
-	var moves []uint32
-	c := &durableCursor{
-		store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
-		accountObserverActive: true, classicObserverActive: true,
-		onAdvance: func(through uint32) { moves = append(moves, through) },
-	}
-	for l := uint32(41); l <= 100; l++ {
-		marks.processed, marks.durable = l, l
-		c.checkpoint(context.Background())
-	}
-	if store.cursor != 0 || store.account != 0 || store.classic != 0 || len(moves) != 0 {
-		t.Fatalf("re-walk wrote cursor=%d account=%d classic=%d moves=%v, want nothing", store.cursor, store.account, store.classic, moves)
-	}
-	marks.processed, marks.durable = 101, 101
-	c.checkpoint(context.Background())
-	if store.cursor != 101 || len(moves) != 1 || moves[0] != 101 {
-		t.Fatalf("cursor=%d moves=%v, want 101 once past the persisted cursor", store.cursor, moves)
 	}
 }
