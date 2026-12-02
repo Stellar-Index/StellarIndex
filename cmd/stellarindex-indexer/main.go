@@ -733,7 +733,7 @@ func run(cfgPath string, dryRun bool) error {
 	cursor := &durableCursor{
 		store: store, marks: marks, logger: logger, written: from - 1,
 		accountObserverActive: accountObserverActive, classicObserverActive: classicObserverActive,
-		onAdvance: tip.cursorAt,
+		onAdvance: tip.cursorAt, rawBarrier: rawEventSink.Sync,
 	}
 	go func() {
 		// RECOVER: without the follower the cursor is still committed per ledger by the producer, one close late.
