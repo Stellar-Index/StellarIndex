@@ -77,6 +77,12 @@ const METRICS: { key: Metric; label: string }[] = [
   { key: 'ledgers', label: 'Ledgers' },
 ];
 const WINDOWS = [30, 90, 365];
+// Axis labels as 16M rather than 16000000.00.
+const COMPACT_AXIS = {
+  type: 'custom' as const,
+  minMove: 0.01,
+  formatter: (n: number) => formatCompact(n),
+};
 
 // Only mainnet has the post-2019 XLM supply story: 50 B genesis + the
 // inflation pool, frozen by the October 2019 vote, with the SDF
@@ -142,6 +148,7 @@ export function NetworkView() {
       {
         time: Math.floor(Date.parse(`${b.day ?? ''}T00:00:00Z`) / 1000),
         label: `protocol v${cur}`,
+        short: `v${cur}`,
       },
     ];
   });
@@ -276,6 +283,7 @@ export function NetworkView() {
               data={points}
               height={320}
               positive
+              priceFormat={COMPACT_AXIS}
               markers={upgradeMarkers}
               ariaLabel={`Daily ${metric} on the Stellar network over the last ${windowDays} days${
                 upgradeMarkers.length > 0
@@ -433,6 +441,7 @@ function ChainEconomics({
             data={feeBurn}
             height={220}
             positive
+            priceFormat={COMPACT_AXIS}
             legend={{
               valueLabel: 'XLM burned',
               formatValue: (n) =>
@@ -478,6 +487,7 @@ function ChainEconomics({
             data={totalCoins}
             height={220}
             positive
+            priceFormat={COMPACT_AXIS}
             area={false}
             legend={{
               valueLabel: 'Ledger total_coins',
