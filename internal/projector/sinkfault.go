@@ -160,6 +160,9 @@ func (t *poisonTracker) skips(id rowIdentity, faults *rowSinkFaults) bool {
 	return faults.held == nil || classifySinkFault(faults.held) != dispositionRetry
 }
 
+// retrying reports whether any row is being counted toward a give-up budget.
+func (t *poisonTracker) retrying() bool { return len(t.fails) > 0 }
+
 // fail records one more consecutive failing cycle for id and returns the new
 // count (1 on the first failure).
 func (t *poisonTracker) fail(id rowIdentity) int {

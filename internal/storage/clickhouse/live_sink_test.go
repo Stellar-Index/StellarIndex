@@ -130,3 +130,103 @@ func TestLiveSink_StopBoundedByStopTimeout(t *testing.T) {
 		t.Errorf("ErroredCount = 0; the unflushed shutdown ledger must be counted, not discarded silently")
 	}
 }
+
+// A failing flush must start the idle gap too: otherwise every live ledger arriving during a ClickHouse blip adds a
+// retry on top of the ticker's and spends the consecutive-failure budget early.
+func TestLiveSink_FailedFlushStartsIdleGap(t *testing.T) {
+	l := newLiveSink(&Sink{conn: &fakeOrderConn{failTable: "ledgers"}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: 2 * time.Second, WriteTimeout: time.Second})
+	l.add(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.doFlush()
+	if got := l.ErroredCount(); got != 1 {
+		t.Fatalf("ErroredCount = %d, want the injected flush failure", got)
+	}
+	if l.lastFlush.IsZero() {
+		t.Fatal("a failed flush did not start the gap")
+	}
+	if l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap - time.Millisecond)) {
+		t.Fatal("a ledger arriving right after a failed flush retried it ahead of the gap")
+	}
+}
+
+// Only an idle flush stands in for a tick. A tick-driven flush must not suppress the next tick, or a replay would
+// flush every second interval.
+func TestLiveSink_TickSkippedOnlyAfterIdleFlush(t *testing.T) {
+	l := newLiveSink(&Sink{conn: &fakeOrderConn{}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: 2 * time.Second, WriteTimeout: time.Second})
+	l.add(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.doFlush()
+	if !l.tickFlushDue(l.lastFlush.Add(time.Millisecond)) {
+		t.Fatal("a tick-driven flush suppressed the next tick")
+	}
+	l.lastIdle = l.lastFlush
+	if l.tickFlushDue(l.lastIdle.Add(2*time.Second - time.Millisecond)) {
+		t.Fatal("a tick inside the interval after an idle flush must be skipped")
+	}
+	if !l.tickFlushDue(l.lastIdle.Add(2 * time.Second)) {
+		t.Fatal("a tick one interval after an idle flush must run")
+	}
+}
+
+// closingOrderConn is fakeOrderConn with the Close that LiveSink.Stop calls.
+type closingOrderConn struct{ *fakeOrderConn }
+
+func (closingOrderConn) Close() error { return nil }
+
+// At the live tip one ledger arrives with an empty inbox: it must reach ClickHouse at once, not on the flush timer,
+// and the flush must be reported so the projector can be woken.
+func TestLiveSink_FlushesWhenInboxIsEmpty(t *testing.T) {
+	flushed := make(chan uint32, 4)
+	l := newLiveSink(&Sink{conn: closingOrderConn{&fakeOrderConn{}}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{
+			BufferSize:    8,
+			FlushInterval: time.Hour,
+			WriteTimeout:  time.Second,
+			OnFlushed:     func(highest uint32) { flushed <- highest },
+		})
+	l.Start()
+	defer l.Stop()
+
+	l.PushLedger(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 7}})
+	select {
+	case highest := <-flushed:
+		if highest != 7 {
+			t.Fatalf("flush reported ledger %d, want 7", highest)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a ledger pushed to an idle sink was not flushed before the timer")
+	}
+	if got := l.WrittenCount(); got != 1 {
+		t.Fatalf("WrittenCount = %d, want 1", got)
+	}
+}
+
+// A replay feeds ledgers faster than one a second with an empty inbox each time: those must batch, not flush one
+// part per ledger. A queued ledger also defers the flush.
+func TestLiveSink_IdleFlushIsRateLimited(t *testing.T) {
+	l := newLiveSink(&Sink{conn: &fakeOrderConn{}, flushEvery: 1000, maxBufferLedgers: 10},
+		slog.New(slog.DiscardHandler), LiveSinkOptions{BufferSize: 8, FlushInterval: time.Hour, WriteTimeout: time.Second})
+	if !l.idleFlushDue(time.Now()) {
+		t.Fatal("first ledger on an idle sink must flush at once")
+	}
+	// An empty ticker flush writes nothing and must not start the gap.
+	l.doFlush()
+	if !l.idleFlushDue(time.Now()) {
+		t.Fatal("an empty flush delayed the next live ledger")
+	}
+	l.add(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.doFlush()
+	if l.lastFlush.IsZero() {
+		t.Fatal("a flush that wrote a ledger did not start the gap")
+	}
+	if l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap - time.Millisecond)) {
+		t.Fatal("a ledger inside the minimum gap must wait for the ticker or the next ledger")
+	}
+	if !l.idleFlushDue(l.lastFlush.Add(idleFlushMinGap)) {
+		t.Fatal("a ledger at the minimum gap must flush at once")
+	}
+	l.ch <- LedgerExtract{}
+	if l.idleFlushDue(l.lastFlush.Add(time.Minute)) {
+		t.Fatal("a queued ledger means a backlog: keep batching")
+	}
+}

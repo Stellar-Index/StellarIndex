@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -96,11 +97,13 @@ func TestDurableCursor_FinalCommit(t *testing.T) {
 		name        string
 		loss        pipeline.ShutdownLoss
 		safeToClose bool
+		rawLanded   bool
 		want        uint32
 	}{
-		{"abandoned rows keep the durable mark", pipeline.ShutdownLoss{Rows: 1, MinLedger: 104}, true, 102},
-		{"channel left open keeps the durable mark", pipeline.ShutdownLoss{}, false, 102},
-		{"clean drain commits the processed ledger", pipeline.ShutdownLoss{}, true, 105},
+		{"abandoned rows keep the durable mark", pipeline.ShutdownLoss{Rows: 1, MinLedger: 104}, true, true, 102},
+		{"channel left open keeps the durable mark", pipeline.ShutdownLoss{}, false, true, 102},
+		{"unwritten raw event rows keep the durable mark", pipeline.ShutdownLoss{}, true, false, 102},
+		{"clean drain commits the processed ledger", pipeline.ShutdownLoss{}, true, true, 105},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeCursorWriter{}
@@ -111,11 +114,119 @@ func TestDurableCursor_FinalCommit(t *testing.T) {
 			}
 			c.checkpoint(context.Background())
 
-			c.finalCommit(context.Background(), tc.loss, tc.safeToClose)
+			c.finalCommit(context.Background(), tc.loss, tc.safeToClose, tc.rawLanded)
 
 			if store.cursor != tc.want || store.account != tc.want || store.classic != tc.want {
 				t.Fatalf("cursor=%d account=%d classic=%d, want %d each", store.cursor, store.account, store.classic, tc.want)
 			}
 		})
+	}
+}
+
+// The cursor for a ledger must be committed when its last row lands, not when the next ledger arrives: follow commits
+// on the marks' signal and reports the move once.
+func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
+	store := &fakeCursorWriter{}
+	marks := &fixedMarks{processed: 101, durable: 100}
+	moved := make(chan uint32, 4)
+	c := &durableCursor{
+		store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+		onAdvance: func(through uint32) { moved <- through },
+	}
+	// The producer's own checkpoint for 101 finds its row still pending.
+	c.checkpoint(context.Background())
+	if store.cursor != 0 || len(moved) != 0 {
+		t.Fatalf("cursor=%d moved=%d before the row landed, want no commit", store.cursor, len(moved))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	advanced := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); c.follow(ctx, advanced) }()
+
+	marks.durable = 101
+	c.censused.Store(101)
+	advanced <- struct{}{}
+	if got := <-moved; got != 101 {
+		t.Fatalf("reported move to %d, want 101", got)
+	}
+	cancel()
+	<-done
+	if store.cursor != 101 {
+		t.Fatalf("cursor = %d, want 101 committed on the landed signal", store.cursor)
+	}
+	// A repeat signal for the same ledger is a no-op and reports nothing.
+	c.checkpoint(context.Background())
+	if len(moved) != 0 {
+		t.Fatalf("an unchanged cursor reported %d extra move(s)", len(moved))
+	}
+}
+
+// The follower must not commit a ledger whose census row the producer has not written yet: a crash there would
+// resume past the ledger and leave ledger_ingest_log without it. The producer's own checkpoint commits it.
+func TestDurableCursor_FollowerStopsAtCensusedLedger(t *testing.T) {
+	store := &fakeCursorWriter{}
+	marks := &fixedMarks{processed: 102, durable: 102}
+	var moves []uint32
+	c := &durableCursor{
+		store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+		onAdvance: func(through uint32) { moves = append(moves, through) },
+	}
+	c.censused.Store(101)
+	c.checkpointUpTo(context.Background(), c.censused.Load())
+	if store.cursor != 101 {
+		t.Fatalf("follower cursor = %d, want 101: ledger 102 is durable but not censused", store.cursor)
+	}
+	c.censused.Store(102)
+	c.checkpoint(context.Background())
+	if store.cursor != 102 {
+		t.Fatalf("producer cursor = %d, want 102 after its census write", store.cursor)
+	}
+	if len(moves) != 2 || moves[0] != 101 || moves[1] != 102 {
+		t.Fatalf("moves = %v, want [101 102]", moves)
+	}
+}
+
+// The same rule through follow itself: a landed signal for a durable but uncensused ledger commits only the censused one.
+func TestDurableCursor_FollowHoldsAtCensusedLedger(t *testing.T) {
+	store := &fakeCursorWriter{}
+	moved := make(chan uint32, 4)
+	c := &durableCursor{
+		store: store, marks: &fixedMarks{processed: 102, durable: 102},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+		onAdvance: func(through uint32) { moved <- through },
+	}
+	c.censused.Store(101)
+	ctx, cancel := context.WithCancel(context.Background())
+	advanced := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); c.follow(ctx, advanced) }()
+	advanced <- struct{}{}
+	got := <-moved
+	cancel()
+	<-done
+	if got != 101 || store.cursor != 101 {
+		t.Fatalf("follow moved to %d, cursor = %d; want 101: ledger 102 has no census row yet", got, store.cursor)
+	}
+}
+
+// The producer and the follower checkpoint concurrently. The race detector fails this test if commit stops
+// serialising them (the fake store and written are unsynchronised on purpose).
+func TestDurableCursor_ConcurrentCheckpointsAreSerialised(t *testing.T) {
+	store := &fakeCursorWriter{}
+	c := &durableCursor{
+		store: store, marks: pipeline.NewLedgerMarks(500), logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				c.checkpoint(context.Background())
+			}
+		})
+	}
+	wg.Wait()
+	if store.cursor != 500 {
+		t.Fatalf("cursor = %d, want 500", store.cursor)
 	}
 }
