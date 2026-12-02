@@ -33,8 +33,8 @@ type LiveSinkOptions struct {
 	MaxBufferLedgers int
 	// Logger for worker warn/error lines; nil → slog.Default().
 	Logger *slog.Logger
-	// OnFlushed, when set, runs on the worker after each successful flush of at least one ledger. It must not block.
-	OnFlushed func()
+	// OnFlushed, when set, runs after each successful flush with the highest ledger it wrote. It must not block.
+	OnFlushed func(highest uint32)
 }
 
 // LiveSink is the real-time fan-out adapter (ADR-0034) batching pushed ledger extracts into ClickHouse; PushLedger is NON-BLOCKING and DROPS on a full buffer, leaving a lake HOLE that ch-live-catchup must heal below CH_max.
@@ -124,7 +124,7 @@ func newLiveSink(sink *Sink, logger *slog.Logger, opts LiveSinkOptions) *LiveSin
 	}
 	// Credit `written` wherever a flush succeeds, not only in doFlush: once
 	// the buffer passes flushEvery (a recovering CH outage), Add flushes inline.
-	sink.onFlushed = func(n int) {
+	sink.onFlushed = func(n int, highest uint32) {
 		l.add64(&l.written, uint64(n))
 		if n == 0 {
 			return
@@ -132,7 +132,7 @@ func newLiveSink(sink *Sink, logger *slog.Logger, opts LiveSinkOptions) *LiveSin
 		// Only a flush that wrote ledgers counts: an empty ticker flush must not delay the next live ledger.
 		l.lastFlush = time.Now()
 		if opts.OnFlushed != nil {
-			opts.OnFlushed()
+			opts.OnFlushed(highest)
 		}
 	}
 	return l

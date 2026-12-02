@@ -139,20 +139,23 @@ func (closingOrderConn) Close() error { return nil }
 // At the live tip one ledger arrives with an empty inbox: it must reach ClickHouse at once, not on the flush timer,
 // and the flush must be reported so the projector can be woken.
 func TestLiveSink_FlushesWhenInboxIsEmpty(t *testing.T) {
-	flushed := make(chan struct{}, 4)
+	flushed := make(chan uint32, 4)
 	l := newLiveSink(&Sink{conn: closingOrderConn{&fakeOrderConn{}}, flushEvery: 1000, maxBufferLedgers: 10},
 		slog.New(slog.DiscardHandler), LiveSinkOptions{
 			BufferSize:    8,
 			FlushInterval: time.Hour,
 			WriteTimeout:  time.Second,
-			OnFlushed:     func() { flushed <- struct{}{} },
+			OnFlushed:     func(highest uint32) { flushed <- highest },
 		})
 	l.Start()
 	defer l.Stop()
 
-	l.PushLedger(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 1}})
+	l.PushLedger(LedgerExtract{Ledger: LedgerRow{LedgerSeq: 7}})
 	select {
-	case <-flushed:
+	case highest := <-flushed:
+		if highest != 7 {
+			t.Fatalf("flush reported ledger %d, want 7", highest)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a ledger pushed to an idle sink was not flushed before the timer")
 	}

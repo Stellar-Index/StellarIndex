@@ -29,8 +29,8 @@ type durableMarks interface {
 // calls it when a ledger's rows land.
 type durableCursor struct {
 	mu sync.Mutex
-	// onAdvance, when set, runs after the cursor row moved (outside the lock).
-	onAdvance                                    func()
+	// onAdvance, when set, is told the ledger the cursor row moved to (outside the lock).
+	onAdvance                                    func(through uint32)
 	store                                        cursorWriter
 	marks                                        durableMarks
 	logger                                       *slog.Logger
@@ -63,19 +63,19 @@ func (c *durableCursor) follow(ctx context.Context, advanced <-chan struct{}) {
 // checkpoint commits the durable ledger if it moved. Best-effort: a failed write lags the cursor, which the next ledger
 // catches up, and the forward-only upserts make a repeat a no-op.
 func (c *durableCursor) checkpoint(ctx context.Context) {
-	if c.commit(ctx) && c.onAdvance != nil {
-		c.onAdvance()
+	if through, moved := c.commit(ctx); moved && c.onAdvance != nil {
+		c.onAdvance(through)
 	}
 }
 
-// commit reports whether the cursor row moved.
-func (c *durableCursor) commit(ctx context.Context) (moved bool) {
+// commit returns the durable ledger and whether the cursor row moved to it.
+func (c *durableCursor) commit(ctx context.Context) (through uint32, moved bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	through := c.marks.DurableThrough()
+	through = c.marks.DurableThrough()
 	obs.CursorDurableLagLedgers.Set(float64(c.marks.Processed() - through))
 	if through <= c.written {
-		return false
+		return through, false
 	}
 	if err := c.store.UpsertCursor(ctx, cursorSource, "", through); err != nil {
 		// The gauge tracks the durable resume position, so it must not advance past a failed upsert.
@@ -97,5 +97,5 @@ func (c *durableCursor) commit(ctx context.Context) (moved bool) {
 			c.logger.Warn("classic observer watermark upsert", "ledger", through, "err", err)
 		}
 	}
-	return moved
+	return through, moved
 }

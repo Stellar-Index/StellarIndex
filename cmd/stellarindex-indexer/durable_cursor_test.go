@@ -126,10 +126,10 @@ func TestDurableCursor_FinalCommit(t *testing.T) {
 func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
 	store := &fakeCursorWriter{}
 	marks := &fixedMarks{processed: 101, durable: 100}
-	moved := make(chan struct{}, 4)
+	moved := make(chan uint32, 4)
 	c := &durableCursor{
 		store: store, marks: marks, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), written: 100,
-		onAdvance: func() { moved <- struct{}{} },
+		onAdvance: func(through uint32) { moved <- through },
 	}
 	// The producer's own checkpoint for 101 finds its row still pending.
 	c.checkpoint(context.Background())
@@ -144,7 +144,9 @@ func TestDurableCursor_FollowCommitsWhenRowsLand(t *testing.T) {
 
 	marks.durable = 101
 	advanced <- struct{}{}
-	<-moved
+	if got := <-moved; got != 101 {
+		t.Fatalf("reported move to %d, want 101", got)
+	}
 	cancel()
 	<-done
 	if store.cursor != 101 {

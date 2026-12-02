@@ -275,7 +275,7 @@ type Sink struct {
 	maxBufferLedgers int // hard cap on buffered ledgers; 0 = unbounded (backfill).
 	// onFlushed, when set, is told how many ledgers every successful Flush
 	// made durable — whichever path (Add's inline flush, Flush, Close) ran it.
-	onFlushed func(ledgers int)
+	onFlushed func(ledgers int, highest uint32)
 	// invocationsFailSoft (live sink): a failed contract_invocations insert is metered and the batch's census written
 	// NULL ("not derived", which ch-backfill repairs) instead of stalling every other lake table behind it.
 	invocationsFailSoft bool
@@ -478,9 +478,13 @@ func (s *Sink) Flush(ctx context.Context) error {
 	if err := s.flushLedgers(ctx); err != nil {
 		return err
 	}
+	var highest uint32
+	for i := range s.ledgers {
+		highest = max(highest, s.ledgers[i].LedgerSeq)
+	}
 	s.reset()
 	if s.onFlushed != nil {
-		s.onFlushed(n)
+		s.onFlushed(n, highest)
 	}
 	return nil
 }
