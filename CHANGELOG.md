@@ -20,6 +20,15 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.160.1] - 2026-12-03
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **explorer:** the candle chart's All window asks for the API's bar ceiling instead of a fixed five-year span, so a pair with older history draws from its first bar. XLM/USD drew from late 2021 although `/v1/ohlc` serves it from 2014.
+- **ops:** `backfill-external -source poloniex_via_btc` also accepts a window inside 2017-08-23 to 2018-02-16, the months Kraken's XLM/USD market was closed, so the derived daily series can fill that hole. A window that bridges the two spans or touches a day with Kraken fills is still refused.
+
 ## [v0.160.0] - 2026-12-02
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -67,20 +76,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 
 - **api:** a chart, OHLC, price-at or history read with an empty series reads every coverage floor it needs in one statement; it read one pair at a time, about 400 ms for a typical asset. At most six such statements run at once, and a lookup that panics is a failed lookup instead of a crash (#4545).
 - **storage:** the `contract_storage_supply` refresh skips the TTL lookup for entries that cannot have changed since the last fill, and repeats a full lookup at least hourly. For a large contract the lookup read about a sixth of the TTL table on every refresh and timed out when the host was busy. A failed fill's error carries the time spent in each step (#4546).
-
-## [v0.156.0] - 2026-12-01
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Added
-
-- **api:** a `/v1/chart` read slower than 200 ms logs its time by phase, and `stellarindex_api_chart_slot_wait_seconds` records the wait for a rebuild slot. `stellarindex_api_cache_ops_total` gains `result="coalesced"` for a read that waited on another request's build; it was counted as a hit (#4543).
-- **api:** the post-start warm covers the charts the embed pages read (#4543).
-- **monitoring:** the API exports eight derived-index watermarks at start and every five minutes, so `stellarindex_derived_index_watermark_missing` no longer goes silent after a restart (#4541).
-
-### Fixed
-
-- **api:** a response to a request the client abandoned is counted under `request_cancelled`, and the degraded-ratio alerts leave that reason out of both sides of the ratio. The lookup failure it caused logs at debug unless the request had run five seconds (#4541).
-- **storage:** TTL liveness for a contract's storage entries is one lookup for any key count; it was a serial read per 1,500 keys and timed out the `contract_storage_supply` refresh for a large contract under load (#4542).
-- **api:** a warm lane no longer gives up on a fill that is still running, which let a third fill start (#4543).
 
