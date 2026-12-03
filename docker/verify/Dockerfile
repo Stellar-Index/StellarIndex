@@ -49,11 +49,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && npm install --global "openapi-to-postmanv2@${OPENAPI_TO_POSTMAN_VERSION}"
 
 RUN set -eux; \
-    case "${TARGETARCH}" in amd64|arm64) arch="${TARGETARCH}" ;; *) echo "unsupported architecture: ${TARGETARCH}"; exit 1 ;; esac; \
-    curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"; \
+    case "${TARGETARCH}" in amd64) arch=amd64; gitleaks_arch=x64 ;; arm64) arch=arm64; gitleaks_arch=arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}"; exit 1 ;; esac; \
+    curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gitleaks_arch}.tar.gz"; \
     curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"; \
-    grep "  gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -; \
-    tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz" -C /usr/local/bin gitleaks; \
+    grep "  gitleaks_${GITLEAKS_VERSION}_linux_${gitleaks_arch}.tar.gz$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -; \
+    tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_${gitleaks_arch}.tar.gz" -C /usr/local/bin gitleaks; \
     case "${arch}" in amd64) zizmor_arch=x86_64; zizmor_sha="${ZIZMOR_AMD64_SHA256}" ;; arm64) zizmor_arch=aarch64; zizmor_sha="${ZIZMOR_ARM64_SHA256}" ;; esac; \
     curl -fsSLO "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-${zizmor_arch}-unknown-linux-gnu.tar.gz"; \
     echo "${zizmor_sha}  zizmor-${zizmor_arch}-unknown-linux-gnu.tar.gz" | sha256sum -c -; \

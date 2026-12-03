@@ -4,6 +4,9 @@ set -euo pipefail
 cd /workspace
 git config --global --add safe.directory /workspace
 git config --global --add safe.directory /history
+# On a Linux Docker host the bind mounts keep the host owner, not this container's. A self-test that isolates git from the
+# global and system config still has to read /workspace, and the environment is the one scope that isolation leaves in place.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/workspace GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1=/history
 export ANSIBLE_LOCAL_TEMP=/tmp/ansible-local
 export ANSIBLE_REMOTE_TEMP=/tmp/ansible-remote
 # ansible.cfg names a vault_password_file that ansible-playbook opens even for

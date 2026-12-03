@@ -75,7 +75,15 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/stellarindex-prepush.XXXXXX")"
 source_dir="$scratch/source"
 history_dir="$scratch/history"
 mkdir -p "$source_dir"
-cleanup() { rm -rf "$scratch"; }
+# On a Linux Docker host the container's root writes files into the bind-mounted scratch that the caller cannot remove, so a
+# failed removal is finished from inside the image. Never let cleanup turn a passed run into a failed one.
+cleanup() {
+  rm -rf "$scratch" 2>/dev/null && return 0
+  docker run --rm --entrypoint find --mount "type=bind,src=$scratch,dst=/scratch" \
+    "${VERIFY_IMAGE:-stellarindex/verify:local}" /scratch -mindepth 1 -delete >/dev/null 2>&1 || true
+  rm -rf "$scratch" 2>/dev/null || echo "prepush: could not remove $scratch" >&2
+  return 0
+}
 trap cleanup EXIT
 
 # git archive judges committed HEAD only and materializes it on the container
