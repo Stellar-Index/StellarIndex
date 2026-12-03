@@ -111,8 +111,9 @@ func TestCheckRange(t *testing.T) {
 	}{
 		{"whole first span", Spans[0].Start, Spans[0].End, true},
 		{"inside first span", d(2016, 1, 1), d(2016, 6, 1), true},
-		{"starts early", d(2015, 9, 29), d(2016, 1, 1), false},
-		{"runs into fill-derived data", d(2016, 1, 1), d(2017, 1, 18), false},
+		{"starts before the market's first candle", d(2014, 8, 10), d(2016, 1, 1), false},
+		{"a fill-free day after the venue's first fill", d(2017, 2, 13), d(2017, 2, 14), true},
+		{"runs past the venue's last fill-free day", d(2016, 1, 1), d(2017, 2, 15), false},
 		{"whole closed-market span", d(2017, 8, 23), d(2018, 2, 16), true},
 		{"includes the venue's last day before the closure", d(2017, 8, 22), d(2018, 1, 1), false},
 		{"includes the venue's first day after the closure", d(2018, 1, 1), d(2018, 2, 17), false},

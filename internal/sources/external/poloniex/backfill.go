@@ -30,11 +30,11 @@ const SourceName = "poloniex_via_btc"
 // RESTEndpoint is Poloniex's public REST base; candles need no auth.
 const RESTEndpoint = "https://api.poloniex.com"
 
-// Spans are the windows no fill-derived XLM/USD venue covers: before the first venue's first fill, and the months that
-// venue's market was closed. A derived bar outside them would share a daily prices_* bucket with real fills, whose
-// aggregates count every source, so a walk is refused unless it lies inside one.
+// Spans bound where a derived bar may be needed: from the market's first candle to the last day the first USD venue
+// printed no fill, and the months that venue's market was closed. Inside them the write path's stored-source probe
+// decides day by day; outside them every day has exchange fills and a walk is refused outright.
 var Spans = []Span{
-	{time.Date(2015, 9, 30, 0, 0, 0, 0, time.UTC), time.Date(2017, 1, 17, 0, 0, 0, 0, time.UTC)},
+	{time.Date(2014, 8, 11, 0, 0, 0, 0, time.UTC), time.Date(2017, 2, 14, 0, 0, 0, 0, time.UTC)},
 	{time.Date(2017, 8, 23, 0, 0, 0, 0, time.UTC), time.Date(2018, 2, 16, 0, 0, 0, 0, time.UTC)},
 }
 
