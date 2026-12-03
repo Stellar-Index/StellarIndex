@@ -195,9 +195,15 @@ WITH f AS (
   -- unknown pool (quiet, not stale). 24h still
   -- catches a dead decoder within a day, and the ADR-0033 verdict
   -- (129600s below) remains the real correctness net.
+  --
+  -- `coingecko_daily` and `poloniex_via_btc` are backfill-only history
+  -- sources (pre-2018 XLM/USD): no poller writes them, so their newest
+  -- bucket never advances.
   SELECT 'trades', source, extract(epoch FROM now()-max(bucket)),
          CASE WHEN source IN ('phoenix','comet') THEN 86400 ELSE 14400 END
-    FROM source_volume_1h GROUP BY source
+    FROM source_volume_1h
+   WHERE source NOT IN ('coingecko_daily', 'poloniex_via_btc')
+   GROUP BY source
   UNION ALL
   SELECT 'supply', 'asset_supply_history', extract(epoch FROM now()-max(time)), 108000
     FROM asset_supply_history
