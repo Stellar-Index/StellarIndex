@@ -20,6 +20,14 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.160.2] - 2026-12-03
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **ops:** `backfill-external -source poloniex_via_btc` can reach the XLM/USD days that have no exchange fill but share a week or month with some. `-allow-mixed-rollups` narrows the mixed-bucket check to the run's own days; the week and month bars at those edges then combine both kinds and name both in `sources`. The source's first span runs from 2014-08-11 to 2017-02-14. A day that holds exchange fills is still refused.
+
 ## [v0.160.1] - 2026-12-03
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -67,13 +75,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 
 - **api:** `GET /v1/status` counts an on-chain source as active when its contract is quiet and its reader is current: projector lag at most 256 ledgers, a non-error projector cycle in the last 15 minutes, and a ledger cursor that advanced in the last 5 minutes. It counted a source active only on events in the last seven days, so a dormant contract set `freshness_status` to `degraded`. A reader that is behind, hung, failing or fed by a stalled ingest still reads inactive; off-chain connectors keep the event rule.
 - **monitoring:** `stellarindex_derived_index_watermark_missing` excludes the `contract_invocations` index while its history has not been built. Built indexes still alert after 30 minutes at zero. Remove the matcher once the index is backfilled.
-
-## [v0.157.0] - 2026-12-01
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **api:** a chart, OHLC, price-at or history read with an empty series reads every coverage floor it needs in one statement; it read one pair at a time, about 400 ms for a typical asset. At most six such statements run at once, and a lookup that panics is a failed lookup instead of a crash (#4545).
-- **storage:** the `contract_storage_supply` refresh skips the TTL lookup for entries that cannot have changed since the last fill, and repeats a full lookup at least hourly. For a large contract the lookup read about a sixth of the TTL table on every refresh and timed out when the host was busy. A failed fill's error carries the time spent in each step (#4546).
 
