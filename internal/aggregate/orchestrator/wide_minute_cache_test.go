@@ -19,17 +19,18 @@ func cacheTick(o *Orchestrator, fn func()) {
 	o.wideCache = o.wideStore
 	o.wideCache.now = o.wideCache.now.Add(time.Minute)
 	o.wideCache.readLeft = wideReadBudget
+	o.wideCache.poolLeft = wideTickPool
 	fn()
 	o.wideCache.endPair()
 	o.wideCache.sweep()
 	o.wideCache = nil
 }
 
-func setWideBudgets(t *testing.T, read, held, cacheMax int) {
+func setWideBudgets(t *testing.T, read, held, pool, cacheMax int) {
 	t.Helper()
-	r, h, c := wideReadBudget, wideRowBudget, wideCacheMaxRows
-	wideReadBudget, wideRowBudget, wideCacheMaxRows = read, held, cacheMax
-	t.Cleanup(func() { wideReadBudget, wideRowBudget, wideCacheMaxRows = r, h, c })
+	r, h, p, c := wideReadBudget, wideRowBudget, wideTickPool, wideCacheMaxRows
+	wideReadBudget, wideRowBudget, wideTickPool, wideCacheMaxRows = read, held, pool, cacheMax
+	t.Cleanup(func() { wideReadBudget, wideRowBudget, wideTickPool, wideCacheMaxRows = r, h, p, c })
 }
 
 func cacheBurst(t *testing.T, burst int) (canonical.Pair, time.Time, time.Time, *sumsStore, *Orchestrator) {
@@ -91,7 +92,7 @@ func TestWideMinuteCache_ChangedMinuteIsReadAgain(t *testing.T) {
 // at most the budget and serves exactly the raw rows from its covered_from.
 func TestWideMinuteCache_ColdStartFillsOverTicks(t *testing.T) {
 	pair, from, to, s, o := cacheBurst(t, 20) // 160,380 wide rows
-	setWideBudgets(t, 60_000, wideRowBudget, wideCacheMaxRows)
+	setWideBudgets(t, 60_000, wideRowBudget, wideTickPool, wideCacheMaxRows)
 	var last time.Time
 	for tick := 1; tick <= 3; tick++ {
 		before := s.minuteReads
@@ -112,16 +113,21 @@ func TestWideMinuteCache_ColdStartFillsOverTicks(t *testing.T) {
 	}
 }
 
-// The rows a window stands on stay within the held budget however warm the cache is.
-func TestWideMinuteCache_HeldBudgetStillCuts(t *testing.T) {
+// The rows a window stands on stay within its budget however warm the cache is, and the cut is labelled row_budget.
+func TestWideMinuteCache_RowBudgetStillCuts(t *testing.T) {
 	pair, from, to, s, o := cacheBurst(t, 20)
-	setWideBudgets(t, wideReadBudget, 100_000, wideCacheMaxRows)
+	setWideBudgets(t, 200_000, 100_000, 0, wideCacheMaxRows)
+	ctr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h", wideCauseRowBudget)
 	var first time.Time
 	for tick := 1; tick <= 3; tick++ {
+		before := testutil.ToFloat64(ctr)
 		var cf time.Time
 		cacheTick(o, func() { cf = assertServedIsRaw(t, o, s, pair, from, to) })
 		if cf.IsZero() {
-			t.Fatalf("tick %d whole; 160,380 wide rows exceed the 100,000 held", tick)
+			t.Fatalf("tick %d whole; 160,380 wide rows exceed the 100,000 a window may stand on", tick)
+		}
+		if d := testutil.ToFloat64(ctr) - before; d != 1 {
+			t.Fatalf("tick %d: wide-minutes-unresolved{cause=row_budget} advanced by %v, want 1", tick, d)
 		}
 		if tick == 1 {
 			first = cf
@@ -134,10 +140,33 @@ func TestWideMinuteCache_HeldBudgetStillCuts(t *testing.T) {
 	}
 }
 
+// What a window stands on past its own budget comes out of one pool for the tick: the first window of a tick is whole, a second
+// one needing the same rows is cut once the pool is spent, and the next tick starts with the pool whole again.
+func TestWideMinuteCache_WindowsShareTheTickPool(t *testing.T) {
+	pair, from, to, s, o := cacheBurst(t, 12) // 96,228 wide rows
+	setWideBudgets(t, wideReadBudget, 50_000, 60_000, wideCacheMaxRows)
+	for tick := 1; tick <= 2; tick++ {
+		cacheTick(o, func() {
+			if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
+				t.Fatalf("tick %d, first window: truncated at %v with the pool whole", tick, cf)
+			}
+			if left := o.wideCache.poolLeft; left != 60_000-(12*8019-50_000) {
+				t.Fatalf("tick %d: %d of the pool left after a window standing on 96,228 rows; want 13,772", tick, left)
+			}
+			if cf := assertServedIsRaw(t, o, s, pair, from, to); cf.IsZero() {
+				t.Fatalf("tick %d, second window: whole on 63,772 rows of budget", tick)
+			}
+			if left := o.wideCache.poolLeft; left < 0 || left >= 8019 {
+				t.Fatalf("tick %d: %d of the pool left after a cut window; want less than one 8,019-row minute", tick, left)
+			}
+		})
+	}
+}
+
 // Past the cache's row cap a minute is kept for its pair's refresh only, and a kept minute is dropped once unused for wideCacheIdle.
 func TestWideMinuteCache_CapAndIdle(t *testing.T) {
 	pair, from, to, s, o := cacheBurst(t, 12)
-	setWideBudgets(t, wideReadBudget, wideRowBudget, 30_000)
+	setWideBudgets(t, wideReadBudget, wideRowBudget, wideTickPool, 30_000)
 	cacheTick(o, func() {
 		if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
 			t.Fatalf("truncated at %v; the cache cap must not cut coverage", cf)
@@ -200,7 +229,7 @@ func TestWideMinuteCache_SurvivesReplayTicks(t *testing.T) {
 // Through Tick: a burst larger than the read budget becomes whole over successive deciding ticks, replay ticks in between.
 func TestWideMinuteCache_FillsAcrossDecidingTicks(t *testing.T) {
 	pair, _, to, s, _ := cacheBurst(t, 20) // 160,380 wide rows
-	setWideBudgets(t, 60_000, wideRowBudget, wideCacheMaxRows)
+	setWideBudgets(t, 60_000, wideRowBudget, wideTickPool, wideCacheMaxRows)
 	rdb, _ := newTestRedis(t)
 	o := New(s, rdb, Config{
 		Pairs: []canonical.Pair{pair}, MaxTradesPerWindow: 10_000, OutlierSigmaThreshold: 4,

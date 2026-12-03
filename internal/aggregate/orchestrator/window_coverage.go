@@ -20,12 +20,14 @@ import (
 // minute row's Trade.ID() to the trades it stands for. This leg alone draws on a fresh [wideRowBudget].
 //
 // Invariant: a served window VWAP equals the VWAP of the uncapped read after class, unpriceable and outlier filtering. It is truncated
-// only if a row budget ([wideRowBudget], [wideReadBudget]) is exhausted or a read fails, and then it carries covered_from. A wide
+// only if a row budget ([wideRowBudget] with [wideTickPool], [wideReadBudget]) is exhausted or a read fails, and then it carries covered_from. A wide
 // minute kept from an earlier tick ([wideMinuteCache]) is served only while its minute-sum print is unchanged.
 func (o *Orchestrator) fetchTradesDetectTruncation(
 	ctx context.Context, target, fetch canonical.Pair, window time.Duration, from, to time.Time,
 ) ([]canonical.Trade, map[string]int64, time.Time, error) {
-	budget := wideRowBudget
+	start := o.windowRowBudget()
+	budget := start
+	defer func() { o.settleRowBudget(start, budget) }()
 	return o.fetchLegDetectTruncation(ctx, target, fetch, window, from, to, &budget)
 }
 
@@ -83,10 +85,29 @@ type TradeSumsStore interface {
 // tradeSumsHorizon is the longest window minute sums stand in for: trade_sums_1m re-materialises late inserts 26 hours back (0217).
 const tradeSumsHorizon = 25 * time.Hour
 
-// wideRowBudget caps the raw rows the wide minutes of one (target, window) stand on, shared by all its stablecoin-proxy legs and
-// kept minutes included, so it bounds the rows the window holds and the outlier filter scores. What a tick reads from the store is
-// bounded separately by [wideReadBudget]. A var so tests can exhaust it with a small fixture.
-var wideRowBudget = 1_000_000
+// wideRowBudget is the raw rows the wide minutes of one (target, window) may always stand on, shared by all its stablecoin-proxy
+// legs and kept minutes included. Past it a window draws on [wideTickPool]. Together they bound the rows the outlier filter scores
+// in a tick; what a tick reads from the store is bounded separately by [wideReadBudget]. A var so tests can exhaust it.
+var wideRowBudget = 150_000
+
+// wideTickPool is the rows all (target, window)s of one tick may stand on beyond their own [wideRowBudget]. The filter scores
+// about a million rows in 16 s, so the pool is what a burst can add to a tick however many pairs it reaches.
+var wideTickPool = 1_000_000
+
+// windowRowBudget is the row budget one (target, window) starts with: its own plus what is left of the tick's pool.
+func (o *Orchestrator) windowRowBudget() int {
+	if o.wideCache == nil {
+		return wideRowBudget
+	}
+	return wideRowBudget + o.wideCache.poolLeft
+}
+
+// settleRowBudget takes what a (target, window) used past its own budget out of the tick's pool.
+func (o *Orchestrator) settleRowBudget(start, left int) {
+	if over := start - left - wideRowBudget; over > 0 && o.wideCache != nil {
+		o.wideCache.poolLeft -= over
+	}
+}
 
 // Why a wide minute stayed unresolved: the cause label of [obs.AggregatorWindowWideMinutesUnresolvedTotal].
 const (
@@ -172,7 +193,7 @@ func wideDetail(cause string, err error) string {
 	case cause == wideCauseReadBudget:
 		return fmt.Sprintf("read budget of %d rows a tick exhausted", wideReadBudget)
 	}
-	return fmt.Sprintf("row budget of %d exhausted", wideRowBudget)
+	return fmt.Sprintf("row budget of %d a window and the tick's pool of %d exhausted", wideRowBudget, wideTickPool)
 }
 
 // minuteRow is one (source, minute) of a leg, both stored directions folded together.
@@ -218,7 +239,7 @@ func foldMinuteSums(sums []timescale.TradeMinuteSum) []*minuteRow {
 // resolveWideMinutes marks rows whose spread exceeds the outlier band and resolves those minutes to raw rows, newest first. A minute
 // kept in [Orchestrator.wideCache] under its current print is taken from there; the rest are read, as many minutes per read as their
 // summed counts fit under the row cap, each read paged on the primary key until its minutes are exhausted, so no minute is too busy
-// to resolve. The rows stood on, kept ones included, stay within budget ([wideRowBudget]); the rows read stay within the pair's
+// to resolve. The rows stood on, kept ones included, stay within budget ([Orchestrator.windowRowBudget]); the rows read stay within the pair's
 // [wideReadBudget] for the tick. It returns the raw rows of the resolved minutes and cut, the start of coverage: the zero time when
 // every wide minute was resolved, else the end of the newest one that was not, with its cause and the read error if any.
 func (o *Orchestrator) resolveWideMinutes(

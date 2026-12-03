@@ -423,7 +423,7 @@ func TestFillFromMinuteSums_LegsShareOneRowBudget(t *testing.T) {
 	to := from.Add(time.Hour)
 	s := &sumsStore{raw: burstWindowOf(t, pair, from, 12), watermark: to} // 96,228 wide rows
 	o := coverageOrch(t, s, 10_000, 4)
-	budget := 150_000
+	budget := wideRowBudget
 	for i, wantWhole := range []bool{true, false} {
 		_, _, cf, err := o.fetchLegDetectTruncation(context.Background(), pair, pair, time.Hour, from, to, &budget)
 		if err != nil {
@@ -435,18 +435,18 @@ func TestFillFromMinuteSums_LegsShareOneRowBudget(t *testing.T) {
 	}
 }
 
-// Wide minutes holding more raw rows than the per-tick read budget: the newest resolve until the budget runs out inside a minute,
+// Wide minutes holding more raw rows than the window's row budget: the newest resolve until the budget runs out inside a minute,
 // coverage ends after that minute, and the served rows are exactly the raw ones from there.
 func TestFillFromMinuteSums_RowBudgetExhaustedEndsCoverage(t *testing.T) {
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
-	s := &sumsStore{raw: burstWindowOf(t, pair, from, 20), watermark: to} // 160,380 wide rows, past wideReadBudget
+	s := &sumsStore{raw: burstWindowOf(t, pair, from, 20), watermark: to} // 160,380 wide rows, past wideRowBudget
 	o := coverageOrch(t, s, 10_000, 4)
 	var logs bytes.Buffer
 	o.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	counter := obs.AggregatorWindowTruncatedTotal.WithLabelValues(pair.String(), "1h")
-	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h", wideCauseReadBudget)
+	wideCtr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(pair.String(), "1h", wideCauseRowBudget)
 	before, wideBefore := testutil.ToFloat64(counter), testutil.ToFloat64(wideCtr)
 
 	got, _, coveredFrom, err := o.fetchTradesDetectTruncation(context.Background(), pair, pair, time.Hour, from, to)
@@ -461,9 +461,9 @@ func TestFillFromMinuteSums_RowBudgetExhaustedEndsCoverage(t *testing.T) {
 		t.Errorf("truncated counter {pair=%s, window=1h} advanced by %v, want 1", pair, d)
 	}
 	if d := testutil.ToFloat64(wideCtr) - wideBefore; d != 1 {
-		t.Errorf("wide-minutes-unresolved{cause=read_budget} advanced by %v, want 1", d)
+		t.Errorf("wide-minutes-unresolved{cause=row_budget} advanced by %v, want 1", d)
 	}
-	if !strings.Contains(logs.String(), "read budget of 150000 rows a tick exhausted") {
+	if !strings.Contains(logs.String(), "row budget of 150000 a window and the tick's pool of 1000000 exhausted") {
 		t.Errorf("truncation log lacks the budget reason:\n%s", logs.String())
 	}
 	if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.Equal(coveredFrom) {

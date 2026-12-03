@@ -633,6 +633,7 @@ func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadE
 	}
 	o.wideCache = o.wideStore
 	o.wideCache.now = now
+	o.wideCache.poolLeft = wideTickPool
 	defer func() {
 		o.wideCache.endPair()
 		o.wideCache.sweep()
@@ -1272,7 +1273,9 @@ func (o *Orchestrator) fetchForTarget(
 	tradeUSD = map[string]*big.Rat{}
 	proxied = map[string]struct{}{}
 	// One wide-minute row budget for all legs: seven USD legs each holding their own would multiply the window's rows by seven.
-	budget := wideRowBudget
+	start := o.windowRowBudget()
+	budget := start
+	defer func() { o.settleRowBudget(start, budget) }()
 	for _, src := range sources {
 		batch, w, coveredFrom, ferr := o.fetchLegDetectTruncation(ctx, target, src, window, from, to, &budget)
 		if ferr != nil {

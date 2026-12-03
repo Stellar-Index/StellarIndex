@@ -95,8 +95,8 @@ func TestWideMinuteCache_SellOffFillsThenReadsNothing(t *testing.T) {
 		}
 		prev = cf
 	}
-	if whole < 4 {
-		t.Fatalf("whole at tick %d; 640,000 rows cannot be read in fewer than 5 ticks of %d", whole, wideReadBudget)
+	if whole != 5 {
+		t.Fatalf("whole at tick %d; 640,000 rows take 5 ticks of %d", whole, wideReadBudget)
 	}
 	if o.wideStore.rows < burstMinutes*perMinute {
 		t.Fatalf("%d rows kept; want the %d burst rows", o.wideStore.rows, burstMinutes*perMinute)

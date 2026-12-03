@@ -38,6 +38,7 @@ type wideMinuteCache struct {
 	rows     int
 	now      time.Time
 	readLeft int
+	poolLeft int
 	passing  []wideMinuteKey
 }
 
@@ -47,7 +48,7 @@ type wideMinuteKey struct {
 }
 
 func newWideMinuteCache() *wideMinuteCache {
-	return &wideMinuteCache{minutes: map[string]map[time.Time]*wideMinute{}, readLeft: wideReadBudget}
+	return &wideMinuteCache{minutes: map[string]map[time.Time]*wideMinute{}, readLeft: wideReadBudget, poolLeft: wideTickPool}
 }
 
 // sync drops fetch's minutes among buckets whose stored print differs from prints, so what remains is current.
