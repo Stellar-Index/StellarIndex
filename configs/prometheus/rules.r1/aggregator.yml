@@ -378,7 +378,7 @@ groups:
             older part: a burst outgrew its per-tick row budget, or the
             store failed. The cause label of
             stellarindex_aggregator_window_wide_minutes_unresolved_total
-            (row_budget, read_error) and the aggregator WARN line "trade
+            (row_budget, read_budget, read_error) and the aggregator WARN line "trade
             window truncated" (leg, covered_from, rows, reason) say which.
 
       # ── Protocol-events rollup worker ──

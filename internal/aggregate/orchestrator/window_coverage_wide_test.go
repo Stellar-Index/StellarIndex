@@ -194,13 +194,13 @@ func TestFillFromMinuteSums_LateInsertBetweenTicks(t *testing.T) {
 func TestPageWideMinutes_NoPageOrBudgetResolvesNothing(t *testing.T) {
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	m := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct{ page, budget int }{{0, wideRowBudget}, {100, 0}} {
+	for _, tc := range []struct{ page, read, budget int }{{0, wideReadBudget, wideRowBudget}, {100, wideReadBudget, 0}, {100, 0, wideRowBudget}} {
 		s := &sumsStore{}
-		budget := tc.budget
-		k, rows, err := pageWideMinutes(context.Background(), s, pair, []time.Time{m}, tc.page, &budget)
+		read, budget := tc.read, tc.budget
+		k, rows, err := pageWideMinutes(context.Background(), s, pair, []time.Time{m}, tc.page, &read, &budget)
 		if k != 0 || rows != nil || err != nil || len(s.rawReads) != 0 {
-			t.Errorf("page %d budget %d: k=%d rows=%d err=%v reads=%d; want nothing resolved and no read",
-				tc.page, tc.budget, k, len(rows), err, len(s.rawReads))
+			t.Errorf("page %d read %d budget %d: k=%d rows=%d err=%v reads=%d; want nothing resolved and no read",
+				tc.page, tc.read, tc.budget, k, len(rows), err, len(s.rawReads))
 		}
 	}
 }
@@ -216,13 +216,14 @@ func TestPageWideMinutes_PagesAMinutePastThePage(t *testing.T) {
 		raw = append(raw, tr)
 	}
 	s := &sumsStore{raw: raw}
-	budget := wideRowBudget
-	k, rows, err := pageWideMinutes(context.Background(), s, pair, []time.Time{m}, 100, &budget)
+	read, budget := wideReadBudget, wideRowBudget
+	k, rows, err := pageWideMinutes(context.Background(), s, pair, []time.Time{m}, 100, &read, &budget)
 	if err != nil || k != 1 {
 		t.Fatalf("k=%d err=%v; want the minute whole", k, err)
 	}
-	if len(rows) != len(raw) || budget != wideRowBudget-len(raw) || s.minuteReads != 11 {
-		t.Fatalf("rows=%d budget used=%d reads=%d; want %d rows, all charged, 11 pages", len(rows), wideRowBudget-budget, s.minuteReads, len(raw))
+	if len(rows) != len(raw) || budget != wideRowBudget-len(raw) || read != wideReadBudget-len(raw) || s.minuteReads != 11 {
+		t.Fatalf("rows=%d budget used=%d read used=%d reads=%d; want %d rows, all charged to both, 11 pages",
+			len(rows), wideRowBudget-budget, wideReadBudget-read, s.minuteReads, len(raw))
 	}
 	seen := map[string]bool{}
 	for i := range rows {

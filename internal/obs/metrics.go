@@ -127,6 +127,8 @@ func registerPricingMetrics() {
 		AggregatorEmptyWindowsTotal,
 		AggregatorWindowTruncatedTotal,
 		AggregatorWindowWideMinutesUnresolvedTotal,
+		AggregatorWideMinuteCacheRows,
+		AggregatorTickDurationSeconds,
 		AggregatorStreamPublishTotal,
 		AnomalyWarnTotal,
 		CustomerWebhookDeliveryAttemptsTotal,
@@ -2242,14 +2244,28 @@ var AggregatorWindowTruncatedTotal = prometheus.NewCounterVec(
 
 // AggregatorWindowWideMinutesUnresolvedTotal counts the [AggregatorWindowTruncatedTotal] fetches whose coverage ends at an
 // over-spread minute the fill could not re-read raw, as opposed to minute sums being unusable for the leg. cause is row_budget
-// (the burst outgrew the per-tick row budget) or read_error (a re-read failed).
+// (the burst outgrew the rows a window may stand on), read_budget (the pair's per-tick read budget ran out; later ticks read the
+// rest) or read_error (a re-read failed).
 var AggregatorWindowWideMinutesUnresolvedTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_aggregator_window_wide_minutes_unresolved_total",
-		Help: "Truncated aggregator (pair, window) leg fetches whose coverage ends at an over-spread minute left unresolved by the raw re-read, by cause (row_budget, read_error).",
+		Help: "Truncated aggregator (pair, window) leg fetches whose coverage ends at an over-spread minute left unresolved by the raw re-read, by cause (row_budget, read_budget, read_error).",
 	},
 	[]string{"pair", "window", "cause"},
 )
+
+// AggregatorWideMinuteCacheRows is the raw trade rows the aggregator keeps across ticks for resolved over-spread minutes.
+var AggregatorWideMinuteCacheRows = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "stellarindex_aggregator_wide_minute_cache_rows",
+	Help: "Raw trade rows the aggregator keeps across ticks for resolved over-spread minutes, all pairs.",
+})
+
+// AggregatorTickDurationSeconds times one orchestrator tick end to end; the tick interval and the price-key TTL bound what is healthy.
+var AggregatorTickDurationSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
+	Name:    "stellarindex_aggregator_tick_duration_seconds",
+	Help:    "Wall time of one aggregator orchestrator tick.",
+	Buckets: []float64{1, 2.5, 5, 10, 15, 20, 30, 45, 60, 90, 120},
+})
 
 // AggregatorVWAPCacheWriteErrorsTotal counts failed Redis SETs in the VWAP cache write; sustained, cached pairs 404 on /v1/price while flags.stale stays off.
 var AggregatorVWAPCacheWriteErrorsTotal = prometheus.NewCounter(

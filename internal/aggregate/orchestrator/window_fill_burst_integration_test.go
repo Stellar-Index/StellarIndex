@@ -315,7 +315,7 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 
 	t.Run("burst windows equal the uncapped read", func(t *testing.T) {
 		o := burstOrch(store, nil)
-		o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
+		o.wideCache = newWideMinuteCache()
 		var elapsed time.Duration
 		for _, w := range o.cfg.Windows {
 			from := to.Add(-w)
@@ -356,7 +356,7 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		var logs bytes.Buffer
 		cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
 		o := burstOrch(cs, slog.New(slog.NewTextHandler(&logs, nil)))
-		o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
+		o.wideCache = newWideMinuteCache()
 		var ms runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&ms)
@@ -364,7 +364,7 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		var elapsed time.Duration
 		want := to2.Add(-28 * time.Minute) // 16 burst minutes of 10,004 rows: 14 fit the budget, the 15th runs it out
 		for _, w := range []time.Duration{time.Hour, 24 * time.Hour} {
-			ctr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(ethUSD.String(), windowLabel(w), wideCauseRowBudget)
+			ctr := obs.AggregatorWindowWideMinutesUnresolvedTotal.WithLabelValues(ethUSD.String(), windowLabel(w), wideCauseReadBudget)
 			before := testutil.ToFloat64(ctr)
 			from := to2.Add(-w)
 			start := time.Now()
@@ -403,13 +403,13 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		}
 		runtime.ReadMemStats(&ms)
 		t.Logf("budget-exhausted 1h+24h: %v, %.0f MB allocated", elapsed, float64(ms.TotalAlloc-alloc0)/(1<<20))
-		if !strings.Contains(logs.String(), "row budget of 150000 exhausted") {
+		if !strings.Contains(logs.String(), "read budget of 150000 rows a tick exhausted") {
 			t.Errorf("truncation log lacks the budget reason:\n%.2000s", logs.String())
 		}
-		// The cost bound is in queries, not wall time: a full page per wideRowBudget/page, plus one short page per minute that
+		// The cost bound is in queries, not wall time: a full page per wideReadBudget/page, plus one short page per minute that
 		// overflowed a page (each burst minute here), and the 24h window reads only the minute the budget stopped in.
 		t.Logf("re-reads for 1h+24h: %d TradesInMinutes queries", cs.reads)
-		if maxReads := 2*wideRowBudget/DefaultMaxTradesPerWindow + 2; cs.reads > maxReads {
+		if maxReads := 2*wideReadBudget/DefaultMaxTradesPerWindow + 2; cs.reads > maxReads {
 			t.Errorf("%d re-read queries for 1h+24h; want at most %d", cs.reads, maxReads)
 		}
 		if elapsed > DefaultTickTimeoutIntervals*DefaultInterval {
@@ -422,7 +422,7 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 			cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
 			o := burstOrch(cs, nil)
 			if memo {
-				o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
+				o.wideCache = newWideMinuteCache()
 			}
 			var out []string
 			for _, w := range o.cfg.Windows {
@@ -451,10 +451,9 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		t.Logf("TradesInMinutes reads for 5m+1h+24h: %d memoised, %d without", memo.reads, plain.reads)
 	})
 
-	// Through Tick: the served VWAP of each window is the uncapped read's after the production filter chain, and the memo lives
-	// for one pair's refresh: two targets reading the same leg each read the seam once (a memo never filled reads it six times,
-	// one kept across pairs once).
-	t.Run("Tick serves the uncapped VWAP and resets the memo per pair", func(t *testing.T) {
+	// Through Tick: the served VWAP of each window is the uncapped read's after the production filter chain, and a resolved minute
+	// is kept across pairs and ticks: two targets reading the same leg read the seam once, and a second tick reads nothing.
+	t.Run("Tick serves the uncapped VWAP and keeps resolved minutes", func(t *testing.T) {
 		cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
 		rdb, mr := newTestRedis(t)
 		o := New(cs, rdb, Config{
@@ -466,11 +465,18 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		if err := o.Tick(ctx); err != nil {
 			t.Fatalf("tick: %v", err)
 		}
-		if k := cs.firstPages[seam]; k != 2 {
-			t.Errorf("the seam minute was read by %d windows across the two targets; want 2, once per pair refresh", k)
+		if k := cs.firstPages[seam]; k != 1 {
+			t.Errorf("the seam minute was read %d times across the two targets; want 1", k)
 		}
-		if o.pairWideMinutes != nil {
-			t.Error("the wide-minute memo outlived the refresh")
+		if o.wideCache != nil {
+			t.Error("the wide-minute cache stayed switched on after the refresh")
+		}
+		reads := cs.reads
+		if err := o.Tick(ctx); err != nil {
+			t.Fatalf("second tick: %v", err)
+		}
+		if cs.reads != reads {
+			t.Errorf("the second tick made %d wide-minute reads; want none", cs.reads-reads)
 		}
 		for _, w := range o.cfg.Windows {
 			_, want := filteredVWAP(t, o, btcUSD, uncapped(t, btcUSD, all, to.Add(-w), to), nil)
