@@ -20,6 +20,15 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.160.3] - 2026-12-03
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **aggregator:** a pair whose over-spread minutes hold more than 150,000 raw trades no longer serves truncated 5m, 1h and 24h VWAPs for as long as the burst stays in the window. The rows of a resolved minute are kept across ticks and served while the minute's sums are unchanged, so a tick reads only new or changed minutes; a burst larger than one tick's read budget fills over the next few ticks and is flagged `truncated` with `covered_from` until it has. A window stands on its own 150,000 rows plus a 1,000,000-row pool shared by the tick. New metrics `stellarindex_aggregator_tick_duration_seconds` and `stellarindex_aggregator_wide_minute_cache_rows` (#4571).
+- **monitoring:** the trade-source freshness check ignores the two backfill-only price sources, which never trade live (#4569).
+
 ## [v0.160.2] - 2026-12-03
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -66,13 +75,4 @@ Tested against Stellar protocol 27. No migrations; the schema version stays at 2
 - **monitoring:** `stellarindex_decimals_guard_unconfirmed` tickets an asset whose decimals cannot be derived only when its trailing-24h USD volume reaches the price serve floor, a trade has no USD valuation, or its volume has not been read. Materiality is held for 24 hours. The runbook lists the surfaces that serve an assumed-scale price below the floor without a thin-market flag.
 - **explorer:** the home page's recent trades panel picks the first three on-chain markets, so it no longer waits on markets that have no served trade history.
 - **explorer:** donut charts draw each slice as its own arc, removing the wedge that appeared where small slices met the top of the ring.
-
-## [v0.158.0] - 2026-12-01
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **api:** `GET /v1/status` counts an on-chain source as active when its contract is quiet and its reader is current: projector lag at most 256 ledgers, a non-error projector cycle in the last 15 minutes, and a ledger cursor that advanced in the last 5 minutes. It counted a source active only on events in the last seven days, so a dormant contract set `freshness_status` to `degraded`. A reader that is behind, hung, failing or fed by a stalled ingest still reads inactive; off-chain connectors keep the event rule.
-- **monitoring:** `stellarindex_derived_index_watermark_missing` excludes the `contract_invocations` index while its history has not been built. Built indexes still alert after 30 minutes at zero. Remove the matcher once the index is backfilled.
 
