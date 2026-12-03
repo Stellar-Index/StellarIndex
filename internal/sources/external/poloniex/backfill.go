@@ -1,4 +1,4 @@
-// Package poloniex derives XLM/USD daily bars for the pre-Kraken span from Poloniex's BTC-quoted
+// Package poloniex derives XLM/USD daily bars for the spans no USD venue covers from Poloniex's BTC-quoted
 // XLM market crossed with a USD-quoted BTC leg. It is history only: no streamer, no live path.
 //
 // The bars (one daily close times one daily close, through a BTC pivot) are not fill-derived VWAP
@@ -30,21 +30,33 @@ const SourceName = "poloniex_via_btc"
 // RESTEndpoint is Poloniex's public REST base; candles need no auth.
 const RESTEndpoint = "https://api.poloniex.com"
 
-// The span no fill-derived XLM/USD venue covers. A derived bar outside it
-// would share a prices_* bucket with real fills, whose aggregates count
-// every source, so the walk is refused beyond it.
-var (
-	SpanStart = time.Date(2015, 9, 30, 0, 0, 0, 0, time.UTC)
-	SpanEnd   = time.Date(2017, 1, 17, 0, 0, 0, 0, time.UTC)
-)
+// Spans are the windows no fill-derived XLM/USD venue covers: before the first venue's first fill, and the months that
+// venue's market was closed. A derived bar outside them would share a daily prices_* bucket with real fills, whose
+// aggregates count every source, so a walk is refused unless it lies inside one.
+var Spans = []Span{
+	{time.Date(2015, 9, 30, 0, 0, 0, 0, time.UTC), time.Date(2017, 1, 17, 0, 0, 0, 0, time.UTC)},
+	{time.Date(2017, 8, 23, 0, 0, 0, 0, time.UTC), time.Date(2018, 2, 16, 0, 0, 0, 0, time.UTC)},
+}
 
-// CheckRange rejects a window that is not inside [SpanStart, SpanEnd].
+// Span is one half-open window [Start, End) of whole UTC days.
+type Span struct{ Start, End time.Time }
+
+// CheckRange rejects a window that is not inside one of [Spans].
 func CheckRange(from, to time.Time) error {
-	if from.Before(SpanStart) || to.After(SpanEnd) {
-		return fmt.Errorf("%s only backfills [%s, %s): -from/-to must lie inside it",
-			SourceName, SpanStart.Format(time.RFC3339), SpanEnd.Format(time.RFC3339))
+	for _, s := range Spans {
+		if !from.Before(s.Start) && !to.After(s.End) {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("%s only backfills %s: -from/-to must lie inside one of them", SourceName, spanList())
+}
+
+func spanList() string {
+	parts := make([]string, len(Spans))
+	for i, s := range Spans {
+		parts[i] = "[" + s.Start.Format(time.DateOnly) + ", " + s.End.Format(time.DateOnly) + ")"
+	}
+	return strings.Join(parts, " and ")
 }
 
 const (
