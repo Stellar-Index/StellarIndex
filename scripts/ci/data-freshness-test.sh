@@ -766,6 +766,18 @@ SQL
   else
     bad "oracle: $out"
   fi
+  dpsql -q > /dev/null <<'SQL'
+INSERT INTO source_volume_1h VALUES ('kraken', now() - interval '1 hour'), ('sdex', now() - interval '5 hours'),
+  ('coingecko_daily', '2016-12-31'), ('poloniex_via_btc', '2018-02-15');
+SQL
+  out="$(fresh 600)"
+  if [[ "$(line "$out" 'stellarindex_data_freshness_stale{domain="trades",source="kraken"}')" == *" 0" \
+     && "$(line "$out" 'stellarindex_data_freshness_stale{domain="trades",source="sdex"}')" == *" 1" \
+     && -z "$(line "$out" 'source="coingecko_daily"')" && -z "$(line "$out" 'source="poloniex_via_btc"')" ]]; then
+    ok "trades: backfill-only history sources emit no series; live sources keep their age verdicts"
+  else
+    bad "trades history-only sources: $out"
+  fi
   out="$(fresh 1700000000 "sep1/issuers supply/asset_supply_history")"
   if [[ "$(line "$out" "$p_sep1")" == "$p_sep1 1" && "$(line "$out" "$s_sep1")" == "$s_sep1 0" \
      && "$(line "$out" "$p_sup")" == "$p_sup 1" && "$(line "$out" "$s_sup")" == "$s_sup 1" ]]; then

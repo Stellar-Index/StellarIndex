@@ -50,7 +50,7 @@ Thresholds (from `data-freshness.sh`):
 | `rollup` (`cohort-rollup`) | ClickHouse `stellar.account_cohort_roots.computed_at` | 50 h | daily timer; one missed cycle tolerated |
 | `rollup` (`trades-by-account`) | ClickHouse `stellar.trades_by_account_windows.updated_at` | 9 d | pubnet only; writes a window only when the compression horizon moves, once per 7-day trades chunk |
 
-FX `frankfurter-historical` is not watched (one-off backfill label). `coingecko` reads stale until the CoinGecko Pro key lands.
+FX `frankfurter-historical` and trades `coingecko_daily` / `poloniex_via_btc` are not watched (backfill-only labels). `coingecko` reads stale until the CoinGecko Pro key lands.
 
 Check:
 
