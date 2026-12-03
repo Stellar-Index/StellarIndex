@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"math/big"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,6 +65,45 @@ func TestWideMinuteCache_LaterTickReadsNothing(t *testing.T) {
 		if s.minuteReads != reads {
 			t.Fatalf("tick %d made %d wide reads; want none", tick, s.minuteReads-reads)
 		}
+	}
+	// The window slid a minute: the kept minutes still in it are served, and the rows equal the raw read of the new window.
+	cacheTick(o, func() {
+		if cf := assertServedIsRaw(t, o, s, pair, from.Add(time.Minute), to.Add(time.Minute)); !cf.IsZero() {
+			t.Fatalf("slid window truncated at %v", cf)
+		}
+	})
+	if s.minuteReads != reads {
+		t.Fatalf("the slid window made %d wide reads; want none", s.minuteReads-reads)
+	}
+}
+
+// A kept trade rewritten in place at the same price changes only its minute's sums, not its count, low or high: the minute is
+// still read again and the served rows carry the new amounts.
+func TestWideMinuteCache_RewrittenAmountsAreReadAgain(t *testing.T) {
+	pair, from, to, s, o := cacheBurst(t, 12)
+	cacheTick(o, func() { assertServedIsRaw(t, o, s, pair, from, to) })
+	reads := s.minuteReads
+
+	at := from.Add(3 * time.Minute)
+	i := slices.IndexFunc(s.raw, func(tr canonical.Trade) bool {
+		return tr.Timestamp.Truncate(time.Minute).Equal(at) && tr.BaseAmount.BigInt().Int64() == 1_0000070
+	})
+	if i < 0 {
+		t.Fatal("fixture: no trade to rewrite in burst minute 3")
+	}
+	two := big.NewInt(2)
+	s.raw[i].BaseAmount = canonical.NewAmount(new(big.Int).Mul(s.raw[i].BaseAmount.BigInt(), two))
+	s.raw[i].QuoteAmount = canonical.NewAmount(new(big.Int).Mul(s.raw[i].QuoteAmount.BigInt(), two))
+	cacheTick(o, func() {
+		if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
+			t.Fatalf("truncated at %v after a rewrite", cf)
+		}
+	})
+	if d := s.minuteReads - reads; d != 1 {
+		t.Fatalf("%d wide reads after one trade's amounts changed; want 1", d)
+	}
+	if got := o.wideStore.rows; got != 12*8019 {
+		t.Fatalf("%d rows kept; want the same 96,228", got)
 	}
 }
 

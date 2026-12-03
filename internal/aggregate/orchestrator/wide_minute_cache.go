@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,8 +15,8 @@ import (
 // exhaust it with a small fixture.
 var wideReadBudget = 150_000
 
-// wideCacheMaxRows caps the rows [wideMinuteCache] keeps across ticks, all pairs together, which also bounds the kept rows every
-// pair's windows can stand on in one tick. Past it a minute is kept for the rest of its pair's refresh only.
+// wideCacheMaxRows caps the rows [wideMinuteCache] keeps across ticks, all pairs together, which bounds its memory. Past it a
+// minute is kept for the rest of its pair's refresh only.
 var wideCacheMaxRows = 1_500_000
 
 // wideCacheIdle is how long a kept minute outlives its last use. Only a tick that decides a new closed bucket reads trades, so a
@@ -96,8 +97,8 @@ func (c *wideMinuteCache) has(fetch string, b time.Time) bool {
 	return c != nil && c.minutes[fetch][b] != nil
 }
 
-// put files the ascending rows of the whole minutes by minute, an empty minute included, as capacity-capped sub-slices of rows
-// rather than copies. A minute that would pass [wideCacheMaxRows] is kept as passing.
+// put files the ascending rows of the whole minutes by minute, an empty minute included, each as its own copy so a kept minute
+// holds no other minute's rows in memory. A minute that would pass [wideCacheMaxRows] is kept as passing.
 func (c *wideMinuteCache) put(fetch string, whole []time.Time, rows []canonical.Trade, prints map[time.Time]string) {
 	if c == nil {
 		return
@@ -109,7 +110,7 @@ func (c *wideMinuteCache) put(fetch string, whole []time.Time, rows []canonical.
 		for j < len(rows) && rows[j].Timestamp.Truncate(time.Minute).Equal(b) {
 			j++
 		}
-		byMinute[b.UTC()] = rows[i:j:j]
+		byMinute[b.UTC()] = slices.Clone(rows[i:j])
 		i = j
 	}
 	for _, b := range whole {
