@@ -389,7 +389,7 @@ func TestRefuseMixedBuckets(t *testing.T) {
 	wantHi := time.Date(2017, 2, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range cases {
 		probe := &fakeSourceProbe{sources: tc.stored}
-		err := refuseMixedBuckets(ctx, probe, tc.run, pair, from, to)
+		err := refuseMixedBuckets(ctx, probe, tc.run, pair, from, to, false)
 		if !probe.from.Equal(wantLo) || !probe.to.Equal(wantHi) {
 			t.Errorf("%s: probe window = [%s, %s); want [%s, %s)", tc.name, probe.from, probe.to, wantLo, wantHi)
 		}
@@ -411,7 +411,7 @@ func TestRefuseMixedBuckets(t *testing.T) {
 		}
 	}
 	boom := errors.New("boom")
-	if err := refuseMixedBuckets(ctx, &fakeSourceProbe{err: boom}, "kraken", pair, from, to); !errors.Is(err, boom) {
+	if err := refuseMixedBuckets(ctx, &fakeSourceProbe{err: boom}, "kraken", pair, from, to, false); !errors.Is(err, boom) {
 		t.Errorf("probe error not wrapped: %v", err)
 	}
 }
@@ -464,7 +464,7 @@ func TestRefuseStoredRows_RefusesWhileRetentionArmed(t *testing.T) {
 	from := time.Date(2021, 2, 1, 0, 0, 0, 0, time.UTC)
 	probe := &fakePreWalkProbe{armed: true}
 	for _, allow := range []bool{false, true} {
-		err := refuseStoredRows(context.Background(), probe, "kraken", pair, from, from.AddDate(0, 2, 0), allow)
+		err := refuseStoredRows(context.Background(), probe, "kraken", pair, from, from.AddDate(0, 2, 0), allow, false)
 		if err == nil || !strings.Contains(err.Error(), "retention policy is armed") {
 			t.Errorf("allowOverlap=%v: err = %v, want the armed-retention refusal", allow, err)
 		}
@@ -486,7 +486,7 @@ func TestBackfillRefreshRecovery_NamesAnAdmittedRerun(t *testing.T) {
 		fakeSourceProbe: fakeSourceProbe{sources: []string{"kraken"}},
 	}
 	allow := strings.Contains(backfillRefreshRecovery, "-allow-overlap")
-	if err := refuseStoredRows(context.Background(), probe, "kraken", pair, from, from.AddDate(0, 2, 0), allow); err != nil {
+	if err := refuseStoredRows(context.Background(), probe, "kraken", pair, from, from.AddDate(0, 2, 0), allow, false); err != nil {
 		t.Fatalf("the recovery %q is refused against the run's own stored rows: %v", backfillRefreshRecovery, err)
 	}
 }
@@ -509,14 +509,14 @@ func TestRefuseStoredRows_AllowOverlapWaivesOnlyTheOverlapCheck(t *testing.T) {
 		fakeTradeProbe:  fakeTradeProbe{first: from.Add(time.Hour), found: true},
 		fakeSourceProbe: fakeSourceProbe{sources: []string{vendor, "kraken"}},
 	}
-	if err := refuseStoredRows(ctx, probe, vendor, pair, from, to, false); !errors.Is(err, errBackfillOverlap) {
+	if err := refuseStoredRows(ctx, probe, vendor, pair, from, to, false, false); !errors.Is(err, errBackfillOverlap) {
 		t.Errorf("without -allow-overlap: err = %v, want errBackfillOverlap first", err)
 	}
-	if err := refuseStoredRows(ctx, probe, vendor, pair, from, to, true); !errors.Is(err, errBackfillMixedBuckets) {
+	if err := refuseStoredRows(ctx, probe, vendor, pair, from, to, true, false); !errors.Is(err, errBackfillMixedBuckets) {
 		t.Errorf("with -allow-overlap: err = %v, want errBackfillMixedBuckets", err)
 	}
 	probe.fakeSourceProbe.sources = []string{vendor}
-	if err := refuseStoredRows(ctx, probe, vendor, pair, from, to, true); err != nil {
+	if err := refuseStoredRows(ctx, probe, vendor, pair, from, to, true, false); err != nil {
 		t.Errorf("re-run over own rows with -allow-overlap: err = %v, want nil", err)
 	}
 }
@@ -638,4 +638,37 @@ func txHashes(trades []canonical.Trade) []string {
 		out = append(out, tr.TxHash)
 	}
 	return out
+}
+
+// TestRefuseMixedBuckets_DaysOnly: with the edge-rollup waiver the probe covers the run's own days and no more, so a
+// derived run may share a week or month bucket with exchange fills but never a day.
+func TestRefuseMixedBuckets_DaysOnly(t *testing.T) {
+	xlm, _ := canonical.NewCryptoAsset("XLM")
+	usd, _ := canonical.NewFiatAsset("USD")
+	pair, err := canonical.NewPair(xlm, usd)
+	if err != nil {
+		t.Fatalf("NewPair: %v", err)
+	}
+	from := time.Date(2017, 8, 23, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2017, 9, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+
+	probe := &fakeSourceProbe{}
+	if err := refuseMixedBuckets(ctx, probe, "poloniex_via_btc", pair, from, to, true); err != nil {
+		t.Fatalf("days-only run into fill-free days refused: %v", err)
+	}
+	if !probe.from.Equal(from) || !probe.to.Equal(to) {
+		t.Errorf("probe window = [%s, %s); want the run's days [%s, %s)", probe.from, probe.to, from, to)
+	}
+	// A run that ends inside a day still probes the whole day.
+	probe = &fakeSourceProbe{}
+	_ = refuseMixedBuckets(ctx, probe, "poloniex_via_btc", pair, from.Add(time.Hour), to.Add(-time.Hour), true)
+	if !probe.from.Equal(from) || !probe.to.Equal(to) {
+		t.Errorf("partial-day probe window = [%s, %s); want [%s, %s)", probe.from, probe.to, from, to)
+	}
+	// A day that holds exchange fills is refused even with the waiver.
+	probe = &fakeSourceProbe{sources: []string{"kraken"}}
+	if err := refuseMixedBuckets(ctx, probe, "poloniex_via_btc", pair, from, to, true); !errors.Is(err, errBackfillMixedBuckets) {
+		t.Errorf("days-only run into a day with kraken rows: err = %v, want errBackfillMixedBuckets", err)
+	}
 }
