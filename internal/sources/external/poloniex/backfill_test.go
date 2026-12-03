@@ -109,10 +109,15 @@ func TestCheckRange(t *testing.T) {
 		from, to time.Time
 		ok       bool
 	}{
-		{"whole span", SpanStart, SpanEnd, true},
-		{"inside", d(2016, 1, 1), d(2016, 6, 1), true},
+		{"whole first span", Spans[0].Start, Spans[0].End, true},
+		{"inside first span", d(2016, 1, 1), d(2016, 6, 1), true},
 		{"starts early", d(2015, 9, 29), d(2016, 1, 1), false},
 		{"runs into fill-derived data", d(2016, 1, 1), d(2017, 1, 18), false},
+		{"whole closed-market span", d(2017, 8, 23), d(2018, 2, 16), true},
+		{"includes the venue's last day before the closure", d(2017, 8, 22), d(2018, 1, 1), false},
+		{"includes the venue's first day after the closure", d(2018, 1, 1), d(2018, 2, 17), false},
+		{"bridges both spans across fill-derived months", d(2016, 1, 1), d(2018, 1, 1), false},
+		{"between the spans", d(2017, 3, 1), d(2017, 4, 1), false},
 	}
 	for _, c := range cases {
 		if err := CheckRange(c.from, c.to); (err == nil) != c.ok {
