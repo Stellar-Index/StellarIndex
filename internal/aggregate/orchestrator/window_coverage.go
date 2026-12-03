@@ -84,8 +84,9 @@ const tradeSumsHorizon = 25 * time.Hour
 
 // wideRowBudget caps the raw rows the wide minutes of one (target, window) stand on per tick, shared by all its stablecoin-proxy
 // legs and memoised minutes included, so it bounds the rows the window holds and the outlier filter scores, and its re-reads at
-// wideRowBudget/page queries. It is ~21 minutes at the ~7,000 rows a minute of a CEX burst's peak, four times a ~37,000-row burst.
-const wideRowBudget = 150_000
+// wideRowBudget/page queries. A market-wide sell-off put ~447,000 rows in BTC/USD's wide minutes over 24h; this leaves a third spare.
+// A var so tests can exhaust it with a small fixture.
+var wideRowBudget = 600_000
 
 // Why a wide minute stayed unresolved: the cause label of [obs.AggregatorWindowWideMinutesUnresolvedTotal].
 const (

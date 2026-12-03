@@ -416,8 +416,17 @@ func burstWindowOf(t *testing.T, pair canonical.Pair, from time.Time, burst int)
 	return raw
 }
 
+// smallWideRowBudget runs the test against a 150,000-row budget, which the burst fixtures are sized to exhaust.
+func smallWideRowBudget(t *testing.T) {
+	t.Helper()
+	prev := wideRowBudget
+	wideRowBudget = 150_000
+	t.Cleanup(func() { wideRowBudget = prev })
+}
+
 // A target's stablecoin legs draw on one budget for a window: a leg that fits alone is truncated once an earlier leg spent most of it.
 func TestFillFromMinuteSums_LegsShareOneRowBudget(t *testing.T) {
+	smallWideRowBudget(t)
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
@@ -438,10 +447,11 @@ func TestFillFromMinuteSums_LegsShareOneRowBudget(t *testing.T) {
 // Wide minutes holding more raw rows than the per-tick row budget: the newest resolve until the budget runs out inside a minute,
 // coverage ends after that minute, and the served rows are exactly the raw ones from there.
 func TestFillFromMinuteSums_RowBudgetExhaustedEndsCoverage(t *testing.T) {
+	smallWideRowBudget(t)
 	pair := mkPair(t, "crypto", "XLM", "fiat", "USD")
 	from := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
-	s := &sumsStore{raw: burstWindowOf(t, pair, from, 20), watermark: to} // 160,380 wide rows, past wideRowBudget
+	s := &sumsStore{raw: burstWindowOf(t, pair, from, 20), watermark: to} // 160,380 wide rows, past the budget
 	o := coverageOrch(t, s, 10_000, 4)
 	var logs bytes.Buffer
 	o.logger = slog.New(slog.NewTextHandler(&logs, nil))

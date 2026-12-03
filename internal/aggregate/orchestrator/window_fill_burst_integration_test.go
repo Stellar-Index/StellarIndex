@@ -353,6 +353,7 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 	})
 
 	t.Run("row budget exhausted serves truncated with covered_from", func(t *testing.T) {
+		smallWideRowBudget(t)
 		var logs bytes.Buffer
 		cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
 		o := burstOrch(cs, slog.New(slog.NewTextHandler(&logs, nil)))
