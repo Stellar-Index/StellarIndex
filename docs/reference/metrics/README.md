@@ -960,7 +960,7 @@ Wall time of one aggregator tick. The tick interval is 30 s and a price key live
 
 Gauge, no labels.
 
-Raw trade rows the aggregator keeps across ticks for resolved over-spread minutes, all pairs, capped at 2,000,000. Zero outside a burst.
+Raw trade rows the aggregator keeps across ticks for resolved over-spread minutes, all pairs, capped at 1,500,000. Zero outside a burst; a minute is dropped five minutes after its last use.
 
 ### `stellarindex_aggregator_catalogue_tickers_skipped`
 

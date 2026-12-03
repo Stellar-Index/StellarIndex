@@ -452,7 +452,7 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 	})
 
 	// Through Tick: the served VWAP of each window is the uncapped read's after the production filter chain, and a resolved minute
-	// is kept across pairs and ticks: two targets reading the same leg read the seam once, and a second tick reads nothing.
+	// is kept across pairs and ticks: two targets reading the same leg read the seam once, and later ticks, replaying or deciding the next bucket, read nothing.
 	t.Run("Tick serves the uncapped VWAP and keeps resolved minutes", func(t *testing.T) {
 		cs := &countingStore{Store: store, firstPages: map[time.Time]int{}}
 		rdb, mr := newTestRedis(t)
@@ -471,13 +471,6 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 		if o.wideCache != nil {
 			t.Error("the wide-minute cache stayed switched on after the refresh")
 		}
-		reads := cs.reads
-		if err := o.Tick(ctx); err != nil {
-			t.Fatalf("second tick: %v", err)
-		}
-		if cs.reads != reads {
-			t.Errorf("the second tick made %d wide-minute reads; want none", cs.reads-reads)
-		}
 		for _, w := range o.cfg.Windows {
 			_, want := filteredVWAP(t, o, btcUSD, uncapped(t, btcUSD, all, to.Add(-w), to), nil)
 			got, err := mr.Get(cachekeys.VWAP(btcUSD.Base, btcUSD.Quote, w).String())
@@ -486,6 +479,17 @@ func TestWindowFill_BurstMatchesUncappedRead(t *testing.T) {
 			}
 			if got != formatRatFixed(want, 12) {
 				t.Errorf("%v: Tick served %s, the uncapped read gives %s", w, got, formatRatFixed(want, 12))
+			}
+		}
+		// A replay tick in the same bucket, then the tick deciding the next one: neither reads a wide minute again.
+		for _, d := range []time.Duration{35 * time.Second, 65 * time.Second} {
+			reads := cs.reads
+			now = to.Add(d)
+			if err := o.Tick(ctx); err != nil {
+				t.Fatalf("tick at +%v: %v", d, err)
+			}
+			if cs.reads != reads {
+				t.Errorf("the tick at +%v made %d wide-minute reads; want none", d, cs.reads-reads)
 			}
 		}
 	})

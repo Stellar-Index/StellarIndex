@@ -1,10 +1,14 @@
 package orchestrator
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
 // cacheTick brackets fn as refreshAllPairs brackets one pair's refresh in a completed tick.
@@ -13,9 +17,10 @@ func cacheTick(o *Orchestrator, fn func()) {
 		o.wideStore = newWideMinuteCache()
 	}
 	o.wideCache = o.wideStore
-	o.wideCache.tick++
+	o.wideCache.now = o.wideCache.now.Add(time.Minute)
 	o.wideCache.readLeft = wideReadBudget
 	fn()
+	o.wideCache.endPair()
 	o.wideCache.sweep()
 	o.wideCache = nil
 }
@@ -129,20 +134,94 @@ func TestWideMinuteCache_HeldBudgetStillCuts(t *testing.T) {
 	}
 }
 
-// Past the cache's row cap a minute is served but not kept, and a minute no refresh used is dropped at the end of the tick.
-func TestWideMinuteCache_CapAndSweep(t *testing.T) {
+// Past the cache's row cap a minute is kept for its pair's refresh only, and a kept minute is dropped once unused for wideCacheIdle.
+func TestWideMinuteCache_CapAndIdle(t *testing.T) {
 	pair, from, to, s, o := cacheBurst(t, 12)
 	setWideBudgets(t, wideReadBudget, wideRowBudget, 30_000)
 	cacheTick(o, func() {
 		if cf := assertServedIsRaw(t, o, s, pair, from, to); !cf.IsZero() {
 			t.Fatalf("truncated at %v; the cache cap must not cut coverage", cf)
 		}
+		reads := s.minuteReads
+		if assertServedIsRaw(t, o, s, pair, from, to); s.minuteReads != reads {
+			t.Fatalf("a second window of the same refresh made %d wide reads; want none, past the cap too", s.minuteReads-reads)
+		}
 	})
-	if got := o.wideStore.rows; got != 3*8019 {
-		t.Fatalf("%d rows kept under a 30,000 cap; want three minutes", got)
+	if got, n := o.wideStore.rows, len(o.wideStore.minutes[pair.String()]); got != 3*8019 || n != 3 {
+		t.Fatalf("%d rows in %d minutes kept under a 30,000 cap; want three minutes", got, n)
+	}
+	for i := 0; i < int(wideCacheIdle/time.Minute); i++ {
+		cacheTick(o, func() {})
+	}
+	if o.wideStore.rows != 3*8019 {
+		t.Fatalf("%d rows kept after %v unused; want them still held", o.wideStore.rows, wideCacheIdle)
 	}
 	cacheTick(o, func() {})
 	if o.wideStore.rows != 0 || len(o.wideStore.minutes) != 0 {
-		t.Fatalf("%d rows in %d pairs survive a tick that used none", o.wideStore.rows, len(o.wideStore.minutes))
+		t.Fatalf("%d rows in %d pairs survive past %v unused", o.wideStore.rows, len(o.wideStore.minutes), wideCacheIdle)
+	}
+}
+
+// tickAt runs one production Tick at now and returns the wide-minute reads it made.
+func tickAt(t *testing.T, o *Orchestrator, s *sumsStore, now time.Time) int {
+	t.Helper()
+	before := s.minuteReads
+	o.clock = func() time.Time { return now }
+	if err := o.Tick(context.Background()); err != nil {
+		t.Fatalf("tick at %v: %v", now, err)
+	}
+	return s.minuteReads - before
+}
+
+// Through Tick at the production cadence: the tick between two closed buckets replays its decision without fetching, and the
+// kept minutes outlive it, so the tick deciding the next bucket reads none of the burst again.
+func TestWideMinuteCache_SurvivesReplayTicks(t *testing.T) {
+	pair, _, to, s, _ := cacheBurst(t, 12)
+	rdb, _ := newTestRedis(t)
+	o := New(s, rdb, Config{
+		Pairs: []canonical.Pair{pair}, MaxTradesPerWindow: 10_000, OutlierSigmaThreshold: 4,
+		Windows: []time.Duration{time.Hour}, Interval: DefaultInterval,
+	})
+	if reads := tickAt(t, o, s, to.Add(5*time.Second)); reads == 0 || o.wideStore.rows != 12*8019 {
+		t.Fatalf("deciding tick: %d wide reads, %d rows kept; want reads and 96,228 rows", reads, o.wideStore.rows)
+	}
+	if reads := tickAt(t, o, s, to.Add(35*time.Second)); reads != 0 || o.wideStore.rows != 12*8019 {
+		t.Fatalf("replay tick: %d wide reads, %d rows kept; want none and 96,228 rows still held", reads, o.wideStore.rows)
+	}
+	// The window slid a minute: burst minute 0 left it and no minute changed.
+	if reads := tickAt(t, o, s, to.Add(65*time.Second)); reads != 0 {
+		t.Fatalf("the tick deciding the next bucket made %d wide reads; want none", reads)
+	}
+	if o.wideCache != nil {
+		t.Error("the cache stayed switched on after the tick")
+	}
+}
+
+// Through Tick: a burst larger than the read budget becomes whole over successive deciding ticks, replay ticks in between.
+func TestWideMinuteCache_FillsAcrossDecidingTicks(t *testing.T) {
+	pair, _, to, s, _ := cacheBurst(t, 20) // 160,380 wide rows
+	setWideBudgets(t, 60_000, wideRowBudget, wideCacheMaxRows)
+	rdb, _ := newTestRedis(t)
+	o := New(s, rdb, Config{
+		Pairs: []canonical.Pair{pair}, MaxTradesPerWindow: 10_000, OutlierSigmaThreshold: 4,
+		Windows: []time.Duration{time.Hour}, Interval: DefaultInterval,
+	})
+	ctr := obs.AggregatorWindowTruncatedTotal.WithLabelValues(pair.String(), "1h")
+	kept := 0
+	for i := 0; i < 4; i++ {
+		before := testutil.ToFloat64(ctr)
+		now := to.Add(time.Duration(i)*time.Minute + 5*time.Second)
+		tickAt(t, o, s, now)
+		truncated := testutil.ToFloat64(ctr) > before
+		if o.wideStore.rows <= kept && truncated {
+			t.Fatalf("deciding tick %d: %d rows kept, no more than the %d before it", i+1, o.wideStore.rows, kept)
+		}
+		kept = o.wideStore.rows
+		if i == 3 && truncated {
+			t.Fatalf("deciding tick 4 still truncated with %d rows kept", kept)
+		}
+		if reads := tickAt(t, o, s, now.Add(30*time.Second)); reads != 0 || o.wideStore.rows != kept {
+			t.Fatalf("replay tick %d: %d wide reads, %d rows kept (was %d)", i+1, reads, o.wideStore.rows, kept)
+		}
 	}
 }

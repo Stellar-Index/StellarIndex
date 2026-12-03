@@ -14,14 +14,21 @@ import (
 // exhaust it with a small fixture.
 var wideReadBudget = 150_000
 
-// wideCacheMaxRows caps the rows [wideMinuteCache] holds across all pairs; past it a minute is served but not kept.
-var wideCacheMaxRows = 2_000_000
+// wideCacheMaxRows caps the rows [wideMinuteCache] keeps across ticks, all pairs together, which also bounds the kept rows every
+// pair's windows can stand on in one tick. Past it a minute is kept for the rest of its pair's refresh only.
+var wideCacheMaxRows = 1_500_000
+
+// wideCacheIdle is how long a kept minute outlives its last use. Only a tick that decides a new closed bucket reads trades, so a
+// minute goes unused through every replay tick in between; this also carries it over a refresh that failed.
+const wideCacheIdle = 5 * time.Minute
 
 // wideMinute is one wide minute's raw rows as read whole, with the minute-sum print they were read at.
 type wideMinute struct {
 	rows  []canonical.Trade
 	print string
-	tick  uint64
+	used  time.Time
+	// passing marks a minute held past [wideCacheMaxRows]: not counted, and dropped when its pair's refresh ends.
+	passing bool
 }
 
 // wideMinuteCache keeps the raw rows of resolved wide minutes across ticks, per fetch pair and minute, so a tick reads only the
@@ -29,8 +36,14 @@ type wideMinute struct {
 type wideMinuteCache struct {
 	minutes  map[string]map[time.Time]*wideMinute
 	rows     int
-	tick     uint64
+	now      time.Time
 	readLeft int
+	passing  []wideMinuteKey
+}
+
+type wideMinuteKey struct {
+	fetch  string
+	bucket time.Time
 }
 
 func newWideMinuteCache() *wideMinuteCache {
@@ -45,20 +58,35 @@ func (c *wideMinuteCache) sync(fetch string, buckets []time.Time, prints map[tim
 	m := c.minutes[fetch]
 	for _, b := range buckets {
 		if e, ok := m[b]; ok && e.print != prints[b] {
-			c.rows -= len(e.rows)
-			delete(m, b)
+			c.drop(fetch, b)
 		}
 	}
 }
 
-// get returns fetch's kept minute and marks it used this tick; nil when absent.
+// drop removes fetch's minute b, if kept.
+func (c *wideMinuteCache) drop(fetch string, b time.Time) {
+	m := c.minutes[fetch]
+	e := m[b]
+	if e == nil {
+		return
+	}
+	if !e.passing {
+		c.rows -= len(e.rows)
+	}
+	delete(m, b)
+	if len(m) == 0 {
+		delete(c.minutes, fetch)
+	}
+}
+
+// get returns fetch's kept minute and marks it used now; nil when absent.
 func (c *wideMinuteCache) get(fetch string, b time.Time) *wideMinute {
 	if c == nil {
 		return nil
 	}
 	e := c.minutes[fetch][b]
 	if e != nil {
-		e.tick = c.tick
+		e.used = c.now
 	}
 	return e
 }
@@ -68,15 +96,10 @@ func (c *wideMinuteCache) has(fetch string, b time.Time) bool {
 }
 
 // put files the ascending rows of the whole minutes by minute, an empty minute included, as capacity-capped sub-slices of rows
-// rather than copies. A minute that would pass [wideCacheMaxRows] is left out.
+// rather than copies. A minute that would pass [wideCacheMaxRows] is kept as passing.
 func (c *wideMinuteCache) put(fetch string, whole []time.Time, rows []canonical.Trade, prints map[time.Time]string) {
 	if c == nil {
 		return
-	}
-	m := c.minutes[fetch]
-	if m == nil {
-		m = map[time.Time]*wideMinute{}
-		c.minutes[fetch] = m
 	}
 	byMinute := make(map[time.Time][]canonical.Trade, len(whole))
 	for i := 0; i < len(rows); {
@@ -90,29 +113,40 @@ func (c *wideMinuteCache) put(fetch string, whole []time.Time, rows []canonical.
 	}
 	for _, b := range whole {
 		r := byMinute[b]
-		if old := m[b]; old != nil {
-			c.rows -= len(old.rows)
-			delete(m, b)
+		c.drop(fetch, b)
+		m := c.minutes[fetch]
+		if m == nil {
+			m = map[time.Time]*wideMinute{}
+			c.minutes[fetch] = m
 		}
+		e := &wideMinute{rows: r, print: prints[b], used: c.now}
 		if c.rows+len(r) > wideCacheMaxRows {
-			continue
+			e.passing = true
+			c.passing = append(c.passing, wideMinuteKey{fetch, b})
+		} else {
+			c.rows += len(r)
 		}
-		m[b] = &wideMinute{rows: r, print: prints[b], tick: c.tick}
-		c.rows += len(r)
+		m[b] = e
 	}
 }
 
-// sweep drops every minute no refresh used this tick: it left its windows, stopped being wide, or lies past a budget cut.
+// endPair drops the minutes kept as passing, so past the cap a pair's windows still share one read of a minute, as before.
+func (c *wideMinuteCache) endPair() {
+	for _, k := range c.passing {
+		if e := c.minutes[k.fetch][k.bucket]; e != nil && e.passing {
+			c.drop(k.fetch, k.bucket)
+		}
+	}
+	c.passing = c.passing[:0]
+}
+
+// sweep drops every minute unused for [wideCacheIdle]: it left its windows, stopped being wide, or lies past a budget cut.
 func (c *wideMinuteCache) sweep() {
 	for fetch, m := range c.minutes {
 		for b, e := range m {
-			if e.tick != c.tick {
-				c.rows -= len(e.rows)
-				delete(m, b)
+			if c.now.Sub(e.used) > wideCacheIdle {
+				c.drop(fetch, b)
 			}
-		}
-		if len(m) == 0 {
-			delete(c.minutes, fetch)
 		}
 	}
 }

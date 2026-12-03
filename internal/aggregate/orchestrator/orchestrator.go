@@ -632,16 +632,15 @@ func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadE
 		o.wideStore = newWideMinuteCache()
 	}
 	o.wideCache = o.wideStore
-	o.wideCache.tick++
+	o.wideCache.now = now
 	defer func() {
-		// A cut tick never reached its later pairs; their minutes are still current.
-		if err == nil {
-			o.wideCache.sweep()
-		}
+		o.wideCache.endPair()
+		o.wideCache.sweep()
 		obs.AggregatorWideMinuteCacheRows.Set(float64(o.wideCache.rows))
 		o.wideCache = nil
 	}()
 	for _, pair := range o.refreshOrder {
+		o.wideCache.endPair()
 		o.wideCache.readLeft = wideReadBudget
 		for _, window := range o.cfg.Windows {
 			if err := ctx.Err(); err != nil {
