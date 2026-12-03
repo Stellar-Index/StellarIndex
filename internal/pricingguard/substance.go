@@ -473,24 +473,11 @@ func (g *SubstanceGate) noteLogged(key string, allowed bool) (priorAllowed, hadP
 	return priorAllowed, hadPrior
 }
 
-// Prefetch measures, in one statement, every gated pair that has no live verdict and caches each exactly as
-// [SubstanceGate.Measure] would have at this instant, its transition logged when a caller first reads it. It decides nothing: a pair it does not fill (a store without the set
-// form, a failed read, a rejected key) is measured by its own Measure as before.
-func (g *SubstanceGate) Prefetch(ctx context.Context, pairs []canonical.Pair) {
-	if g == nil {
-		return
-	}
-	set, ok := g.store.(MarketSubstanceSetReader)
-	if !ok {
-		return
-	}
-	now := g.clock()
-	var (
-		todo  []canonical.Pair
-		reads []timescale.SubstanceRead
-	)
+// unmeasured is the distinct gated pairs of pairs with no live verdict at now, each with its alias-union read.
+func (g *SubstanceGate) unmeasured(pairs []canonical.Pair, now time.Time) (todo []canonical.Pair, reads []timescale.SubstanceRead) {
 	seen := make(map[string]bool, len(pairs))
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	for _, p := range pairs {
 		key := pairCacheKey(p.Base, p.Quote)
 		if seen[key] || !SubstanceGated(p.Base, p.Quote) {
@@ -503,7 +490,22 @@ func (g *SubstanceGate) Prefetch(ctx context.Context, pairs []canonical.Pair) {
 		todo = append(todo, p)
 		reads = append(reads, timescale.SubstanceRead{Bases: canonical.AssetAliases(p.Base), Quotes: canonical.AssetAliases(p.Quote)})
 	}
-	g.mu.Unlock()
+	return todo, reads
+}
+
+// Prefetch measures, in one statement, every gated pair that has no live verdict and caches each exactly as
+// [SubstanceGate.Measure] would have at this instant, its transition logged when a caller first reads it. It decides nothing: a pair it does not fill (a store without the set
+// form, a failed read, a rejected key) is measured by its own Measure as before.
+func (g *SubstanceGate) Prefetch(ctx context.Context, pairs []canonical.Pair) {
+	if g == nil {
+		return
+	}
+	set, ok := g.store.(MarketSubstanceSetReader)
+	if !ok {
+		return
+	}
+	now := g.clock()
+	todo, reads := g.unmeasured(pairs, now)
 	if len(todo) == 0 {
 		return
 	}
