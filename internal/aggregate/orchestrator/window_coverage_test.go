@@ -393,6 +393,12 @@ func TestFillFromMinuteSums_ManyWideMinutesPastTenReadsResolve(t *testing.T) {
 // every one is wide, 8,019 rows); and 300 honest prints a minute after that, so a 10,000-row capped read ends after the burst.
 func burstWindowOf(t *testing.T, pair canonical.Pair, from time.Time, burst int) []canonical.Trade {
 	t.Helper()
+	return burstWindowSized(t, pair, from, burst, 8000)
+}
+
+// burstWindowSized is burstWindowOf with perMinute tight prints in each burst minute.
+func burstWindowSized(t *testing.T, pair canonical.Pair, from time.Time, burst, perMinute int) []canonical.Trade {
+	t.Helper()
 	raw := busyWindow(t, pair, from)
 	op := uint32(1_000_000)
 	add := func(base, quote int64, ts time.Time) {
@@ -405,7 +411,7 @@ func burstWindowOf(t *testing.T, pair canonical.Pair, from time.Time, burst int)
 		start := from.Add(time.Duration(m) * time.Minute)
 		n := 300
 		if m < burst {
-			n = 8000
+			n = perMinute
 			add(1_00000000, 30_000_000, start.Add(30*time.Second))
 		}
 		for i := 0; i < n; i++ {
