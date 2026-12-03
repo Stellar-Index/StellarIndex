@@ -123,7 +123,7 @@ func TestFillFromMinuteSums_WideMinutesMemoisedPerPair(t *testing.T) {
 		s := &sumsStore{raw: burstWindowOf(t, pair, from, 5), watermark: to} // 40,095 wide rows: both windows come out whole
 		o := coverageOrch(t, s, 10_000, 4)
 		if memo {
-			o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
+			o.wideCache = newWideMinuteCache()
 		}
 		var vwaps []string
 		for _, w := range []time.Duration{24 * time.Hour, time.Hour, 24 * time.Hour, time.Hour} {

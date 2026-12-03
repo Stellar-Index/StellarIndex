@@ -950,6 +950,18 @@ Counter, label `outcome` (`ok` / `error`).
 
 One increment per aggregator tick. `error` means at least one refresh failed.
 
+### `stellarindex_aggregator_tick_duration_seconds`
+
+Histogram, no labels.
+
+Wall time of one aggregator tick. The tick interval is 30 s and a price key lives 60 s: a tick past 60 s lets the keys of the last pairs in the refresh order expire before they are rewritten.
+
+### `stellarindex_aggregator_wide_minute_cache_rows`
+
+Gauge, no labels.
+
+Raw trade rows the aggregator keeps across ticks for resolved over-spread minutes, all pairs, capped at 1,500,000. Zero outside a burst; a minute is dropped five minutes after its last use.
+
 ### `stellarindex_aggregator_catalogue_tickers_skipped`
 
 Gauge, no labels.
@@ -988,7 +1000,7 @@ Counter, labels `pair` (the configured target pair) and `window` (`5m` / `1h` / 
 
 ### `stellarindex_aggregator_window_wide_minutes_unresolved_total`
 
-Counter, labels `pair` and `window`, as `stellarindex_aggregator_window_truncated_total`, and `cause`: `row_budget` (the (pair, window)'s over-spread minutes, across its stablecoin-proxy legs, hold more than the fill's 150,000-row per-tick budget) or `read_error` (a raw re-read failed).
+Counter, labels `pair` and `window`, as `stellarindex_aggregator_window_truncated_total`, and `cause`: `row_budget` (the (pair, window)'s over-spread minutes, across its stablecoin-proxy legs, hold more than the window's own 150,000 rows plus what is left of the tick's 1,000,000-row pool, which every (pair, window) shares), `read_budget` (the pair's 150,000-row per-tick read budget ran out before every minute was read; later ticks read the rest) or `read_error` (a raw re-read failed).
 
 The subset of those truncated fetches whose coverage ends at an over-spread minute the fill could not re-read raw. Where it tracks the truncated counter, the cause is a burst or a failing store, not unusable minute sums.
 

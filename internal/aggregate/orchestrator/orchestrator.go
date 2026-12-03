@@ -416,10 +416,10 @@ type Orchestrator struct {
 	// a Tick (no memo); rebuilt every Tick; same lock-free invariant as prevVWAPs.
 	tickLiveTails map[string][]timescale.TradeMinuteSum
 
-	// pairWideMinutes holds the raw rows of the wide minutes resolved for the pair being refreshed, per fetch pair and minute
-	// ([Orchestrator.resolveWideMinutes]), so its windows read a burst once. Reset per pair to bound what it holds; nil outside
-	// refreshAllPairs (no memo); same lock-free invariant as prevVWAPs.
-	pairWideMinutes map[string]map[time.Time][]canonical.Trade
+	// wideCache is wideStore while refreshAllPairs runs and nil outside it (nothing kept, each call reads on its own budget).
+	wideCache *wideMinuteCache
+	// wideStore keeps resolved wide minutes across ticks ([wideMinuteCache]).
+	wideStore *wideMinuteCache
 
 	// lastCompositeUnavailable is the last logged unavailable cause per `<pair>:<window>`, so the cause is logged at Info when it changes
 	// rather than every tick. Persists across ticks; same lock-free invariant as prevVWAPs.
@@ -547,6 +547,7 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 
 // Tick runs one aggregation cycle over every (pair, window); exported so tests can drive deterministic cycles.
 func (o *Orchestrator) Tick(ctx context.Context) error {
+	started := time.Now()
 	now := o.clock().UTC()
 	o.mu.Lock()
 	o.lastTickAt = now
@@ -609,6 +610,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 		outcome = "error"
 	}
 	obs.AggregatorTicksTotal.WithLabelValues(outcome).Inc()
+	obs.AggregatorTickDurationSeconds.Observe(time.Since(started).Seconds())
 
 	// Emit per-asset staleness at end-of-Tick whether or not any window wrote, so pairs with no fresh trades climb past the `stellarindex_api_price_stale` threshold.
 	o.emitStalenessGauges(now)
@@ -626,9 +628,21 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 
 // refreshAllPairs runs the per-(pair, window) refresh in refreshOrder. hadError reports a skipped failed refresh; err is non-nil only when ctx ended early.
 func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadError bool, err error) {
-	defer func() { o.pairWideMinutes = nil }()
+	if o.wideStore == nil {
+		o.wideStore = newWideMinuteCache()
+	}
+	o.wideCache = o.wideStore
+	o.wideCache.now = now
+	o.wideCache.poolLeft = wideTickPool
+	defer func() {
+		o.wideCache.endPair()
+		o.wideCache.sweep()
+		obs.AggregatorWideMinuteCacheRows.Set(float64(o.wideCache.rows))
+		o.wideCache = nil
+	}()
 	for _, pair := range o.refreshOrder {
-		o.pairWideMinutes = map[string]map[time.Time][]canonical.Trade{}
+		o.wideCache.endPair()
+		o.wideCache.readLeft = wideReadBudget
 		for _, window := range o.cfg.Windows {
 			if err := ctx.Err(); err != nil {
 				return hadError, err
@@ -1259,7 +1273,9 @@ func (o *Orchestrator) fetchForTarget(
 	tradeUSD = map[string]*big.Rat{}
 	proxied = map[string]struct{}{}
 	// One wide-minute row budget for all legs: seven USD legs each holding their own would multiply the window's rows by seven.
-	budget := wideRowBudget
+	start := o.windowRowBudget()
+	budget := start
+	defer func() { o.settleRowBudget(start, budget) }()
 	for _, src := range sources {
 		batch, w, coveredFrom, ferr := o.fetchLegDetectTruncation(ctx, target, src, window, from, to, &budget)
 		if ferr != nil {
