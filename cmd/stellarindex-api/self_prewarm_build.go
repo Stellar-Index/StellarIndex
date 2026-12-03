@@ -177,6 +177,7 @@ func (w *buildWarmer) run(ctx context.Context) string {
 		currencies = w.phase(ctx, "currencyListing", deadline)
 	}()
 	wg.Wait()
+	w.warmPriceBatches(ctx, deadline, assets.rows, markets.rows)
 	phases := []buildWarmPhase{assets, markets, currencies}
 	var total, ok, clientErrors int
 	final := map[int]int{}
@@ -596,6 +597,50 @@ func buildWarmPaths(set map[string]string, listingKey string, rows buildWarmList
 			case slot == "{ticker}" && row.Ticker != "" && row.Class == "fiat" && !strings.EqualFold(row.Ticker, "USD"):
 				paths = append(paths, strings.ReplaceAll(tmpl, "{ticker}", url.QueryEscape(row.Ticker)))
 			}
+		}
+	}
+	return paths
+}
+
+// warmPriceBatches asks the build's price batches once each, after the per-row reads. Best effort and outside the verdict: a
+// batch that does not answer only leaves its dormant pairs for the build to walk.
+func (w *buildWarmer) warmPriceBatches(ctx context.Context, deadline time.Time, assets, markets buildWarmListing) {
+	paths := append(buildWarmPriceBatchPaths("assetListing", assets), buildWarmPriceBatchPaths("marketListing", markets)...)
+	if len(paths) == 0 || ctx.Err() != nil {
+		return
+	}
+	counts := map[int]int{}
+	for _, code := range w.pass(ctx, w.lanes, paths, deadline) {
+		counts[code]++
+	}
+	w.logger.Info("explorer build warm price batches", "paths", len(paths), "status", statusBreakdown(counts))
+}
+
+// buildWarmPriceBatchChunk is the build's ids per /v1/price/batch read (PRICE_BATCH_GET_MAX_IDS in web/explorer/src/lib/price-batch.ts).
+const buildWarmPriceBatchChunk = 100
+
+// buildWarmPriceBatchPaths is the price batches the build makes over a listing (buildFetchPriceBatch in
+// web/explorer/src/lib/buildFetch.ts): every listed asset against fiat:USD, and per listed quote every base against it, as
+// sorted ids in chunks. A batch row is not cached, but the store's dormant-pair walks it runs are, per pair.
+func buildWarmPriceBatchPaths(listingKey string, rows buildWarmListing) []string {
+	byQuote := map[string][]string{}
+	for _, row := range rows {
+		switch {
+		case listingKey == "assetListing" && row.AssetID != "":
+			byQuote["fiat:USD"] = append(byQuote["fiat:USD"], row.AssetID)
+		case listingKey == "marketListing" && row.Base != "" && row.Quote != "":
+			byQuote[row.Quote] = append(byQuote[row.Quote], row.Base)
+		}
+	}
+	var paths []string
+	for _, quote := range slices.Sorted(maps.Keys(byQuote)) {
+		ids := slices.DeleteFunc(byQuote[quote], func(id string) bool {
+			return id == quote || id == "unknown_asset" || strings.HasPrefix(id, "pool:")
+		})
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		for chunk := range slices.Chunk(ids, buildWarmPriceBatchChunk) {
+			paths = append(paths, "/v1/price/batch?asset_ids="+url.QueryEscape(strings.Join(chunk, ","))+"&quote="+url.QueryEscape(quote))
 		}
 	}
 	return paths
