@@ -368,7 +368,7 @@ func (s *candleRunStore) Prices1mRetentionArmed(context.Context) (bool, error) {
 // refuseCandleRun runs the candle path's refusals in order: pre-walk, then post-walk over the fetched candles.
 func refuseCandleRun(t *testing.T, store *candleRunStore, from, to time.Time, granularity time.Duration, candles []canonical.Trade, allowOverlap bool) error {
 	t.Helper()
-	if err := refuseStoredRows(context.Background(), store, "kraken", xlmUSD(t), from, to, allowOverlap); err != nil {
+	if err := refuseStoredRows(context.Background(), store, "kraken", xlmUSD(t), from, to, allowOverlap, false); err != nil {
 		return err
 	}
 	return refuseCandleRunRows(context.Background(), store, "kraken", "XLM/USD", xlmUSD(t), from, to, granularity, candles)

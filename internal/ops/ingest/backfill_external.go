@@ -48,6 +48,7 @@ func backfillExternal(args []string) error {
 	granStr := fs.String("granularity", "1h", "Candle granularity as a Go duration (1m / 15m / 1h / 4h / 1d / 1w)")
 	rawTrades := fs.Bool("raw-trades", false, "kraken only: walk the /Trades fills endpoint instead of /OHLC — the deep-history path (OHLC serves only the most recent 720 candles, so an older window returns none). Slower (rate-limited pagination) but reaches the pair's full history with exact per-fill prices.")
 	allowOverlap := fs.Bool("allow-overlap", false, "Write even though the trades table already holds rows for this source+pair inside [-from, -to). Rows from another path (live stream, candles vs fills) carry a different tx_hash and would be counted twice; use only to re-run or resume a window this command itself wrote. A candle or -raw-trades run is still refused if the window holds a row it would not overwrite (e.g. one written at another -granularity, or candles under fills).")
+	edgeRollups := fs.Bool("allow-mixed-rollups", false, "poloniex_via_btc only: write although a week or month bucket the window touches holds exchange fills. Those week and month bars then combine both kinds and name both in `sources`; a day that holds exchange fills is still refused.")
 	gate := opsutil.RegisterWriteGate(fs)
 	progressEvery := fs.Int("progress-every", 1000, "Print a progress line every N trades inserted")
 	if err := fs.Parse(args); err != nil {
@@ -79,6 +80,8 @@ func backfillExternal(args []string) error {
 		if err := externalpoloniex.CheckRange(from, to); err != nil {
 			return err
 		}
+	} else if *edgeRollups {
+		return fmt.Errorf("-allow-mixed-rollups is only for -source %s", externalpoloniex.SourceName)
 	}
 	granularity, err := time.ParseDuration(*granStr)
 	if err != nil {
@@ -92,7 +95,7 @@ func backfillExternal(args []string) error {
 	// Before the walk, which can take a day: the probe is cheap and the
 	// refusal is the common outcome for a window that reaches live data.
 	if !dryRun {
-		if err := checkStoredOverlap(*cfgPath, *source, pair, from, to, *allowOverlap); err != nil {
+		if err := checkStoredOverlap(*cfgPath, *source, pair, from, to, *allowOverlap, *edgeRollups); err != nil {
 			return err
 		}
 	}
@@ -273,9 +276,13 @@ type sourceSetProbe interface {
 // refuseMixedBuckets keeps a vendor series and a VWAP-eligible series out of one price rollup bucket in
 // either direction: a bucket's `sources` is all that tells them apart, and the rollups would blend a
 // vendor close into a fill-derived VWAP. The probe covers every bucket the window touches, not the
-// window itself, because the week and month rollups extend past any run boundary.
-func refuseMixedBuckets(ctx context.Context, probe sourceSetProbe, source string, pair canonical.Pair, from, to time.Time) error {
+// window itself, because the week and month rollups extend past any run boundary. With daysOnly the
+// probe covers only the days the window touches: the week and month bars at its edges then hold both.
+func refuseMixedBuckets(ctx context.Context, probe sourceSetProbe, source string, pair canonical.Pair, from, to time.Time, daysOnly bool) error {
 	lo, hi := bucketSpan(from, to)
+	if daysOnly {
+		lo, hi = from.UTC().Truncate(24*time.Hour), to.UTC().Add(24*time.Hour-time.Nanosecond).Truncate(24*time.Hour)
+	}
 	runVWAP := external.Lookup(source).IncludeInVWAP
 	stored, err := probe.TradeSourcesInWindow(ctx, pair, lo, hi, sourcesOfVWAPKind(!runVWAP))
 	if err != nil {
@@ -285,7 +292,7 @@ func refuseMixedBuckets(ctx context.Context, probe sourceSetProbe, source string
 		if other == source || external.Lookup(other).IncludeInVWAP == runVWAP {
 			continue
 		}
-		return fmt.Errorf("backfill-external: %w: %s %s already has %s rows in a week or month bucket [-from, -to) touches (%s to %s); end the run at that series' bucket boundary",
+		return fmt.Errorf("backfill-external: %w: %s %s already has %s rows in a bucket [-from, -to) touches (%s to %s); end the run at that series' bucket boundary",
 			errBackfillMixedBuckets, source, pair.String(), other, lo.Format(time.RFC3339), hi.Format(time.RFC3339))
 	}
 	return nil
@@ -339,7 +346,7 @@ type preWalkProbe interface {
 
 // refuseStoredRows runs the pre-walk refusals. -allow-overlap waives only the overlap check: a re-run
 // of a vendor window is still a vendor window, so the mixed-bucket check always runs.
-func refuseStoredRows(ctx context.Context, probe preWalkProbe, source string, pair canonical.Pair, from, to time.Time, allowOverlap bool) error {
+func refuseStoredRows(ctx context.Context, probe preWalkProbe, source string, pair canonical.Pair, from, to time.Time, allowOverlap, mixedRollups bool) error {
 	if err := refuseArmedRetention(ctx, probe); err != nil {
 		return err
 	}
@@ -348,7 +355,7 @@ func refuseStoredRows(ctx context.Context, probe preWalkProbe, source string, pa
 			return err
 		}
 	}
-	return refuseMixedBuckets(ctx, probe, source, pair, from, to)
+	return refuseMixedBuckets(ctx, probe, source, pair, from, to, mixedRollups)
 }
 
 // errBackfillForeignRows marks an -allow-overlap run refused because the
@@ -495,7 +502,7 @@ func walkedTo(to, resumeFrom time.Time, partial bool) time.Time {
 }
 
 // checkStoredOverlap runs refuseStoredRows against the configured store.
-func checkStoredOverlap(cfgPath, source string, pair canonical.Pair, from, to time.Time, allowOverlap bool) error {
+func checkStoredOverlap(cfgPath, source string, pair canonical.Pair, from, to time.Time, allowOverlap, mixedRollups bool) error {
 	cfg, err := config.LoadWithEnv(cfgPath)
 	if err != nil {
 		return err
@@ -507,7 +514,7 @@ func checkStoredOverlap(cfgPath, source string, pair canonical.Pair, from, to ti
 		return fmt.Errorf("storage: %w", err)
 	}
 	defer func() { _ = store.Close() }()
-	return refuseStoredRows(ctx, store, source, pair, from, to, allowOverlap)
+	return refuseStoredRows(ctx, store, source, pair, from, to, allowOverlap, mixedRollups)
 }
 
 // windowPlan slices a fills walk into bounded spans of venue history.
