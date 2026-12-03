@@ -620,14 +620,16 @@ func (w *buildWarmer) warmPriceBatches(ctx context.Context, deadline time.Time, 
 const buildWarmPriceBatchChunk = 100
 
 // buildWarmPriceBatchPaths is the price batches the build makes over a listing (buildFetchPriceBatch in
-// web/explorer/src/lib/buildFetch.ts): every listed asset against fiat:USD, and per listed quote every base against it, as
+// web/explorer/src/lib/buildFetch.ts): every listed asset against fiat:USD and against native, and per listed quote every base against it, as
 // sorted ids in chunks. A batch row is not cached, but the store's dormant-pair walks it runs are, per pair.
 func buildWarmPriceBatchPaths(listingKey string, rows buildWarmListing) []string {
 	byQuote := map[string][]string{}
 	for _, row := range rows {
 		switch {
 		case listingKey == "assetListing" && row.AssetID != "":
+			// An asset page with no USD price asks the whole listing against native.
 			byQuote["fiat:USD"] = append(byQuote["fiat:USD"], row.AssetID)
+			byQuote["native"] = append(byQuote["native"], row.AssetID)
 		case listingKey == "marketListing" && row.Base != "" && row.Quote != "":
 			byQuote[row.Quote] = append(byQuote[row.Quote], row.Base)
 		}

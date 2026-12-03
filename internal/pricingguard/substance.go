@@ -128,6 +128,9 @@ type substanceVerdict struct {
 	floor    SubstanceFloor
 	evidence SubstanceEvidence
 	expires  time.Time
+	// unlogged marks a prefetched verdict no caller has read yet: its transition is logged on first use, so the log names only
+	// markets a request was judged on.
+	unlogged bool
 }
 
 // verdict returns the cached entry as a [SubstanceVerdict]; the evidence
@@ -424,7 +427,15 @@ func (g *SubstanceGate) Measure(ctx context.Context, base, quote canonical.Asset
 	now := g.clock()
 	g.mu.Lock()
 	if prior, ok := g.cache[key]; ok && now.Before(prior.expires) {
+		if !prior.unlogged {
+			g.mu.Unlock()
+			return prior.verdict()
+		}
+		prior.unlogged = false
+		g.cache[key] = prior
+		priorAllowed, hadPrior := g.noteLogged(key, prior.allowed)
 		g.mu.Unlock()
+		g.logTransition(base, quote, prior.allowed, prior.floor, hadPrior, priorAllowed)
 		return prior.verdict()
 	}
 	g.mu.Unlock()
@@ -447,17 +458,23 @@ func (g *SubstanceGate) remember(key string, base, quote canonical.Asset, entry 
 	g.mu.Lock()
 	g.cache = sweepOrReset(g.cache, now)
 	g.cache[key] = *entry
-	priorAllowed, hadPrior := g.logged[key]
-	if len(g.logged) >= substanceLoggedMax {
-		g.logged = make(map[string]bool)
-	}
-	g.logged[key] = entry.allowed
+	priorAllowed, hadPrior := g.noteLogged(key, entry.allowed)
 	g.mu.Unlock()
 	g.logTransition(base, quote, entry.allowed, entry.floor, hadPrior, priorAllowed)
 }
 
+// noteLogged records allowed as key's last logged verdict and returns the one before; g.mu must be held.
+func (g *SubstanceGate) noteLogged(key string, allowed bool) (priorAllowed, hadPrior bool) {
+	priorAllowed, hadPrior = g.logged[key]
+	if len(g.logged) >= substanceLoggedMax {
+		g.logged = make(map[string]bool)
+	}
+	g.logged[key] = allowed
+	return priorAllowed, hadPrior
+}
+
 // Prefetch measures, in one statement, every gated pair that has no live verdict and caches each exactly as
-// [SubstanceGate.Measure] would have at this instant. It decides nothing: a pair it does not fill (a store without the set
+// [SubstanceGate.Measure] would have at this instant, its transition logged when a caller first reads it. It decides nothing: a pair it does not fill (a store without the set
 // form, a failed read, a rejected key) is measured by its own Measure as before.
 func (g *SubstanceGate) Prefetch(ctx context.Context, pairs []canonical.Pair) {
 	if g == nil {
@@ -502,7 +519,15 @@ func (g *SubstanceGate) Prefetch(ctx context.Context, pairs []canonical.Pair) {
 			continue
 		}
 		entry := substanceVerdictOf(res[i].Value, p.Base, p.Quote, g.policy, now, now)
-		g.remember(pairCacheKey(p.Base, p.Quote), p.Base, p.Quote, &entry, now)
+		entry.expires, entry.unlogged = now.Add(substanceCacheTTL), true
+		key := pairCacheKey(p.Base, p.Quote)
+		g.mu.Lock()
+		// A verdict a Measure cached while the statement ran is at least as new.
+		if prior, ok := g.cache[key]; !ok || !now.Before(prior.expires) {
+			g.cache = sweepOrReset(g.cache, now)
+			g.cache[key] = entry
+		}
+		g.mu.Unlock()
 	}
 }
 

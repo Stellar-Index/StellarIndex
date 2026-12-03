@@ -3,6 +3,7 @@ package pricingguard
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -191,4 +192,58 @@ func TestSubstanceGate_PrefetchWithoutTheSetFormIsANoOp(t *testing.T) {
 	}
 	var none *SubstanceGate
 	none.Prefetch(context.Background(), pairs)
+}
+
+// A prefetched verdict is logged when a caller first reads it, once, and never for a market no caller was judged on.
+func TestSubstanceGate_PrefetchLogsOnFirstUseOnly(t *testing.T) {
+	rows, pairs := prefetchFixture(t)
+	warns := 0
+	gate := NewSubstanceGate(&setStore{minuteStore: &minuteStore{rows: rows}}, SubstanceGateOptions{Logger: slog.New(countingHandler{warns: &warns})})
+	fixedClock(gate, time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC))
+	gate.Prefetch(context.Background(), pairs)
+	if warns != 0 {
+		t.Fatalf("prefetch logged %d withholdings before any caller read a verdict", warns)
+	}
+	thin := pairs[3] // TOKB/native: three minutes of market
+	for range 3 {
+		if v := gate.Measure(context.Background(), thin.Base, thin.Quote); v.Allowed {
+			t.Fatal("fixture: the thin pair cleared")
+		}
+	}
+	if warns != 1 {
+		t.Errorf("%d withholding logs for one refused pair read three times; want 1", warns)
+	}
+}
+
+// A verdict Measure cached while the set statement ran is not replaced by the prefetch's older one.
+func TestSubstanceGate_PrefetchKeepsANewerMeasure(t *testing.T) {
+	rows, pairs := prefetchFixture(t)
+	store := &racingStore{setStore: &setStore{minuteStore: &minuteStore{rows: rows}}}
+	gate := NewSubstanceGate(store, SubstanceGateOptions{})
+	now := fixedClock(gate, time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC))
+	store.during = func() {
+		*now = now.Add(time.Second)
+		gate.Measure(context.Background(), pairs[0].Base, pairs[0].Quote)
+	}
+	gate.Prefetch(context.Background(), pairs[:2])
+	want := now.Add(substanceCacheTTL)
+	if got := gate.cache[pairCacheKey(pairs[0].Base, pairs[0].Quote)].expires; !got.Equal(want) {
+		t.Errorf("the pair measured during the prefetch expires %v, want the newer measurement's %v", got, want)
+	}
+	if got := gate.cache[pairCacheKey(pairs[1].Base, pairs[1].Quote)].expires; !got.Equal(want.Add(-time.Second)) {
+		t.Errorf("the other pair expires %v, want the prefetch instant's TTL", got)
+	}
+}
+
+type racingStore struct {
+	*setStore
+	during func()
+}
+
+func (s *racingStore) PairMarketSubstanceSet(
+	ctx context.Context, reads []timescale.SubstanceRead, window time.Duration,
+) ([]timescale.KeyResult[timescale.MarketSubstance], error) {
+	out, err := s.setStore.PairMarketSubstanceSet(ctx, reads, window)
+	s.during()
+	return out, err
 }

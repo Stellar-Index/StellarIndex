@@ -90,13 +90,13 @@ func (s *Server) batchPrefetchFills(quote canonical.Asset) []func(context.Contex
 	if p, ok := s.Prices.(latestPricePrefetcher); ok {
 		store = append(store, func(ctx context.Context, reads []readset.PairRead) { p.PrefetchLatestPrices(ctx, unwindowed(reads)) })
 	}
-	// Before the anchors: every row asks the gate, and its verdicts outlive the memo.
-	if p, ok := s.Substance.(substancePrefetcher); ok {
-		store = append(store, func(ctx context.Context, reads []readset.PairRead) { p.Prefetch(ctx, s.batchSubstancePairs(reads)) })
-	}
 	// batchChange24h reads an anchor only for a USD-quoted row, under the row's id or the alias its price was served under.
 	if p, ok := s.Change24h.(change24hPrefetcher); ok && quote.Equal(defaultPriceQuote) {
 		store = append(store, func(ctx context.Context, reads []readset.PairRead) { p.PrefetchUSDPrice24hAgo(ctx, readBases(reads)) })
+	}
+	// Last: its verdicts live in the gate's own cache, not the memo, so it must not delay a fill whose answers expire.
+	if p, ok := s.Substance.(substancePrefetcher); ok {
+		store = append(store, func(ctx context.Context, reads []readset.PairRead) { p.Prefetch(ctx, s.batchSubstancePairs(reads)) })
 	}
 	if len(store) > 0 {
 		out = append(out, func(ctx context.Context, reads []readset.PairRead) {
