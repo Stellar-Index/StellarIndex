@@ -140,18 +140,37 @@ describe('apiGet', () => {
     }
   });
 
-  it('throws when both retries are shed too', async () => {
+  it('throws when the retry is shed too', async () => {
     vi.useFakeTimers();
     try {
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
         .mockResolvedValueOnce(shed('5'))
-        .mockResolvedValueOnce(shed('5'))
         .mockResolvedValueOnce(shed('5'));
       const p = apiGet('/v1/accounts/G/trades');
       const done = expect(p).rejects.toThrow(/^503/);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       await done;
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries at a Retry-After of 8 seconds and not at 9', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(shed('8'))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ok: true }), { status: 200 }),
+        )
+        .mockResolvedValueOnce(shed('9'));
+      const p = apiGet<{ ok: boolean }>('/v1/accounts/G/trades');
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect(p).resolves.toEqual({ ok: true });
+      await expect(apiGet('/v1/accounts/G/trades')).rejects.toThrow(/^503/);
       expect(fetchSpy).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();

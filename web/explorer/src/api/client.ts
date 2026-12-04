@@ -117,10 +117,10 @@ export function buildHeaders(): Record<string, string> {
   return headers;
 }
 
-// The API sheds a cold read it did not start with a 503 + short Retry-After, and answers a spent rate limit with a
-// 429 + Retry-After (busy, retry); a longer hint means an outage or a throttle, where a quick retry cannot help.
+// One retry for a busy answer with a short Retry-After: a 503 (a shed cold read, or a read that ran out of time) or
+// a 429 (the rate-limit window is about to reset). A longer hint means an outage, where a quick retry cannot help.
+// One only: a read that timed out usually times out again, and each attempt is a full-cost query.
 const SHED_RETRY_MAX_S = 8;
-const SHED_RETRIES = 2;
 
 export async function apiGet<T>(
   path: string,
@@ -134,10 +134,10 @@ export async function apiGet<T>(
       signal: timeoutSignal(),
     });
   let res = await get();
-  for (let attempt = 0; attempt < SHED_RETRIES; attempt++) {
-    const busy = res.status === 503 || res.status === 429;
-    const after = busy ? Number(res.headers.get('Retry-After')) : 0;
-    if (!(after > 0 && after <= SHED_RETRY_MAX_S)) break;
+  const busy = res.status === 503 || res.status === 429;
+  const after = busy ? Number(res.headers.get('Retry-After')) : 0;
+  if (after > 0 && after <= SHED_RETRY_MAX_S) {
+    void res.body?.cancel();
     await new Promise((resolve) => setTimeout(resolve, after * 1000));
     res = await get();
   }
