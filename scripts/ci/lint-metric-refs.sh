@@ -144,7 +144,7 @@ self_rel="scripts/ci/lint-metric-refs.sh"
 strip_comments() {
   case "$1" in
     *.go)        perl -0pe 's{("(?:\\.|[^"\\\n])*"|`[^`]*`|\x27(?:\\.|[^\x27\\\n])*\x27)|//[^\n]*|/\*.*?\*/}{defined $1 ? $1 : " "}gse' "$1" ;;
-    *.sh|*.prom) sed -E 's:#.*$::' "$1" ;;
+    *.sh|*.py|*.prom) sed -E 's:#.*$::' "$1" ;;
     *)           cat "$1" ;;
   esac
 }
@@ -158,7 +158,7 @@ is_emitted() {
   while IFS= read -r f; do
     [[ "$f" == "$self_rel" ]] && continue
     grep -qE -e "$re" <(strip_comments "$f") && return 0
-  done < <(grep -rlF --include="*.go" --include="*.sh" --include="*.prom" -e "$tok" "${EMITTER_PATHS[@]}" 2>/dev/null)
+  done < <(grep -rlF --include="*.go" --include="*.sh" --include="*.py" --include="*.prom" -e "$tok" "${EMITTER_PATHS[@]}" 2>/dev/null)
 
   # Inline ansible probes: `#` is the comment marker in the embedded shell bodies too.
   while IFS= read -r f; do
@@ -248,7 +248,7 @@ collect_emitted_tokens() {
     # The self-test's fixture metrics are not emitted by anything.
     [[ "$f" == "$self_rel" || "$f" == "${self_rel%.sh}-test.sh" ]] && continue
     strip_comments "$f" | grep -oE 'stellarindex_[a-zA-Z0-9_]+'
-  done < <(grep -rlE --include="*.go" --include="*.sh" --include="*.prom" \
+  done < <(grep -rlE --include="*.go" --include="*.sh" --include="*.py" --include="*.prom" \
     'stellarindex_' "${EMITTER_PATHS[@]}" 2>/dev/null)
   while IFS= read -r f; do
     [[ "$f" == "$self_rel" ]] && continue

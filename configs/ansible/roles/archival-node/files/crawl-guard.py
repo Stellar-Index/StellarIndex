@@ -145,13 +145,13 @@ def main():
             ok = False
 
     metrics = (
-        ("flagged_networks", "Networks meeting the crawl rule in the last window.", len(flagged)),
-        ("throttled_networks", "Networks with an unexpired automatic throttle entry.", len(active)),
-        ("peak_accounts", "Most distinct accounts requested by one network in the last window.", peak),
-        ("enforcing", "1 when flagged networks are throttled, 0 when only reported.", int(a.mode == "enforce")),
-        ("last_run_unix", "Unix time of the last completed run.", now),
+        ("stellarindex_crawl_guard_flagged_networks", "Networks meeting the crawl rule in the last window.", len(flagged)),
+        ("stellarindex_crawl_guard_throttled_networks", "Networks with an unexpired automatic throttle entry.", len(active)),
+        ("stellarindex_crawl_guard_peak_accounts", "Most distinct accounts requested by one network in the last window.", peak),
+        ("stellarindex_crawl_guard_enforcing", "1 when flagged networks are throttled, 0 when only reported.", int(a.mode == "enforce")),
+        ("stellarindex_crawl_guard_last_run_unix", "Unix time of the last completed run.", now),
     )
-    body = "".join(f"# HELP stellarindex_crawl_guard_{k} {h}\n# TYPE stellarindex_crawl_guard_{k} gauge\nstellarindex_crawl_guard_{k} {v}\n" for k, h, v in metrics)
+    body = "".join(f"# HELP {k} {h}\n# TYPE {k} gauge\n{k} {v}\n" for k, h, v in metrics)
     write_atomic(os.path.join(a.textfile_dir, "crawl_guard.prom"), body)
     return 0 if ok else 1
 

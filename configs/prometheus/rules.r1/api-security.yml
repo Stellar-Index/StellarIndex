@@ -94,7 +94,7 @@ groups:
       # per-network rule still shows here.
       - alert: stellarindex_account_request_flood
         expr: |
-          sum(rate(http_requests_total{job="stellarindex-api",route=~"/v1/accounts/.*"}[10m])) > 3
+          sum(rate(http_requests_total{route=~"/v1/accounts/.*"}[10m])) > 3
         for: 10m
         labels:
           severity: ticket
