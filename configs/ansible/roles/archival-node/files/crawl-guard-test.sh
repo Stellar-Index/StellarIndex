@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Drives the shipped crawl-guard.py against generated journal lines.
+# Run: bash configs/ansible/roles/archival-node/files/crawl-guard-test.sh
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+GUARD="$PWD/crawl-guard.py"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+pass=0
+fail=0
+ok() { echo "ok: $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $1" >&2; fail=$((fail + 1)); }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
+
+NOW=1800000000
+
+# gen <prefix> <addresses> <accounts> [age seconds] [suffix after the account]: one request per account, spread over the addresses.
+gen() {
+  python3 - "$1" "$2" "$3" "${4:-60}" "${5:-}" "$NOW" <<'PY'
+import json, sys
+prefix, addrs, accounts, age, suffix, now = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], int(sys.argv[6])
+for i in range(accounts):
+    ip = prefix + (format(i % addrs + 1, "x") if ":" in prefix else str(i % addrs + 1))
+    msg = {"remote_ip": ip, "path": "/v1/accounts/G" + format(i, "055d") + suffix, "status": 200}
+    print(json.dumps({"__REALTIME_TIMESTAMP": str((now - age) * 1000000), "MESSAGE": json.dumps(msg)}))
+PY
+}
+
+# guard <case> [args...] reads journal lines on stdin; sets RC, and the case's dir holds snippets, metrics and command markers.
+guard() {
+  local c="$WORK/$1"
+  shift
+  mkdir -p "$c/d" "$c/t"
+  python3 "$GUARD" --now "$NOW" --dir "$c/d" --textfile-dir "$c/t" \
+    --validate-cmd "${VALIDATE:-touch $c/validated}" --reload-cmd "touch $c/reloaded" "$@" > "$c/out" 2> "$c/err"
+  RC=$?
+}
+metric() { awk -v m="stellarindex_crawl_guard_$2" '$1 == m { print $2 }' "$WORK/$1/t/crawl_guard.prom"; }
+snippets() { find "$WORK/$1/d" -name 'auto-*.caddy' | wc -l | tr -d ' '; }
+
+CRAWL="$WORK/crawl.jsonl"
+{ gen 11.22.33. 30 300; gen 44.55.66. 1 3; gen 77.88.99. 2 5; } > "$CRAWL"
+
+guard log < "$CRAWL"
+check "log mode flags the crawling network" "$(metric log flagged_networks)" 1
+check "log mode writes no entry" "$(snippets log)" 0
+check "log mode does not reload the proxy" "$([ -e "$WORK/log/reloaded" ] && echo yes || echo no)" no
+check "log mode reports not enforcing" "$(metric log enforcing)" 0
+check "peak accounts is the crawler's" "$(metric log peak_accounts)" 300
+
+guard enforce --mode enforce < "$CRAWL"
+check "enforce writes one entry" "$(snippets enforce)" 1
+check "the entry names the network" "$(grep -c 'client_ip 11.22.33.0/24' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 1
+check "the entry covers account routes only" "$(grep -c 'path /v1/accounts/\*' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 1
+check "enforce validates then reloads" "$([ -e "$WORK/enforce/validated" ] && [ -e "$WORK/enforce/reloaded" ] && echo yes || echo no)" yes
+check "enforce counts the throttled network" "$(metric enforce throttled_networks)" 1
+
+rm -f "$WORK/enforce/reloaded"
+guard enforce --mode enforce < "$CRAWL"
+check "a second run keeps the entry without reloading" "$(snippets enforce)-$([ -e "$WORK/enforce/reloaded" ] && echo yes || echo no)" 1-no
+
+gen 11.22.33. 40 6 > "$WORK/wide.jsonl"
+guard wide --mode enforce < "$WORK/wide.jsonl"
+check "many addresses, few accounts is not flagged" "$(metric wide flagged_networks)-$(snippets wide)" 0-0
+
+gen 11.22.33. 1 900 > "$WORK/single.jsonl"
+guard single --mode enforce < "$WORK/single.jsonl"
+check "one address, many accounts is not flagged" "$(metric single flagged_networks)" 0
+
+gen 11.22.33. 30 300 700 > "$WORK/old.jsonl"
+guard old --mode enforce < "$WORK/old.jsonl"
+check "requests older than the window are ignored" "$(metric old flagged_networks)" 0
+
+gen 11.22.33. 30 300 60 /activity > "$WORK/sub.jsonl"
+guard sub < "$WORK/sub.jsonl"
+check "sub-routes count toward the account" "$(metric sub flagged_networks)" 1
+
+gen 2a01:aaaa:bbbb:2:: 30 300 > "$WORK/v6.jsonl"
+guard v6 --mode enforce < "$WORK/v6.jsonl"
+check "IPv6 groups by /48" "$(grep -c 'client_ip 2a01:aaaa:bbbb::/48' "$WORK"/v6/d/auto-*.caddy)" 1
+
+{ gen 10.0.0. 30 300; gen 127.0.0. 30 300; } > "$WORK/local.jsonl"
+guard local --mode enforce < "$WORK/local.jsonl"
+check "non-global addresses are never flagged" "$(metric local flagged_networks)" 0
+
+{ gen 11.22.33. 30 300; gen 44.55.66. 30 300; } > "$WORK/two.jsonl"
+guard cap --mode enforce --max-auto 1 < "$WORK/two.jsonl"
+check "the entry limit stops a second entry" "$(metric cap flagged_networks)-$(snippets cap)" 2-1
+
+VALIDATE=false guard invalid --mode enforce < "$CRAWL"
+check "a failed validation withdraws the entry and fails" "$RC-$(snippets invalid)-$([ -e "$WORK/invalid/reloaded" ] && echo yes || echo no)" 1-0-no
+
+mkdir -p "$WORK/expire/d"
+printf '# crawl-guard expires=%s cidr=11.22.33.0/24\n' "$((NOW - 1))" > "$WORK/expire/d/auto-11-22-33-0-24.caddy"
+printf '# crawl-guard expires=%s cidr=44.55.66.0/24\n' "$((NOW + 60))" > "$WORK/expire/d/auto-44-55-66-0-24.caddy"
+printf '# kept by hand\n' > "$WORK/expire/d/manual-keep.caddy"
+printf 'no expiry line\n' > "$WORK/expire/d/auto-odd.caddy"
+guard expire < /dev/null
+check "an expired entry is removed, in log mode too" "$([ -e "$WORK/expire/d/auto-11-22-33-0-24.caddy" ] && echo kept || echo gone)" gone
+check "an unexpired entry is kept" "$([ -e "$WORK/expire/d/auto-44-55-66-0-24.caddy" ] && echo kept || echo gone)" kept
+check "a hand-made entry is never touched" "$([ -e "$WORK/expire/d/manual-keep.caddy" ] && echo kept || echo gone)" kept
+check "an entry without an expiry is left alone" "$([ -e "$WORK/expire/d/auto-odd.caddy" ] && echo kept || echo gone)" kept
+check "removing an entry reloads the proxy" "$([ -e "$WORK/expire/reloaded" ] && echo yes || echo no)" yes
+check "empty input still publishes metrics" "$(metric expire last_run_unix)" "$NOW"
+
+echo "crawl-guard-test: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

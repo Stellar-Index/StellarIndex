@@ -73,10 +73,11 @@ adds WAF, edge rate limiting and bot blocking.
 
 1. Set the `api` A record to `136.243.90.96` with the **orange cloud** ON.
 2. **No API-side `trusted_proxy_cidrs` change** (ADR-0025): the trust boundary stays
-   at Caddy. The Caddyfile's global `servers { trusted_proxies static <CF CIDRs>;
-   client_ip_headers CF-Connecting-IP X-Forwarded-For }` block resolves the real
+   at Caddy. Set `caddy_trust_cloudflare_client_ip: true` in the same apply: the
+   Caddyfile's global `servers { trusted_proxies static <CF CIDRs>;
+   client_ip_headers CF-Connecting-IP X-Forwarded-For }` block then resolves the real
    client IP and forwards it as `X-Forwarded-For: {client_ip}`; the API trusts only
-   `127.0.0.1/32`.
+   `127.0.0.1/32`. Leave it false while the record is DNS-only.
 3. Refresh CF's CIDR list quarterly or on a CF notice: `cloudflare_ip_ranges` in
    the archival-node role defaults (Caddy's `trusted_proxies` and the nftables
    origin lock both render from it); see

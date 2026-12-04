@@ -136,7 +136,7 @@ func TestCaddySSETimeoutPinIsNotVacuous(t *testing.T) {
 	mutants := map[string]struct{ from, to string }{
 		"short transport read_timeout": {"flush_interval -1\n", "flush_interval -1\n\t\t\ttransport http {\n\t\t\t\tread_timeout 10s\n\t\t\t}\n"},
 		"stream_timeout":               {"flush_interval -1\n", "flush_interval -1\n\t\t\tstream_timeout 1h\n"},
-		"server write timeout":         {"\tservers {\n", "\tservers {\n\t\ttimeouts {\n\t\t\twrite 5m\n\t\t}\n"},
+		"server write timeout":         {"\temail tls@stellarindex.io\n", "\temail tls@stellarindex.io\n\tservers {\n\t\ttimeouts {\n\t\t\twrite 5m\n\t\t}\n\t}\n"},
 	}
 	for _, path := range caddyfiles {
 		src := readCaddyfile(t, path)

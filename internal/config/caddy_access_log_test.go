@@ -49,8 +49,10 @@ func readCaddyfile(t *testing.T, path string) string {
 
 var caddyCIDRLoop = regexp.MustCompile(`(?s)\{% for \w+ in cloudflare_ip_ranges %\}\n([ \t]*)\{\{ \w+ \}\}.*?\{% endfor %\}\n`)
 
-// readCaddyTemplate reads a Caddyfile for `caddy` to compile, expanding the trusted_proxies loop over
-// cloudflare_ip_ranges from the role defaults as ansible's trim_blocks rendering would.
+var caddyTrustBlock = regexp.MustCompile(`(?s)\{% if caddy_trust_cloudflare_client_ip %\}\n(.*?\n)\{% endif %\}\n`)
+
+// readCaddyTemplate reads a Caddyfile for `caddy` to compile, rendering the trusted_proxies block as the role
+// defaults would: kept or dropped by caddy_trust_cloudflare_client_ip, its loop expanded over cloudflare_ip_ranges.
 func readCaddyTemplate(t *testing.T, path string) string {
 	t.Helper()
 	defaultsPath := filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node", "defaults", "main.yml")
@@ -60,6 +62,7 @@ func readCaddyTemplate(t *testing.T, path string) string {
 	}
 	var defaults struct {
 		CloudflareIPRanges []string `yaml:"cloudflare_ip_ranges"`
+		TrustCloudflare    bool     `yaml:"caddy_trust_cloudflare_client_ip"`
 	}
 	if err := yaml.Unmarshal(raw, &defaults); err != nil {
 		t.Fatalf("parse %s: %v", defaultsPath, err)
@@ -67,7 +70,13 @@ func readCaddyTemplate(t *testing.T, path string) string {
 	if len(defaults.CloudflareIPRanges) == 0 {
 		t.Fatalf("%s: cloudflare_ip_ranges is empty", defaultsPath)
 	}
-	src := caddyCIDRLoop.ReplaceAllStringFunc(readCaddyfile(t, path), func(loop string) string {
+	src := caddyTrustBlock.ReplaceAllStringFunc(readCaddyfile(t, path), func(block string) string {
+		if !defaults.TrustCloudflare {
+			return ""
+		}
+		return caddyTrustBlock.FindStringSubmatch(block)[1]
+	})
+	src = caddyCIDRLoop.ReplaceAllStringFunc(src, func(loop string) string {
 		indent := caddyCIDRLoop.FindStringSubmatch(loop)[1]
 		return indent + strings.Join(defaults.CloudflareIPRanges, " \\\n"+indent) + "\n"
 	})
@@ -563,5 +572,23 @@ func TestHostCaddyfileSitesImportEdge(t *testing.T) {
 		if !strings.Contains(hostBlock(t, src, m[1]), "\timport edge\n") {
 			t.Errorf("site %s does not `import edge`", m[1])
 		}
+	}
+}
+
+// TestCaddyTrustsCloudflareAddressOnlyWhenProxied: a DNS-only origin is reachable from Cloudflare's ranges by any
+// script running there, which names its own client address, so the block must be opt-in and off by default.
+func TestCaddyTrustsCloudflareAddressOnlyWhenProxied(t *testing.T) {
+	for _, path := range caddyfiles {
+		src := readCaddyfile(t, path)
+		outside := caddyTrustBlock.ReplaceAllString(src, "")
+		for _, line := range strings.Split(outside, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "trusted_proxies") || strings.HasPrefix(line, "client_ip_headers") {
+				t.Errorf("%s: %q outside the caddy_trust_cloudflare_client_ip block", path, line)
+			}
+		}
+	}
+	if rendered := readCaddyTemplate(t, caddyfiles[1]); strings.Contains(rendered, "trusted_proxies static") {
+		t.Errorf("%s renders trusted_proxies with the role defaults", caddyfiles[1])
 	}
 }
