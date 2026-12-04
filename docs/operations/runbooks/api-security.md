@@ -63,7 +63,7 @@ If the grant is there, look for Redis refusing writes (`used_memory` against `ma
 **Severity** P3 (ticket).
 **Trigger** `stellarindex_crawl_guard_flagged_networks > 0`. `crawl-guard` (a two-minute timer on the API host) found a network, an IPv4 /24 or IPv6 /48, where at least 20 sources (an IPv4 address or an IPv6 /64) each requested two or more accounts, and at least 200 distinct accounts between them, in ten minutes. Cloudflare's ranges are never counted.
 
-`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network's requests without an API key 429 on `/v1/accounts/*` for six hours (a request carrying `X-API-Key` or `Authorization` goes to the API and its own limits), and reloads Caddy; the alert then clears as the crawl stops reaching the API.
+`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network's requests without an API key 429 on `/v1/accounts/*` for six hours (a request carrying a key the API would read, `Authorization: Bearer <token>` or a non-empty `X-API-Key`, goes to the API and its own limits), and reloads Caddy; the alert then clears as the crawl stops reaching the API.
 
 **Diagnose**
 
@@ -76,7 +76,7 @@ curl -fs http://localhost:9100/metrics | grep stellarindex_crawl_guard_
 **Fix**
 
 1. In `enforce` mode nothing is needed: confirm an `auto-` entry exists for the network and that 5xx and lake load fall.
-2. In `log` mode, throttle by hand if the crawl is hurting other readers: copy the snippet shape from `crawl-guard.py` into `/etc/caddy/throttle.d/manual-<name>.caddy`, run `caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile`, then `systemctl reload caddy`. The guard never touches a file that is not `auto-*.caddy`.
+2. In `log` mode, throttle by hand if the crawl is hurting other readers: copy the snippet shape from `crawl-guard.py` into `/etc/caddy/throttle.d/manual-<name>.caddy`, naming its matcher `@manual_<name>` (an automatic entry for the same network uses `@cg_…`, and a matcher defined twice fails validation), run `caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile`, then `systemctl reload caddy`. The guard never touches a file that is not `auto-*.caddy`.
 3. A wrongly throttled network: first set `crawl_guard_mode: "log"` and re-apply `--tags caddy` (for ten minutes the log window still holds the requests that tripped the rule, so the guard would write the entry again), then delete its `auto-` file; the next run reloads Caddy. Switching to `log` alone does not lift entries already written: they stay until they expire or are deleted.
 
 ## stellarindex_account_request_flood
