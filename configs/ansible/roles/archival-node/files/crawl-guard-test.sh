@@ -139,6 +139,8 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   check "live: Bearer split by a tab is throttled" "$(code -H "$(printf 'Authorization: Bearer\tabc')")" 429
   check "live: an empty X-API-Key is throttled" "$(code -H 'X-API-Key;')" 429
   check "live: a decoy first Authorization before a Bearer one is throttled" "$(code -H 'Authorization: Basic x' -H 'Authorization: Bearer abc')" 429
+  check "live: a Bearer token of only a no-break space is throttled" "$(code -H "$(printf 'Authorization: Bearer \302\240')")" 429
+  check "live: an X-API-Key of only an em space is throttled" "$(code -H "$(printf 'X-API-Key: \342\200\203')")" 429
   check "live: a Bearer token passes" "$(code -H 'Authorization: bearer abc')" 200
   check "live: an X-API-Key passes" "$(code -H 'X-API-Key: abc')" 200
   check "live: a pre-flight passes" "$(code -X OPTIONS)" 200
