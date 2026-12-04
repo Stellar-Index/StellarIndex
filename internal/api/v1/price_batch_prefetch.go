@@ -20,9 +20,6 @@ type (
 	change24hPrefetcher interface {
 		PrefetchUSDPrice24hAgo(context.Context, []canonical.Asset)
 	}
-	substancePrefetcher interface {
-		Prefetch(context.Context, []canonical.Pair)
-	}
 )
 
 const (
@@ -94,10 +91,6 @@ func (s *Server) batchPrefetchFills(quote canonical.Asset) []func(context.Contex
 	if p, ok := s.Change24h.(change24hPrefetcher); ok && quote.Equal(defaultPriceQuote) {
 		store = append(store, func(ctx context.Context, reads []readset.PairRead) { p.PrefetchUSDPrice24hAgo(ctx, readBases(reads)) })
 	}
-	// Last: its verdicts live in the gate's own cache, not the memo, so it must not delay a fill whose answers expire.
-	if p, ok := s.Substance.(substancePrefetcher); ok {
-		store = append(store, func(ctx context.Context, reads []readset.PairRead) { p.Prefetch(ctx, s.batchSubstancePairs(reads)) })
-	}
 	if len(store) > 0 {
 		out = append(out, func(ctx context.Context, reads []readset.PairRead) {
 			for i, fill := range store {
@@ -152,27 +145,6 @@ func appendAliasReads(reads []readset.PairRead, seen map[readset.PairKey]bool, a
 		reads = append(reads, r)
 	}
 	return reads
-}
-
-// batchSubstancePairs is the markets a batch's rows put to the substance gate: each read's own pair (the served market's
-// verdict) and, per on-chain base, the books [pricingguard.AssetSubstanceVerdict] walks for a fallback-served row.
-func (s *Server) batchSubstancePairs(reads []readset.PairRead) []canonical.Pair {
-	books := append([]canonical.Asset{canonical.NativeAsset(), defaultPriceQuote}, s.USDPeggedClassics...)
-	pairs := make([]canonical.Pair, 0, len(reads))
-	for _, r := range reads {
-		pairs = append(pairs, canonical.Pair{Base: r.Base, Quote: r.Quote})
-	}
-	for _, base := range readBases(reads) {
-		if base.Type != canonical.AssetClassic && base.Type != canonical.AssetSoroban {
-			continue
-		}
-		for _, book := range books {
-			if !base.Equal(book) {
-				pairs = append(pairs, canonical.Pair{Base: base, Quote: book})
-			}
-		}
-	}
-	return pairs
 }
 
 // readBases is each distinct base spelling of reads, in order.

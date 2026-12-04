@@ -8,6 +8,10 @@ import (
 
 // A pair read empty stays known-empty for the TTL and no longer, and a full cache starts over rather than grow.
 func TestOlderTradesEmpty_HoldsForTheTTLAndIsBounded(t *testing.T) {
+	// Long enough to span the explorer build that follows the restart warm, short enough to bound how long a backfill stays unseen.
+	if olderTradesEmptyTTL < 10*time.Minute || olderTradesEmptyTTL > 15*time.Minute {
+		t.Errorf("older-range emptiness is kept for %v; want 10 to 15 minutes", olderTradesEmptyTTL)
+	}
 	s := &Store{}
 	if s.olderTradesKnownEmpty("a") {
 		t.Fatal("an unread pair is known empty")

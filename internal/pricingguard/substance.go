@@ -33,11 +33,6 @@ type MarketSubstanceReader interface {
 	PairMarketSubstance(ctx context.Context, bases, quotes []canonical.Asset, window time.Duration) (timescale.MarketSubstance, error)
 }
 
-// MarketSubstanceSetReader is the optional one-statement form of [MarketSubstanceReader] behind [SubstanceGate.Prefetch].
-type MarketSubstanceSetReader interface {
-	PairMarketSubstanceSet(ctx context.Context, reads []timescale.SubstanceRead, window time.Duration) ([]timescale.KeyResult[timescale.MarketSubstance], error)
-}
-
 // MarketSubstanceAtReader is the storage seam for the POINT-IN-TIME question ([SubstanceGate.AllowedAt]): the same three legs, measured over the window ending at `asOf` at the named grain.
 type MarketSubstanceAtReader interface {
 	PairMarketSubstanceAt(ctx context.Context, bases, quotes []canonical.Asset, asOf time.Time, window time.Duration, g timescale.HistoryGranularity) (timescale.MarketSubstance, error)
@@ -128,9 +123,6 @@ type substanceVerdict struct {
 	floor    SubstanceFloor
 	evidence SubstanceEvidence
 	expires  time.Time
-	// unlogged marks a prefetched verdict no caller has read yet: its transition is logged on first use, so the log names only
-	// markets a request was judged on.
-	unlogged bool
 }
 
 // verdict returns the cached entry as a [SubstanceVerdict]; the evidence
@@ -427,15 +419,7 @@ func (g *SubstanceGate) Measure(ctx context.Context, base, quote canonical.Asset
 	now := g.clock()
 	g.mu.Lock()
 	if prior, ok := g.cache[key]; ok && now.Before(prior.expires) {
-		if !prior.unlogged {
-			g.mu.Unlock()
-			return prior.verdict()
-		}
-		prior.unlogged = false
-		g.cache[key] = prior
-		priorAllowed, hadPrior := g.noteLogged(key, prior.allowed)
 		g.mu.Unlock()
-		g.logTransition(base, quote, prior.allowed, prior.floor, hadPrior, priorAllowed)
 		return prior.verdict()
 	}
 	g.mu.Unlock()
@@ -448,89 +432,18 @@ func (g *SubstanceGate) Measure(ctx context.Context, base, quote canonical.Asset
 		// Not cached, so the next request re-measures.
 		return SubstanceVerdict{}
 	}
-	g.remember(key, base, quote, &entry, now)
-	return entry.verdict()
-}
-
-// remember caches a live verdict measured at now for [substanceCacheTTL] and logs a transition.
-func (g *SubstanceGate) remember(key string, base, quote canonical.Asset, entry *substanceVerdict, now time.Time) {
 	entry.expires = now.Add(substanceCacheTTL)
 	g.mu.Lock()
 	g.cache = sweepOrReset(g.cache, now)
-	g.cache[key] = *entry
-	priorAllowed, hadPrior := g.noteLogged(key, entry.allowed)
-	g.mu.Unlock()
-	g.logTransition(base, quote, entry.allowed, entry.floor, hadPrior, priorAllowed)
-}
-
-// noteLogged records allowed as key's last logged verdict and returns the one before; g.mu must be held.
-func (g *SubstanceGate) noteLogged(key string, allowed bool) (priorAllowed, hadPrior bool) {
-	priorAllowed, hadPrior = g.logged[key]
+	g.cache[key] = entry
+	priorAllowed, hadPrior := g.logged[key]
 	if len(g.logged) >= substanceLoggedMax {
 		g.logged = make(map[string]bool)
 	}
-	g.logged[key] = allowed
-	return priorAllowed, hadPrior
-}
-
-// unmeasured is the distinct gated pairs of pairs with no live verdict at now, each with its alias-union read.
-func (g *SubstanceGate) unmeasured(pairs []canonical.Pair, now time.Time) (todo []canonical.Pair, reads []timescale.SubstanceRead) {
-	seen := make(map[string]bool, len(pairs))
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, p := range pairs {
-		key := pairCacheKey(p.Base, p.Quote)
-		if seen[key] || !SubstanceGated(p.Base, p.Quote) {
-			continue
-		}
-		seen[key] = true
-		if prior, ok := g.cache[key]; ok && now.Before(prior.expires) {
-			continue
-		}
-		todo = append(todo, p)
-		reads = append(reads, timescale.SubstanceRead{Bases: canonical.AssetAliases(p.Base), Quotes: canonical.AssetAliases(p.Quote)})
-	}
-	return todo, reads
-}
-
-// Prefetch measures, in one statement, every gated pair that has no live verdict and caches each exactly as
-// [SubstanceGate.Measure] would have at this instant, its transition logged when a caller first reads it. It decides nothing: a pair it does not fill (a store without the set
-// form, a failed read, a rejected key) is measured by its own Measure as before.
-func (g *SubstanceGate) Prefetch(ctx context.Context, pairs []canonical.Pair) {
-	if g == nil {
-		return
-	}
-	set, ok := g.store.(MarketSubstanceSetReader)
-	if !ok {
-		return
-	}
-	now := g.clock()
-	todo, reads := g.unmeasured(pairs, now)
-	if len(todo) == 0 {
-		return
-	}
-	res, err := set.PairMarketSubstanceSet(ctx, reads, g.policy.Window)
-	if err != nil || len(res) != len(todo) {
-		if g.logger != nil && ctx.Err() == nil {
-			g.logger.Warn("substance gate: set measurement failed — pairs fall back to single reads", "pairs", len(todo), "err", err)
-		}
-		return
-	}
-	for i, p := range todo {
-		if res[i].Err != nil {
-			continue
-		}
-		entry := substanceVerdictOf(res[i].Value, p.Base, p.Quote, g.policy, now, now)
-		entry.expires, entry.unlogged = now.Add(substanceCacheTTL), true
-		key := pairCacheKey(p.Base, p.Quote)
-		g.mu.Lock()
-		// A verdict a Measure cached while the statement ran is at least as new.
-		if prior, ok := g.cache[key]; !ok || !now.Before(prior.expires) {
-			g.cache = sweepOrReset(g.cache, now)
-			g.cache[key] = entry
-		}
-		g.mu.Unlock()
-	}
+	g.logged[key] = entry.allowed
+	g.mu.Unlock()
+	g.logTransition(base, quote, entry.allowed, entry.floor, hadPrior, priorAllowed)
+	return entry.verdict()
 }
 
 // sweepOrReset makes room in a full verdict cache: expired entries go first, so a burst of cold
@@ -581,13 +494,6 @@ func (g *SubstanceGate) measureUnion(
 		}
 		return substanceVerdict{}, false
 	}
-	return substanceVerdictOf(sub, base, quote, policy, measuredAt, windowEnd), true
-}
-
-// substanceVerdictOf judges one alias-union measurement against policy; the expiry is unset.
-func substanceVerdictOf(
-	sub timescale.MarketSubstance, base, quote canonical.Asset, policy SubstancePolicy, measuredAt, windowEnd time.Time,
-) substanceVerdict {
 	vol, ok := new(big.Rat).SetString(sub.VolumeUSD)
 	if !ok {
 		// An unparsable volume verifies nothing, so it fails the volume leg.
@@ -603,7 +509,7 @@ func substanceVerdictOf(
 			VolumeUSD: sub.VolumeUSD, Buckets: sub.Buckets, ValuedBuckets: sub.ValuedBuckets,
 			SpanSeconds: sub.SpanSeconds, Policy: policy, Floor: floor,
 		},
-	}
+	}, true
 }
 
 // hourGrainPolicy is the floor for legs counted at HOUR grain ([SubstanceGate.AllowedAt]): the strictest floor that never refuses a
