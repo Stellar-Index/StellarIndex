@@ -9,6 +9,7 @@ Only auto-*.caddy files are managed; anything else in --dir is left alone.
 """
 import argparse
 import collections
+import hashlib
 import ipaddress
 import json
 import os
@@ -27,8 +28,11 @@ SNIPPET = """# crawl-guard expires={expires} cidr={cidr}
 	path /v1/accounts/*
 }}
 handle @{name} {{
-	header Retry-After "600"
-	respond "Too many requests" 429
+	header Retry-After "3600"
+	header Content-Type "application/problem+json"
+	header Cache-Control "no-store"
+	header Access-Control-Allow-Origin "*"
+	respond `{{"type":"https://api.stellarindex.io/errors/rate-limited","title":"Rate limit exceeded","status":429,"detail":"Account routes are temporarily limited for this network"}}` 429
 }}
 """
 
@@ -77,6 +81,24 @@ def write_atomic(path, text):
         f.write(text)
     os.chmod(tmp, 0o644)
     os.replace(tmp, path)
+
+
+def entries_digest(directory):
+    """Digest of every snippet Caddy imports from the directory; empty when there is none."""
+    digest = hashlib.sha256()
+    names = sorted(n for n in os.listdir(directory) if n.endswith(".caddy")) if os.path.isdir(directory) else []
+    for name in names:
+        with open(os.path.join(directory, name), "rb") as f:
+            digest.update(name.encode() + b"\0" + f.read() + b"\0")
+    return digest.hexdigest() if names else ""
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 def run(cmd):
@@ -132,8 +154,11 @@ def main():
         active[path] = now + a.ttl
         added.append(path)
 
+    # Reload whenever the snippets differ from what Caddy last loaded, not only when this run changed them: a reload
+    # that failed must be retried, or the proxy and the directory disagree until something else reloads it.
+    loaded = os.path.join(a.dir, ".loaded")
     ok = True
-    if added or removed:
+    if entries_digest(a.dir) != read_text(loaded):
         if not run(a.validate_cmd):
             for path in added:
                 os.remove(path)
@@ -141,19 +166,23 @@ def main():
             print("crawl-guard: proxy config did not validate; new entries withdrawn, proxy not reloaded", file=sys.stderr)
             ok = False
         elif not run(a.reload_cmd):
-            print("crawl-guard: proxy reload failed", file=sys.stderr)
+            print("crawl-guard: proxy reload failed; retrying next run", file=sys.stderr)
             ok = False
+        else:
+            write_atomic(loaded, entries_digest(a.dir))
+    if not ok:
+        return 1  # metrics stay as the last good run wrote them, so the stale alert sees a failing guard
 
     metrics = (
         ("stellarindex_crawl_guard_flagged_networks", "Networks meeting the crawl rule in the last window.", len(flagged)),
         ("stellarindex_crawl_guard_throttled_networks", "Networks with an unexpired automatic throttle entry.", len(active)),
         ("stellarindex_crawl_guard_peak_accounts", "Most distinct accounts requested by one network in the last window.", peak),
         ("stellarindex_crawl_guard_enforcing", "1 when flagged networks are throttled, 0 when only reported.", int(a.mode == "enforce")),
-        ("stellarindex_crawl_guard_last_run_unix", "Unix time of the last completed run.", now),
+        ("stellarindex_crawl_guard_last_run_unix", "Unix time of the last run that left the proxy in step.", now),
     )
     body = "".join(f"# HELP {k} {h}\n# TYPE {k} gauge\n{k} {v}\n" for k, h, v in metrics)
     write_atomic(os.path.join(a.textfile_dir, "crawl_guard.prom"), body)
-    return 0 if ok else 1
+    return 0
 
 
 if __name__ == "__main__":

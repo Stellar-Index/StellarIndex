@@ -77,7 +77,7 @@ curl -fs http://localhost:9100/metrics | grep stellarindex_crawl_guard_
 
 1. In `enforce` mode nothing is needed: confirm an `auto-` entry exists for the network and that 5xx and lake load fall.
 2. In `log` mode, throttle by hand if the crawl is hurting other readers: copy the snippet shape from `crawl-guard.py` into `/etc/caddy/throttle.d/manual-<name>.caddy`, run `caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile`, then `systemctl reload caddy`. The guard never touches a file that is not `auto-*.caddy`.
-3. A wrongly throttled network: delete its `auto-` file and reload Caddy. If it would be flagged again, set `crawl_guard_mode: "log"` and re-apply `--tags caddy`.
+3. A wrongly throttled network: first set `crawl_guard_mode: "log"` and re-apply `--tags caddy` (for ten minutes the log window still holds the requests that tripped the rule, so the guard would write the entry again), then delete its `auto-` file; the next run reloads Caddy. Switching to `log` alone does not lift entries already written: they stay until they expire or are deleted.
 
 ## stellarindex_account_request_flood
 
@@ -112,7 +112,7 @@ systemctl status crawl-guard.timer crawl-guard.service --no-pager -n 20
 
 **Fix**
 
-1. A failed run names its cause on stderr: a Caddy config that does not validate (a hand-made file in `/etc/caddy/throttle.d/` is the usual cause), or a failed reload.
+1. A run that fails to validate or reload publishes no metrics, so this alert covers a failing guard as well as a stopped one, and each run retries the reload. A failed run names its cause on stderr: a Caddy config that does not validate (a hand-made file in `/etc/caddy/throttle.d/` is the usual cause), or a failed reload.
 2. Re-apply `--tags caddy` if the timer or script is missing.
 
 ## Operator-issued API keys

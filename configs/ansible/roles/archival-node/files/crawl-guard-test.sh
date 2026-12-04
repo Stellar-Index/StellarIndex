@@ -32,7 +32,7 @@ guard() {
   shift
   mkdir -p "$c/d" "$c/t"
   python3 "$GUARD" --now "$NOW" --dir "$c/d" --textfile-dir "$c/t" \
-    --validate-cmd "${VALIDATE:-touch $c/validated}" --reload-cmd "touch $c/reloaded" "$@" > "$c/out" 2> "$c/err"
+    --validate-cmd "${VALIDATE:-touch $c/validated}" --reload-cmd "${RELOAD:-touch $c/reloaded}" "$@" > "$c/out" 2> "$c/err"
   RC=$?
 }
 metric() { awk -v m="stellarindex_crawl_guard_$2" '$1 == m { print $2 }' "$WORK/$1/t/crawl_guard.prom"; }
@@ -86,6 +86,21 @@ check "non-global addresses are never flagged" "$(metric local flagged_networks)
 { gen 11.22.33. 30 300; gen 44.55.66. 30 300; } > "$WORK/two.jsonl"
 guard cap --mode enforce --max-auto 1 < "$WORK/two.jsonl"
 check "the entry limit stops a second entry" "$(metric cap flagged_networks)-$(snippets cap)" 2-1
+
+RELOAD=false guard retry --mode enforce < "$CRAWL"
+check "a failed reload fails the run and publishes no metrics" "$RC-$([ -e "$WORK/retry/t/crawl_guard.prom" ] && echo yes || echo no)" 1-no
+guard retry --mode enforce < "$CRAWL"
+check "the next run retries the reload" "$RC-$(snippets retry)-$([ -e "$WORK/retry/reloaded" ] && echo yes || echo no)" 0-1-yes
+
+mkdir -p "$WORK/unexpire/d"
+printf '# crawl-guard expires=%s cidr=11.22.33.0/24\n' "$((NOW - 1))" > "$WORK/unexpire/d/auto-11-22-33-0-24.caddy"
+printf loaded-with-the-entry > "$WORK/unexpire/d/.loaded"
+RELOAD=false guard unexpire < /dev/null
+guard unexpire < /dev/null
+check "a removal whose reload failed is reloaded on the next run" "$RC-$(snippets unexpire)-$([ -e "$WORK/unexpire/reloaded" ] && echo yes || echo no)" 0-0-yes
+
+check "the entry answers in the API's problem format, readable cross-origin" \
+  "$(grep -c 'application/problem+json\|Access-Control-Allow-Origin\|errors/rate-limited' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 3
 
 VALIDATE=false guard invalid --mode enforce < "$CRAWL"
 check "a failed validation withdraws the entry and fails" "$RC-$(snippets invalid)-$([ -e "$WORK/invalid/reloaded" ] && echo yes || echo no)" 1-0-no

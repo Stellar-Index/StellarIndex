@@ -2316,7 +2316,7 @@ Gauge, no label. `1` when flagged networks are throttled, `0` when they are only
 
 ### `stellarindex_crawl_guard_last_run_unix`
 
-Gauge, no label. Unix time of the last completed run.
+Gauge, no label. Unix time of the last run that left the proxy in step with the throttle entries; a run whose validate or reload fails publishes nothing.
 
 ## Per-process memory-mapping headroom (textfile collector, ansible-managed)
 
