@@ -20,6 +20,15 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.160.4] - 2026-12-04
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **api:** a `/v1/price/batch` read of many dormant pairs no longer takes 1.3-2.0 s. The store remembers for 15 minutes (was one) that a pair has no trades older than the recent window, and the restart warm asks the explorer build's price batches once. A dormant pair whose older trades are backfilled reads as having no last trade for up to 15 minutes (#4574).
+- **ci:** the container pre-push check runs on a Linux amd64 Docker host (#4573).
+
 ## [v0.160.3] - 2026-12-03
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -57,22 +66,4 @@ Tested against Stellar protocol 30. No migrations; the schema version stays at 2
 ### Fixed
 
 - **explorer:** on `/network`, each protocol upgrade is a dated rule with a short label placed on its own day, close labels step onto a second row, and no label is clipped by the pane edge. The three network charts use compact axis numbers.
-
-## [v0.159.0] - 2026-12-02
-
-Tested against Stellar protocol 27. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Changed
-
-- **explorer:** `/divergences` shows the Δ% history chart first, with a pair picker in its header listing every pair on the board and its number of reference sources. A failed refresh keeps the last chart and says it could not refresh. Series points are sorted and de-duplicated before they reach the chart.
-- **ci:** the status hostname serves only the status and incident pages; every other path redirects to the same path on the main site. The status build is produced from the explorer deploy's own export, checked for provenance, deployed to a candidate label and smoked before the production label, and the daily crawl fails when it is older than the site.
-
-### Fixed
-
-- **api:** `GET /v1/diagnostics/ingestion` computes each source's `live_lag_seconds` from the close time of the ledger it has processed, read from `ledger_ingest_log`, instead of the newest lake ledger at or before it. The figure never under-states the lag, and the lag and `as_of` are measured against one instant. The status page polls it every 15 s and adds only the snapshot age beyond its normal serving age.
-- **api:** `GET /v1/pools?asset=` first pages in volume order are cut from one cached, indexed listing of every pool instead of one store scan per asset. Requests wait on its single fill, fall back to the per-asset scan when the fill fails, and the listing is warmed first after a restart. Rows, order and flags are unchanged.
-- **api:** `GET /v1/rwa/assets` no longer withholds every contract asset's price when one contract's storage-supply reading cannot complete. Valuation ends early enough to leave the directory gate its budget, each supply read waits at most 2.5 s and is unread for its own row only, and a large contract's first liveness lookup can finish in the background. A failed directory lookup still withholds every row.
-- **monitoring:** `stellarindex_decimals_guard_unconfirmed` tickets an asset whose decimals cannot be derived only when its trailing-24h USD volume reaches the price serve floor, a trade has no USD valuation, or its volume has not been read. Materiality is held for 24 hours. The runbook lists the surfaces that serve an assumed-scale price below the floor without a thin-market flag.
-- **explorer:** the home page's recent trades panel picks the first three on-chain markets, so it no longer waits on markets that have no served trade history.
-- **explorer:** donut charts draw each slice as its own arc, removing the wedge that appeared where small slices met the top of the ring.
 
