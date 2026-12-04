@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the crawl guard every 2 minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/2:20 UTC
+Unit=crawl-guard.service
+
+[Install]
+WantedBy=timers.target

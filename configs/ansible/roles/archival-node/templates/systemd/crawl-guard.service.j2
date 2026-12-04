@@ -1,0 +1,23 @@
+[Unit]
+Description=Stellar Index — crawl guard (throttle a network crawling account routes)
+Documentation=https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_crawl_detected
+StartLimitIntervalSec=1h
+StartLimitBurst=40
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -o pipefail -c 'journalctl -u stellarindex-api --since -11min -o json --no-pager | /usr/local/sbin/crawl-guard --mode {{ crawl_guard_mode }}{% for cidr in cloudflare_ip_ranges %} --exempt {{ cidr }}{% endfor %}'
+User=root
+TimeoutStartSec=90s
+Nice=15
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/etc/caddy/throttle.d /var/lib/node_exporter/textfile_collector
+
+[Install]
+WantedBy=multi-user.target

@@ -196,8 +196,8 @@ rules sit on `absent_over_time`.
 (rule_files `/etc/prometheus/rules.r1/*.yml`, copied from
 `configs/prometheus/rules.r1/`). Caddy: `configs/caddy/Caddyfile.api` ->
 `/etc/caddy/Caddyfile` (`caddy validate`, back up, `mv`, `systemctl reload
-caddy`); `/metrics` must return 404, `/v1/healthz` 200; it sets
-`client_ip_headers CF-Connecting-IP, X-Forwarded-For`.
+caddy`); `/metrics` must return 404, `/v1/healthz` 200. The API hostname is
+DNS-only, so it carries no `trusted_proxies` block (ADR-0025).
 
 ## Evidence timers
 

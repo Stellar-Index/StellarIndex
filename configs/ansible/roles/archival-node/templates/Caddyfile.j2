@@ -59,27 +59,10 @@
 	#   auto_https disable_redirects
 	# but leave it on for production.
 
-	# ─── Real client IP from Cloudflare ────────────────────────────
-	# Without this block, Caddy sees Cloudflare's edge IP as the
-	# immediate peer, propagates that as X-Forwarded-For, and the
-	# API logs every request as if it came from a CF edge POP.
-	# Worse: per-IP rate-limit buckets become per-CF-edge buckets,
-	# so a single CF edge hitting the burst threshold blocks every
-	# customer behind it.
-	#
-	# Fix: trust X-Forwarded-For + CF-Connecting-IP only when the
-	# immediate peer is in Cloudflare's published IP ranges (CF
-	# guarantees these and changes them rarely). The list is
-	# cloudflare_ip_ranges in the role defaults, shared with the
-	# nftables origin lock; refresh it there from
-	# https://www.cloudflare.com/ips-v4 + ips-v6.
-	#
-	# `client_ip_headers` order matters: CF-Connecting-IP first
-	# (canonical for CF-fronted services), then X-Forwarded-For
-	# (defensive fallback if CF-Connecting-IP is ever stripped
-	# upstream). Caddy substitutes {client_ip} with the resolved
-	# value; the API's trusted_proxy_cidrs (still 127.0.0.1/32)
-	# then trusts Caddy's downstream X-Forwarded-For.
+{% if caddy_trust_cloudflare_client_ip %}
+	# Client address from Cloudflare (ADR-0025): a Cloudflare peer names the client, CF-Connecting-IP first.
+	# Only for a hostname Cloudflare proxies. A DNS-only origin is reachable from these ranges by anyone's
+	# script running on Cloudflare, which sets the header itself and so picks its own rate-limit address.
 	servers {
 		trusted_proxies static \
 {% for cidr in cloudflare_ip_ranges %}
@@ -88,6 +71,7 @@
 {% endfor %}
 		client_ip_headers CF-Connecting-IP X-Forwarded-For
 	}
+{% endif %}
 }
 
 # ─── API ──────────────────────────────────────────────────────────
@@ -213,6 +197,9 @@
 		respond @maintenance "Stellar Index is temporarily in maintenance mode. Please check https://status.stellarindex.io for updates." 503 {
 			close
 		}
+
+		# Per-network throttles: auto-*.caddy is written and expired by crawl-guard, anything else by hand.
+		import /etc/caddy/throttle.d/*.caddy
 
 		# ── SSE: stream paths need immediate flushing ───────────────────
 		# Measured on r1 2026-08-03: the API's own :3000 listener streams

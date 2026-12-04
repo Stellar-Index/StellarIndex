@@ -113,3 +113,129 @@ tests:
       - eval_time: 50m
         alertname: stellarindex_apikey_lineage_write_failures
         exp_alerts: []
+
+  - interval: 1m
+    name: a flagged network raises the crawl ticket and a clear run resolves it
+    input_series:
+      - series: 'stellarindex_crawl_guard_flagged_networks{instance="r1:9100",job="node"}'
+        values: '0 0 1 1 1 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: stellarindex_account_crawl_detected
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: stellarindex_account_crawl_detected
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: api
+              instance: r1:9100
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_crawl_detected
+              summary: "A network is crawling account routes from many addresses on r1:9100"
+              description: |
+                crawl-guard counts 1 network(s) whose addresses
+                together requested hundreds of distinct accounts in ten
+                minutes. In enforce mode each is answered 429 on
+                /v1/accounts/* for six hours; in log mode nothing is
+                throttled.
+      - eval_time: 6m
+        alertname: stellarindex_account_crawl_detected
+        exp_alerts: []
+
+  - interval: 1m
+    name: account requests above 3 a second for ten minutes raise the flood ticket; a normal peak and other routes do not
+    input_series:
+      # 240 a minute = 4 a second on account routes.
+      - series: 'http_requests_total{job="stellarindex-api",route="/v1/accounts/{g_strkey}",status="200"}'
+        values: '0+240x40'
+      - series: 'http_requests_total{job="stellarindex-api",route="/v1/assets",status="200"}'
+        values: '0+6000x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: stellarindex_account_request_flood
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: stellarindex_account_request_flood
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: api
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_request_flood
+              summary: "Account routes are taking 4 requests a second"
+              description: |
+                Requests to /v1/accounts/* have run above 3 a second for
+                ten minutes, several times a normal week's peak. Account
+                reads are lake queries, so sustained volume here competes
+                with every other explorer read.
+
+  - interval: 1m
+    name: a normal week's peak of account requests raises nothing
+    input_series:
+      # 30 a minute = 0.5 a second.
+      - series: 'http_requests_total{job="stellarindex-api",route="/v1/accounts/{g_strkey}/activity",status="200"}'
+        values: '0+30x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: stellarindex_account_request_flood
+        exp_alerts: []
+
+  - interval: 1m
+    name: a guard that stops running raises the stale ticket
+    input_series:
+      # Runs every 2 minutes until t=10m, then freezes at 600.
+      - series: 'stellarindex_crawl_guard_last_run_unix{instance="r1:9100",job="node"}'
+        values: '0 0 120 120 240 240 360 360 480 480 600x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: stellarindex_crawl_guard_stale
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: stellarindex_crawl_guard_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: api
+              instance: r1:9100
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_crawl_guard_stale
+              summary: "crawl-guard has not completed a run for 15 minutes"
+              description: |
+                crawl-guard.timer runs every two minutes. While it is
+                stopped or failing no crawl is reported or throttled, and
+                expired throttle entries are not removed.
+
+  - interval: 1m
+    name: a guard that never completed a run raises the stale ticket only where its timer is installed
+    input_series:
+      - series: 'node_systemd_timer_last_trigger_seconds{instance="r1:9100",job="node",name="crawl-guard.timer"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: stellarindex_crawl_guard_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: api
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_crawl_guard_stale
+              summary: "crawl-guard has not completed a run for 15 minutes"
+              description: |
+                crawl-guard.timer runs every two minutes. While it is
+                stopped or failing no crawl is reported or throttled, and
+                expired throttle entries are not removed.
+
+  - interval: 1m
+    name: a host without the guard raises nothing
+    input_series:
+      - series: 'node_systemd_timer_last_trigger_seconds{instance="t1:9100",job="node",name="other.timer"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: stellarindex_crawl_guard_stale
+        exp_alerts: []

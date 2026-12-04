@@ -70,3 +70,62 @@ groups:
             No request fails, but lineage records go unwritten or undeleted.
             Check first that the redis-sentinel role was applied after the
             binary: the ACL must grant ~apikey-lineage:*.
+
+      # Many addresses of one network walking account routes together. In log mode the guard only reports, so the
+      # alert stays up while the crawl lasts; in enforce mode it clears once the throttle starves the crawl.
+      - alert: stellarindex_account_crawl_detected
+        expr: |
+          max by (instance) (stellarindex_crawl_guard_flagged_networks) > 0
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: api
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_crawl_detected
+          summary: "A network is crawling account routes from many addresses on {{ $labels.instance }}"
+          description: |
+            crawl-guard counts {{ $value }} network(s) whose addresses
+            together requested hundreds of distinct accounts in ten
+            minutes. In enforce mode each is answered 429 on
+            /v1/accounts/* for six hours; in log mode nothing is
+            throttled.
+
+      # A week of normal traffic peaks near 0.5 account requests a second; a crawl spread too thin for the guard's
+      # per-network rule still shows here.
+      - alert: stellarindex_account_request_flood
+        expr: |
+          sum(rate(http_requests_total{route=~"/v1/accounts/.*"}[10m])) > 3
+        for: 10m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: api
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_request_flood
+          summary: "Account routes are taking {{ $value | humanize }} requests a second"
+          description: |
+            Requests to /v1/accounts/* have run above 3 a second for
+            ten minutes, several times a normal week's peak. Account
+            reads are lake queries, so sustained volume here competes
+            with every other explorer read.
+
+      # node_exporter re-serves a stale textfile verbatim, so a stopped guard looks like "no crawl".
+      # The absent branch covers a guard that never completed a run, only where its timer is installed.
+      - alert: stellarindex_crawl_guard_stale
+        expr: |
+          time() - max by (instance) (stellarindex_crawl_guard_last_run_unix) > 900
+          or
+          absent_over_time(stellarindex_crawl_guard_last_run_unix[30m])
+            and on() count(node_systemd_timer_last_trigger_seconds{name="crawl-guard.timer"}) > 0
+        for: 10m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: api
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_crawl_guard_stale
+          summary: "crawl-guard has not completed a run for 15 minutes"
+          description: |
+            crawl-guard.timer runs every two minutes. While it is
+            stopped or failing no crawl is reported or throttled, and
+            expired throttle entries are not removed.

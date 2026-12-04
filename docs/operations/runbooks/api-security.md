@@ -11,6 +11,9 @@ Alerts from `configs/prometheus/rules.r1/api-security.yml` (mirror: `deploy/moni
 
 - [`stellarindex_api_cors_wildcard_in_prod`](#stellarindex_api_cors_wildcard_in_prod)
 - [`stellarindex_apikey_lineage_write_failures`](#stellarindex_apikey_lineage_write_failures)
+- [`stellarindex_account_crawl_detected`](#stellarindex_account_crawl_detected)
+- [`stellarindex_account_request_flood`](#stellarindex_account_request_flood)
+- [`stellarindex_crawl_guard_stale`](#stellarindex_crawl_guard_stale)
 
 ## stellarindex_api_cors_wildcard_in_prod
 
@@ -54,6 +57,63 @@ If the grant is there, look for Redis refusing writes (`used_memory` against `ma
 1. Grant missing: apply the `redis-sentinel` role to the host.
 2. Then run `stellarindex-ops apikey-lineage-backfill -config /etc/stellarindex.toml -dry-run` and `-write` as in [Lineage records](#lineage-records-step-2): it creates the records the failed mints and slides missed, and deletes the records and the `apikey-lineage:owner:` sets that failed deletes left (an owner set goes once none of its members has a lineage record or a credential).
 3. Verify: the counter stops increasing and the alert resolves within 90 minutes.
+
+## stellarindex_account_crawl_detected
+
+**Severity** P3 (ticket).
+**Trigger** `stellarindex_crawl_guard_flagged_networks > 0`. `crawl-guard` (a two-minute timer on the API host) found a network, an IPv4 /24 or IPv6 /48, where at least 20 sources (an IPv4 address or an IPv6 /64) each requested two or more accounts, and at least 200 distinct accounts between them, in ten minutes. Cloudflare's ranges are never counted.
+
+`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network's requests without an API key 429 on `/v1/accounts/*` for six hours (a request carrying `X-API-Key` or `Authorization` goes to the API and its own limits), and reloads Caddy; the alert then clears as the crawl stops reaching the API.
+
+**Diagnose**
+
+```sh
+journalctl -u crawl-guard --since -30min --no-pager | grep 'crawl-guard:'   # network, addresses, accounts, action
+ls -l /etc/caddy/throttle.d/                                                # entries in force
+curl -fs http://localhost:9100/metrics | grep stellarindex_crawl_guard_
+```
+
+**Fix**
+
+1. In `enforce` mode nothing is needed: confirm an `auto-` entry exists for the network and that 5xx and lake load fall.
+2. In `log` mode, throttle by hand if the crawl is hurting other readers: copy the snippet shape from `crawl-guard.py` into `/etc/caddy/throttle.d/manual-<name>.caddy`, run `caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile`, then `systemctl reload caddy`. The guard never touches a file that is not `auto-*.caddy`.
+3. A wrongly throttled network: first set `crawl_guard_mode: "log"` and re-apply `--tags caddy` (for ten minutes the log window still holds the requests that tripped the rule, so the guard would write the entry again), then delete its `auto-` file; the next run reloads Caddy. Switching to `log` alone does not lift entries already written: they stay until they expire or are deleted.
+
+## stellarindex_account_request_flood
+
+**Severity** P3 (ticket).
+**Trigger** `sum(rate(http_requests_total{route=~"/v1/accounts/.*"}[10m])) > 3` for 10m. A normal week peaks near 0.5 a second. This is the signal for a crawl spread across too many networks for the per-network rule.
+
+**Diagnose**
+
+```sh
+# Which account routes, and how they are answered
+curl -fs http://localhost:9090/api/v1/query --data-urlencode \
+  'query=sum by (route, status) (rate(http_requests_total{route=~"/v1/accounts/.*"}[10m])) > 0.05'
+journalctl -u crawl-guard --since -30min --no-pager | grep 'crawl-guard:'
+```
+
+**Fix**
+
+1. If `stellarindex_account_crawl_detected` is also firing, follow that section.
+2. Otherwise group the API access log by network and by client string to find the shared trait, and throttle by hand as in step 2 above.
+3. If the traffic is legitimate (a launch, a link from a large site), no action; raise the threshold if it becomes the norm.
+
+## stellarindex_crawl_guard_stale
+
+**Severity** P3 (ticket).
+**Trigger** `time() - stellarindex_crawl_guard_last_run_unix > 900` for 10m. Also fires where `crawl-guard.timer` is installed and the metric has been absent for 30 minutes.
+
+**Diagnose**
+
+```sh
+systemctl status crawl-guard.timer crawl-guard.service --no-pager -n 20
+```
+
+**Fix**
+
+1. A run that fails to validate or reload publishes no metrics, so this alert covers a failing guard as well as a stopped one, and each run retries the reload. A failed run names its cause on stderr: a Caddy config that does not validate (a hand-made file in `/etc/caddy/throttle.d/` is the usual cause), or a failed reload.
+2. Re-apply `--tags caddy` if the timer or script is missing.
 
 ## Operator-issued API keys
 

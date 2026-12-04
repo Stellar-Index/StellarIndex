@@ -2294,6 +2294,30 @@ Gauge. Unix time the job last completed in any mode (`rotate`, `now`, `metrics`)
 
 Gauge, label `pool`. Written to `zfs_snapshot_error.prom` (value `1`) when a run could not read free space; the job then refuses to prune or snapshot (fail-closed). Alert: `stellarindex_zfs_snapshot_pool_free_unreadable`.
 
+## Crawl guard (textfile collector, ansible-managed)
+
+Emitted by `configs/ansible/roles/archival-node/files/crawl-guard.py` into `crawl_guard.prom` every 2 minutes. NOT Go-declared, so not covered by §3 of `scripts/ci/lint-docs.sh`.
+
+### `stellarindex_crawl_guard_flagged_networks`
+
+Gauge, no label. Networks (IPv4 /24, IPv6 /48) whose addresses together met the crawl rule on account routes in the last ten minutes.
+
+### `stellarindex_crawl_guard_throttled_networks`
+
+Gauge, no label. Networks with an unexpired `auto-*.caddy` throttle entry.
+
+### `stellarindex_crawl_guard_peak_accounts`
+
+Gauge, no label. The most distinct accounts one network requested in the last ten minutes; the headroom under the rule's 200.
+
+### `stellarindex_crawl_guard_enforcing`
+
+Gauge, no label. `1` when flagged networks are throttled, `0` when they are only reported.
+
+### `stellarindex_crawl_guard_last_run_unix`
+
+Gauge, no label. Unix time of the last run that left the proxy in step with the throttle entries; a run whose validate or reload fails publishes nothing.
+
 ## Per-process memory-mapping headroom (textfile collector, ansible-managed)
 
 Emitted by `configs/ansible/roles/archival-node/files/memory-mappings.sh` into `memory_mappings.prom` every 5 minutes. NOT Go-declared, so not covered by §3 of `scripts/ci/lint-docs.sh`.

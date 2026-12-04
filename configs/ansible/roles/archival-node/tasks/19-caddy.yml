@@ -49,6 +49,15 @@
     update_cache: true
   tags: [caddy]
 
+- name: Create the per-network throttle directory the Caddyfile imports
+  ansible.builtin.file:
+    path: /etc/caddy/throttle.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [caddy]
+
 - name: Install the Caddyfile
   ansible.builtin.template:
     src: Caddyfile.j2
@@ -69,4 +78,35 @@
     name: caddy
     enabled: true
     state: started
+  tags: [caddy]
+
+- name: Install the crawl guard
+  ansible.builtin.copy:
+    src: crawl-guard.py
+    dest: /usr/local/sbin/crawl-guard
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [caddy]
+
+- name: Install the crawl guard systemd units
+  ansible.builtin.template:
+    src: "systemd/{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - crawl-guard.service
+    - crawl-guard.timer
+  register: crawl_guard_units
+  tags: [caddy]
+
+- name: Enable + start the crawl guard timer
+  ignore_errors: "{{ ansible_check_mode }}"
+  ansible.builtin.systemd:
+    name: crawl-guard.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ crawl_guard_units is changed }}"
   tags: [caddy]

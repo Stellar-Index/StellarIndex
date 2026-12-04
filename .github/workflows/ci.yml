@@ -1844,6 +1844,7 @@ jobs:
           bash configs/ansible/roles/archival-node/files/galexie-archive-fill_test.sh
           bash configs/ansible/roles/archival-node/files/compute-archive-to_test.sh
           bash configs/ansible/roles/archival-node/files/galexie-append_test.sh
+          bash configs/ansible/roles/archival-node/files/crawl-guard-test.sh
           bash scripts/ops/route-sweep-test.sh
           bash scripts/ops/dns-perimeter-check-test.sh
           bash scripts/ops/reconcile-supply-vs-horizon-test.sh

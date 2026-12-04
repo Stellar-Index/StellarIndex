@@ -1253,6 +1253,14 @@ public_allow_ports_base:
 public_allow_ports_primary_core:
   - { port: 11625, proto: "tcp", comment: "stellar-core SCP peer (Phase 3 validator)" }
 
+# Whether Caddy takes the client address from Cloudflare's headers (ADR-0025).
+# True only on a host whose API hostname Cloudflare proxies.
+caddy_trust_cloudflare_client_ip: false
+
+# crawl-guard: "log" reports a network crawling account routes from many
+# addresses; "enforce" also answers it 429 on those routes for six hours.
+crawl_guard_mode: "log"
+
 # Cloudflare's published edge ranges (https://www.cloudflare.com/ips-v4 +
 # ips-v6). The one copy the role renders: Caddy's trusted_proxies and the
 # nftables origin lock below both read it, so a refresh updates both.
