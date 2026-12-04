@@ -121,7 +121,33 @@ guard unexpire < /dev/null
 check "a removal whose reload failed is reloaded on the next run" "$RC-$(snippets unexpire)-$([ -e "$WORK/unexpire/reloaded" ] && echo yes || echo no)" 0-0-yes
 
 check "the entry leaves keyed requests and pre-flights to the API" \
-  "$(grep -c 'not header X-API-Key \*\|not header Authorization \*\|not method OPTIONS' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 3
+  "$(grep -c 'not vars_regexp {http.request.header.X-API-Key} \|not vars_regexp {http.request.header.Authorization} (?i)^bearer\\x20\|not method OPTIONS' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 3
+
+# With a caddy binary present, serve the entry and prove which requests it answers.
+if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+  PORT=$((20000 + RANDOM % 20000))
+  mkdir -p "$WORK/live"
+  sed 's#client_ip 11.22.33.0/24#client_ip 127.0.0.0/8#' "$WORK/enforce/d/auto-11-22-33-0-24.caddy" > "$WORK/live/entry.caddy"
+  printf '{\n\tadmin off\n\tauto_https off\n}\nhttp://127.0.0.1:%s {\n\troute {\n\t\timport %s\n\t\trespond "upstream" 200\n\t}\n}\n' "$PORT" "$WORK/live/entry.caddy" > "$WORK/live/Caddyfile"
+  caddy run --adapter caddyfile --config "$WORK/live/Caddyfile" >"$WORK/live/log" 2>&1 &
+  CADDY_PID=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.3; done
+  code() { curl -s -o /dev/null -w '%{http_code}' "$@" "http://127.0.0.1:$PORT/v1/accounts/G"; }
+  check "live: no key is throttled" "$(code)" 429
+  check "live: a non-Bearer Authorization is throttled" "$(code -H 'Authorization: Basic eDp4')" 429
+  check "live: Bearer with no token is throttled" "$(code -H 'Authorization: Bearer ')" 429
+  check "live: Bearer split by a tab is throttled" "$(code -H "$(printf 'Authorization: Bearer\tabc')")" 429
+  check "live: an empty X-API-Key is throttled" "$(code -H 'X-API-Key;')" 429
+  check "live: a decoy first Authorization before a Bearer one is throttled" "$(code -H 'Authorization: Basic x' -H 'Authorization: Bearer abc')" 429
+  check "live: a Bearer token passes" "$(code -H 'Authorization: bearer abc')" 200
+  check "live: an X-API-Key passes" "$(code -H 'X-API-Key: abc')" 200
+  check "live: a pre-flight passes" "$(code -X OPTIONS)" 200
+  check "live: another route passes" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/status")" 200
+  kill "$CADDY_PID" 2>/dev/null
+  wait "$CADDY_PID" 2>/dev/null || true
+else
+  echo "skip: live entry checks need caddy and curl"
+fi
 check "the entry answers in the API's problem format, readable cross-origin" \
   "$(grep -c 'application/problem+json\|Access-Control-Allow-Origin\|errors/rate-limited' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 3
 

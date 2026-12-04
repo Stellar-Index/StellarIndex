@@ -23,12 +23,13 @@ import time
 
 ACCOUNT = re.compile(r"^/v1/accounts/([GC][A-Z0-9]{55})(?:/|$)")
 EXPIRES = re.compile(r"^# crawl-guard expires=(\d+) ")
+# A request passes the entry only with a key the API would read: a header that is merely present is served anonymously.
 SNIPPET = """# crawl-guard expires={expires} cidr={cidr}
 @{name} {{
 	client_ip {cidr}
 	path /v1/accounts/*
-	not header X-API-Key *
-	not header Authorization *
+	not vars_regexp {{http.request.header.Authorization}} (?i)^bearer\\x20\\s*[^\\s,]
+	not vars_regexp {{http.request.header.X-API-Key}} ^\\s*[^\\s,]
 	not method OPTIONS
 }}
 handle @{name} {{
