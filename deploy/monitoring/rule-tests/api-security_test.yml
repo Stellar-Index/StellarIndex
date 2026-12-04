@@ -203,8 +203,39 @@ tests:
               instance: r1:9100
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_crawl_guard_stale
-              summary: "crawl-guard has not completed a run on r1:9100 for 15 minutes"
+              summary: "crawl-guard has not completed a run for 15 minutes"
               description: |
                 crawl-guard.timer runs every two minutes. While it is
                 stopped or failing no crawl is reported or throttled, and
                 expired throttle entries are not removed.
+
+  - interval: 1m
+    name: a guard that never completed a run raises the stale ticket only where its timer is installed
+    input_series:
+      - series: 'node_systemd_timer_last_trigger_seconds{instance="r1:9100",job="node",name="crawl-guard.timer"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: stellarindex_crawl_guard_stale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              team: stellarindex
+              component: api
+            exp_annotations:
+              runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_crawl_guard_stale
+              summary: "crawl-guard has not completed a run for 15 minutes"
+              description: |
+                crawl-guard.timer runs every two minutes. While it is
+                stopped or failing no crawl is reported or throttled, and
+                expired throttle entries are not removed.
+
+  - interval: 1m
+    name: a host without the guard raises nothing
+    input_series:
+      - series: 'node_systemd_timer_last_trigger_seconds{instance="t1:9100",job="node",name="other.timer"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: stellarindex_crawl_guard_stale
+        exp_alerts: []

@@ -61,9 +61,9 @@ If the grant is there, look for Redis refusing writes (`used_memory` against `ma
 ## stellarindex_account_crawl_detected
 
 **Severity** P3 (ticket).
-**Trigger** `stellarindex_crawl_guard_flagged_networks > 0`. `crawl-guard` (a two-minute timer on the API host) found a network, an IPv4 /24 or IPv6 /48, where at least 20 addresses requested at least 200 distinct accounts between them in ten minutes.
+**Trigger** `stellarindex_crawl_guard_flagged_networks > 0`. `crawl-guard` (a two-minute timer on the API host) found a network, an IPv4 /24 or IPv6 /48, where at least 20 sources (an IPv4 address or an IPv6 /64) each requested two or more accounts, and at least 200 distinct accounts between them, in ten minutes. Cloudflare's ranges are never counted.
 
-`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network 429 on `/v1/accounts/*` for six hours, and reloads Caddy; the alert then clears as the crawl stops reaching the API.
+`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network's requests without an API key 429 on `/v1/accounts/*` for six hours (a request carrying `X-API-Key` or `Authorization` goes to the API and its own limits), and reloads Caddy; the alert then clears as the crawl stops reaching the API.
 
 **Diagnose**
 
@@ -102,7 +102,7 @@ journalctl -u crawl-guard --since -30min --no-pager | grep 'crawl-guard:'
 ## stellarindex_crawl_guard_stale
 
 **Severity** P3 (ticket).
-**Trigger** `time() - stellarindex_crawl_guard_last_run_unix > 900` for 10m.
+**Trigger** `time() - stellarindex_crawl_guard_last_run_unix > 900` for 10m. Also fires where `crawl-guard.timer` is installed and the metric has been absent for 30 minutes.
 
 **Diagnose**
 

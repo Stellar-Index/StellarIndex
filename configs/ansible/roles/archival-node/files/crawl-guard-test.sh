@@ -20,7 +20,8 @@ gen() {
 import json, sys
 prefix, addrs, accounts, age, suffix, now = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], int(sys.argv[6])
 for i in range(accounts):
-    ip = prefix + (format(i % addrs + 1, "x") if ":" in prefix else str(i % addrs + 1))
+    n = i % addrs + 1
+    ip = prefix + format(n, "x") + "::1" if prefix.endswith("b:") else prefix + (format(n, "x") if ":" in prefix else str(n))
     msg = {"remote_ip": ip, "path": "/v1/accounts/G" + format(i, "055d") + suffix, "status": 200}
     print(json.dumps({"__REALTIME_TIMESTAMP": str((now - age) * 1000000), "MESSAGE": json.dumps(msg)}))
 PY
@@ -75,9 +76,29 @@ gen 11.22.33. 30 300 60 /activity > "$WORK/sub.jsonl"
 guard sub < "$WORK/sub.jsonl"
 check "sub-routes count toward the account" "$(metric sub flagged_networks)" 1
 
-gen 2a01:aaaa:bbbb:2:: 30 300 > "$WORK/v6.jsonl"
+gen 2a01:aaaa:bbbb: 30 300 > "$WORK/v6.jsonl"
 guard v6 --mode enforce < "$WORK/v6.jsonl"
 check "IPv6 groups by /48" "$(grep -c 'client_ip 2a01:aaaa:bbbb::/48' "$WORK"/v6/d/auto-*.caddy)" 1
+
+gen 2a01:aaaa:bbbb:2:: 30 300 > "$WORK/v6one.jsonl"
+guard v6one --mode enforce < "$WORK/v6one.jsonl"
+check "many IPv6 addresses inside one /64 are one source" "$(metric v6one flagged_networks)" 0
+
+{ gen 11.22.33.2 1 900; gen 11.22.33.1 19 1; } > "$WORK/bystanders.jsonl"
+guard bystanders --mode enforce < "$WORK/bystanders.jsonl"
+check "one crawling address among single-account neighbours is not flagged" "$(metric bystanders flagged_networks)" 0
+
+gen 11.22.33. 20 200 > "$WORK/edge.jsonl"
+guard edge < "$WORK/edge.jsonl"
+check "exactly 20 addresses and 200 accounts is flagged" "$(metric edge flagged_networks)" 1
+gen 11.22.33. 19 200 > "$WORK/edge19.jsonl"
+guard edge19 < "$WORK/edge19.jsonl"
+gen 11.22.33. 20 199 > "$WORK/edge199.jsonl"
+guard edge199 < "$WORK/edge199.jsonl"
+check "19 addresses, or 199 accounts, is not" "$(metric edge19 flagged_networks)-$(metric edge199 flagged_networks)" 0-0
+
+guard exempt --mode enforce --exempt 11.22.33.0/24 < "$CRAWL"
+check "an exempt range is never flagged" "$(metric exempt flagged_networks)" 0
 
 { gen 10.0.0. 30 300; gen 127.0.0. 30 300; } > "$WORK/local.jsonl"
 guard local --mode enforce < "$WORK/local.jsonl"
@@ -99,6 +120,8 @@ RELOAD=false guard unexpire < /dev/null
 guard unexpire < /dev/null
 check "a removal whose reload failed is reloaded on the next run" "$RC-$(snippets unexpire)-$([ -e "$WORK/unexpire/reloaded" ] && echo yes || echo no)" 0-0-yes
 
+check "the entry leaves keyed requests and pre-flights to the API" \
+  "$(grep -c 'not header X-API-Key \*\|not header Authorization \*\|not method OPTIONS' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 3
 check "the entry answers in the API's problem format, readable cross-origin" \
   "$(grep -c 'application/problem+json\|Access-Control-Allow-Origin\|errors/rate-limited' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 3
 

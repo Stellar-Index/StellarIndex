@@ -110,9 +110,13 @@ groups:
             with every other explorer read.
 
       # node_exporter re-serves a stale textfile verbatim, so a stopped guard looks like "no crawl".
+      # The absent branch covers a guard that never completed a run, only where its timer is installed.
       - alert: stellarindex_crawl_guard_stale
         expr: |
           time() - max by (instance) (stellarindex_crawl_guard_last_run_unix) > 900
+          or
+          absent_over_time(stellarindex_crawl_guard_last_run_unix[30m])
+            and on() count(node_systemd_timer_last_trigger_seconds{name="crawl-guard.timer"}) > 0
         for: 10m
         labels:
           severity: ticket
@@ -120,7 +124,7 @@ groups:
           component: api
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_crawl_guard_stale
-          summary: "crawl-guard has not completed a run on {{ $labels.instance }} for 15 minutes"
+          summary: "crawl-guard has not completed a run for 15 minutes"
           description: |
             crawl-guard.timer runs every two minutes. While it is
             stopped or failing no crawl is reported or throttled, and

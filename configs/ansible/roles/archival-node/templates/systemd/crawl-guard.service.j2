@@ -6,7 +6,7 @@ StartLimitBurst=40
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -o pipefail -c 'journalctl -u stellarindex-api --since -11min -o json --no-pager | /usr/local/sbin/crawl-guard --mode {{ crawl_guard_mode }}'
+ExecStart=/bin/bash -o pipefail -c 'journalctl -u stellarindex-api --since -11min -o json --no-pager | /usr/local/sbin/crawl-guard --mode {{ crawl_guard_mode }}{% for cidr in cloudflare_ip_ranges %} --exempt {{ cidr }}{% endfor %}'
 User=root
 TimeoutStartSec=90s
 Nice=15

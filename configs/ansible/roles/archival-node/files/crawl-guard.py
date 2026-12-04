@@ -2,10 +2,11 @@
 """Throttle a network that crawls account routes from many addresses at once.
 
 Reads the API unit's journal (journalctl -o json) on stdin. A network (IPv4 /24, IPv6 /48) is
-flagged when, inside the window, at least --min-addrs of its addresses requested at least
---min-accounts distinct accounts between them. In enforce mode each flagged network gets a
-Caddy snippet in --dir answering 429 on /v1/accounts/* until it expires; log mode only reports.
-Only auto-*.caddy files are managed; anything else in --dir is left alone.
+flagged when, inside the window, at least --min-addrs of its sources (an IPv4 address or an IPv6
+/64) each requested at least --min-each accounts and at least --min-accounts between them. In
+enforce mode each flagged network gets a Caddy snippet in --dir answering 429 on /v1/accounts/*
+to requests that carry no API key, until it expires; log mode only reports. Only auto-*.caddy
+files are managed; anything else in --dir is left alone.
 """
 import argparse
 import collections
@@ -26,12 +27,16 @@ SNIPPET = """# crawl-guard expires={expires} cidr={cidr}
 @{name} {{
 	client_ip {cidr}
 	path /v1/accounts/*
+	not header X-API-Key *
+	not header Authorization *
+	not method OPTIONS
 }}
 handle @{name} {{
 	header Retry-After "3600"
 	header Content-Type "application/problem+json"
 	header Cache-Control "no-store"
 	header Access-Control-Allow-Origin "*"
+	header Access-Control-Expose-Headers "Retry-After"
 	respond `{{"type":"https://api.stellarindex.io/errors/rate-limited","title":"Rate limit exceeded","status":429,"detail":"Account routes are temporarily limited for this network"}}` 429
 }}
 """
@@ -41,9 +46,9 @@ def network_of(addr):
     return ipaddress.ip_network(f"{addr}/{24 if addr.version == 4 else 48}", strict=False)
 
 
-def observe(lines, since):
-    """Return {network: (addresses, accounts)} for account requests at or after `since`."""
-    seen = collections.defaultdict(lambda: (set(), set()))
+def observe(lines, since, exempt):
+    """Return {network: {source: accounts}} for account requests at or after `since`; a source is an IPv4 address or an IPv6 /64."""
+    seen = collections.defaultdict(lambda: collections.defaultdict(set))
     for line in lines:
         try:
             entry = json.loads(line)
@@ -56,10 +61,22 @@ def observe(lines, since):
             continue
         if not match or not addr.is_global:
             continue
-        addrs, accounts = seen[network_of(addr)]
-        addrs.add(addr)
-        accounts.add(match.group(1))
+        if any(addr.version == net.version and addr in net for net in exempt):
+            continue
+        source = addr if addr.version == 4 else ipaddress.ip_network(f"{addr}/64", strict=False)
+        seen[network_of(addr)][source].add(match.group(1))
     return seen
+
+
+def crawl_size(sources, min_each):
+    """Sources that each requested at least min_each accounts, and how many accounts those sources requested between them."""
+    accounts = frozenset()
+    crawling = 0
+    for accts in sources.values():
+        if len(accts) >= min_each:
+            crawling += 1
+            accounts |= accts
+    return crawling, len(accounts)
 
 
 def snippet_path(directory, net):
@@ -114,6 +131,8 @@ def main():
     p.add_argument("--window", type=int, default=600)
     p.add_argument("--min-addrs", type=int, default=20)
     p.add_argument("--min-accounts", type=int, default=200)
+    p.add_argument("--min-each", type=int, default=2)
+    p.add_argument("--exempt", action="append", default=[])
     p.add_argument("--ttl", type=int, default=6 * 3600)
     p.add_argument("--max-auto", type=int, default=50)
     p.add_argument("--validate-cmd", default="caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile")
@@ -121,9 +140,10 @@ def main():
     a = p.parse_args()
     now = a.now if a.now is not None else int(time.time())
 
-    seen = observe(sys.stdin, now - a.window)
-    flagged = sorted((n for n, (addrs, accts) in seen.items() if len(addrs) >= a.min_addrs and len(accts) >= a.min_accounts), key=str)
-    peak = max((len(accts) for _, accts in seen.values()), default=0)
+    exempt = [ipaddress.ip_network(c, strict=False) for c in a.exempt]
+    sizes = {net: crawl_size(sources, a.min_each) for net, sources in observe(sys.stdin, now - a.window, exempt).items()}
+    flagged = sorted((n for n, (srcs, accts) in sizes.items() if srcs >= a.min_addrs and accts >= a.min_accounts), key=str)
+    peak = max((accts for _, accts in sizes.values()), default=0)
 
     active, removed, added = {}, [], []
     if os.path.isdir(a.dir):
@@ -141,12 +161,12 @@ def main():
             active[path] = expires
 
     for net in flagged:
-        addrs, accts = seen[net]
+        addrs, accts = sizes[net]
         path = snippet_path(a.dir, net)
         state = "already throttled" if path in active else ("throttling" if a.mode == "enforce" else "would throttle")
         if a.mode == "enforce" and path not in active and len(active) >= a.max_auto:
             state = "NOT throttled: auto entry limit reached"
-        print(f"crawl-guard: {net} {len(addrs)} addresses, {len(accts)} accounts in {a.window}s: {state}")
+        print(f"crawl-guard: {net} {addrs} addresses, {accts} accounts in {a.window}s: {state}")
         if state != "throttling":
             continue
         name = "cg_" + re.sub(r"[^0-9a-f]+", "_", str(net))
