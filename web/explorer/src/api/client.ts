@@ -117,9 +117,10 @@ export function buildHeaders(): Record<string, string> {
   return headers;
 }
 
-// The API sheds a cold read it did not start with a 503 + short Retry-After (busy, retry); a longer
-// hint means a dependency outage, where one quick retry cannot help.
+// The API sheds a cold read it did not start with a 503 + short Retry-After, and answers a spent rate limit with a
+// 429 + Retry-After (busy, retry); a longer hint means an outage or a throttle, where a quick retry cannot help.
 const SHED_RETRY_MAX_S = 8;
+const SHED_RETRIES = 2;
 
 export async function apiGet<T>(
   path: string,
@@ -133,8 +134,10 @@ export async function apiGet<T>(
       signal: timeoutSignal(),
     });
   let res = await get();
-  const after = res.status === 503 ? Number(res.headers.get('Retry-After')) : 0;
-  if (after > 0 && after <= SHED_RETRY_MAX_S) {
+  for (let attempt = 0; attempt < SHED_RETRIES; attempt++) {
+    const busy = res.status === 503 || res.status === 429;
+    const after = busy ? Number(res.headers.get('Retry-After')) : 0;
+    if (!(after > 0 && after <= SHED_RETRY_MAX_S)) break;
     await new Promise((resolve) => setTimeout(resolve, after * 1000));
     res = await get();
   }

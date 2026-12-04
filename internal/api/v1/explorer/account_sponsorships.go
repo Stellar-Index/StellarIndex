@@ -139,7 +139,8 @@ func (h *Handler) AccountSponsorships(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) accountSponsorshipsPage(ctx context.Context, account, direction, side, state string,
 	cur clickhouse.SponsorshipKey, wm uint32, limit int,
 ) (AccountSponsorshipsView, error) {
-	// The four reads are independent; run serially they summed to ~0.5s for the busiest sponsor.
+	// The arrangements page waits for its own side's totals: no event on that side means no arrangement, and the page
+	// read probes every partition of the events table even to return nothing. The other reads are independent.
 	var (
 		arrangements          []clickhouse.SponsorshipArrangement
 		resume                clickhouse.SponsorshipKey
@@ -152,16 +153,23 @@ func (h *Handler) accountSponsorshipsPage(ctx context.Context, account, directio
 		floor, err = h.Reader.EntryHistoryFloor(gctx)
 		return err
 	})
-	h.goSponsorshipRead(g, "arrangements", func() (err error) {
+	paged, other := &sponsoring, &sponsored
+	otherSide := clickhouse.SponsorshipSideSponsored
+	if side == clickhouse.SponsorshipSideSponsored {
+		paged, other, otherSide = &sponsored, &sponsoring, clickhouse.SponsorshipSideSponsor
+	}
+	h.goSponsorshipRead(g, "paged side totals and arrangements", func() (err error) {
+		if *paged, err = h.Reader.SponsorshipTotals(gctx, account, side, wm); err != nil {
+			return err
+		}
+		if paged.Started == 0 && paged.Revoked == 0 && paged.Ended == 0 {
+			return nil
+		}
 		arrangements, resume, err = h.Reader.AccountSponsorships(gctx, account, side, state == sponsorshipStateInForce, cur, wm, limit+1)
 		return err
 	})
-	h.goSponsorshipRead(g, "sponsoring totals", func() (err error) {
-		sponsoring, err = h.Reader.SponsorshipTotals(gctx, account, clickhouse.SponsorshipSideSponsor, wm)
-		return err
-	})
-	h.goSponsorshipRead(g, "sponsored totals", func() (err error) {
-		sponsored, err = h.Reader.SponsorshipTotals(gctx, account, clickhouse.SponsorshipSideSponsored, wm)
+	h.goSponsorshipRead(g, "other side totals", func() (err error) {
+		*other, err = h.Reader.SponsorshipTotals(gctx, account, otherSide, wm)
 		return err
 	})
 	h.goSponsorshipRead(g, "account state", func() (err error) {

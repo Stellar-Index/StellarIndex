@@ -72,6 +72,7 @@ func newSponsorshipsReader(wm uint32) *sponsorshipsReader {
 		},
 		totals: map[string]clickhouse.SponsorshipTotals{
 			clickhouse.SponsorshipSideSponsored: {InForce: 2, InForceReserves: 2, Started: 3, Revoked: 1},
+			clickhouse.SponsorshipSideSponsor:   {Started: 1, Ended: 1},
 		},
 		state: clickhouse.AccountState{Exists: true, NumSponsored: 2, LastModifiedLedger: 150, AsOfLedger: wm},
 	}
@@ -234,9 +235,6 @@ func (r *barrierSponsorshipsReader) barrier() error {
 func (r *barrierSponsorshipsReader) AccountSponsorships(ctx context.Context, account, side string, inForce bool,
 	after clickhouse.SponsorshipKey, wm uint32, limit int,
 ) ([]clickhouse.SponsorshipArrangement, clickhouse.SponsorshipKey, error) {
-	if err := r.barrier(); err != nil {
-		return nil, clickhouse.SponsorshipKey{}, err
-	}
 	return r.sponsorshipsReader.AccountSponsorships(ctx, account, side, inForce, after, wm, limit)
 }
 
@@ -259,7 +257,7 @@ func (r *barrierSponsorshipsReader) AccountStateCached(ctx context.Context, acco
 
 func newBarrierSponsorshipsReader(panicState bool) *barrierSponsorshipsReader {
 	r := &barrierSponsorshipsReader{sponsorshipsReader: newSponsorshipsReader(200), panicState: panicState}
-	r.started.Add(4)
+	r.started.Add(3)
 	return r
 }
 
@@ -271,5 +269,38 @@ func TestAccountSponsorships_ReadsRunConcurrentlyAndAPanicIsA500(t *testing.T) {
 	}
 	if code, _ := callAccountSponsorships(t, newBarrierSponsorshipsReader(true), nil, 25); code != http.StatusInternalServerError {
 		t.Fatalf("panicking read: status = %d, want 500", code)
+	}
+}
+
+// The arrangements read probes every partition of the events table, so a side with no event must not run it; a side
+// whose only events are endings (its starts predate the derive floor) still has arrangements to page.
+func TestAccountSponsorships_PagesArrangementsOnlyWhenTheSideHasEvents(t *testing.T) {
+	for name, tc := range map[string]struct {
+		totals clickhouse.SponsorshipTotals
+		paged  bool
+	}{
+		"no event":     {clickhouse.SponsorshipTotals{}, false},
+		"only started": {clickhouse.SponsorshipTotals{InForce: 1, Started: 1}, true},
+		"only revoked": {clickhouse.SponsorshipTotals{Revoked: 1}, true},
+		"only ended":   {clickhouse.SponsorshipTotals{Ended: 1}, true},
+	} {
+		r := newSponsorshipsReader(200)
+		r.totals = map[string]clickhouse.SponsorshipTotals{
+			clickhouse.SponsorshipSideSponsor:   tc.totals,
+			clickhouse.SponsorshipSideSponsored: {InForce: 2, InForceReserves: 2, Started: 3, Revoked: 1},
+		}
+		code, view := callAccountSponsorships(t, r, url.Values{"direction": {"sponsoring"}}, 25)
+		if code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", name, code)
+		}
+		if paged := r.lastLimit != 0; paged != tc.paged {
+			t.Errorf("%s: arrangements read ran = %v, want %v", name, paged, tc.paged)
+		}
+		if !tc.paged && (len(view.Arrangements) != 0 || view.NextCursor != "") {
+			t.Errorf("%s: %d arrangements, cursor %q, want an empty last page", name, len(view.Arrangements), view.NextCursor)
+		}
+		if view.Totals.Sponsored.InForce != 2 || view.Totals.Sponsoring != SponsorshipTotalsView(tc.totals) {
+			t.Errorf("%s: totals = %+v, want both sides reported", name, view.Totals)
+		}
 	}
 }
