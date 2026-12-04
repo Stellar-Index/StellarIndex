@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -259,8 +260,105 @@ func TestBuildWarmer_WarmsEveryBuildRead(t *testing.T) {
 			t.Errorf("%s asked %d times; the build never reads it", p, f.asked(p))
 		}
 	}
-	if got := len(f.asks); got != len(testBuildReads)+3 {
-		t.Errorf("asked %d distinct paths, want %d reads + 3 listings: %v", got, len(testBuildReads), f.asks)
+	for _, p := range testBuildPriceBatches {
+		if f.asked(p) != 1 {
+			t.Errorf("%s asked %d times, want 1", p, f.asked(p))
+		}
+	}
+	if got := len(f.asks); got != len(testBuildReads)+len(testBuildPriceBatches)+3 {
+		t.Errorf("asked %d distinct paths, want %d reads + %d price batches + 3 listings: %v",
+			got, len(testBuildReads), len(testBuildPriceBatches), f.asks)
+	}
+}
+
+// testBuildPriceBatches is the price batches the build makes over the test listings: the assets against fiat:USD and against
+// native, and each market quote's bases.
+var testBuildPriceBatches = []string{
+	"/v1/price/batch?asset_ids=" + testUSDC + "%2Cnative&quote=fiat%3AUSD",
+	"/v1/price/batch?asset_ids=crypto%3ABTC&quote=fiat%3AUSD",
+	"/v1/price/batch?asset_ids=" + testUSDC + "&quote=native",
+	"/v1/price/batch?asset_ids=native&quote=" + testUSDC,
+}
+
+// The batches follow the build's own: sorted distinct ids in chunks of 100 per quote, without the quote itself or an id the
+// pricing API cannot parse (either would 400 the whole batch).
+func TestBuildWarmPriceBatchPaths_ChunksAsTheBuildDoes(t *testing.T) {
+	var rows buildWarmListing
+	add := func(base, quote string) {
+		rows = append(rows, struct {
+			AssetID         string     `json:"asset_id"`
+			Base            string     `json:"base"`
+			Quote           string     `json:"quote"`
+			Ticker          string     `json:"ticker"`
+			Class           string     `json:"class"`
+			PriceHistory24h []struct{} `json:"price_history_24h"`
+		}{Base: base, Quote: quote})
+	}
+	for i := 249; i >= 0; i-- {
+		add(fmt.Sprintf("T%03d-%s", i, strings.TrimPrefix(testUSDC, "USDC-")), "native")
+	}
+	add("T000-"+strings.TrimPrefix(testUSDC, "USDC-"), "native") // listed twice
+	add("native", "native")
+	add("pool:abc", "native")
+	add("unknown_asset", "native")
+	add("native", testUSDC)
+	paths := buildWarmPriceBatchPaths("marketListing", rows)
+	if len(paths) != 4 {
+		t.Fatalf("%d paths, want 3 chunks of the 250 native-quoted bases and 1 for the other quote: %v", len(paths), paths)
+	}
+	var ids []string
+	for i, p := range paths[1:] {
+		u, err := url.Parse(p)
+		if err != nil || u.Path != "/v1/price/batch" || u.Query().Get("quote") != "native" {
+			t.Fatalf("path %d: %q (%v)", i, p, err)
+		}
+		chunk := strings.Split(u.Query().Get("asset_ids"), ",")
+		if len(chunk) > buildWarmPriceBatchChunk {
+			t.Errorf("chunk %d has %d ids, over the batch cap", i, len(chunk))
+		}
+		ids = append(ids, chunk...)
+	}
+	if len(ids) != 250 || !slices.IsSorted(ids) || slices.Contains(ids, "native") {
+		t.Errorf("%d native-quoted ids (sorted=%v); want the 250 distinct bases, sorted, without the quote", len(ids), slices.IsSorted(ids))
+	}
+	rows[0].AssetID, rows[1].AssetID = "native", testUSDC
+	want := []string{
+		"/v1/price/batch?asset_ids=" + testUSDC + "%2Cnative&quote=fiat%3AUSD",
+		"/v1/price/batch?asset_ids=" + testUSDC + "&quote=native",
+	}
+	if got := buildWarmPriceBatchPaths("assetListing", rows); !slices.Equal(got, want) {
+		t.Errorf("asset listing batches %v, want %v", got, want)
+	}
+	// The chunk size is the explorer's own.
+	src, err := os.ReadFile("../../web/explorer/src/lib/price-batch.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decl := fmt.Sprintf("export const PRICE_BATCH_GET_MAX_IDS = %d;", buildWarmPriceBatchChunk); !strings.Contains(string(src), decl) {
+		t.Errorf("web/explorer/src/lib/price-batch.ts does not declare %q", decl)
+	}
+	if got := buildWarmPriceBatchPaths("currencyListing", rows); len(got) != 0 {
+		t.Errorf("currency listing asked price batches: %v", got)
+	}
+}
+
+// A price batch that never answers leaves the warm's verdict alone.
+func TestBuildWarmer_FailingPriceBatchesDoNotChangeTheVerdict(t *testing.T) {
+	f := &fakeAPI{script: map[string][]any{}}
+	for _, p := range testBuildPriceBatches {
+		f.script[p] = []any{http.StatusServiceUnavailable}
+	}
+	state, logs, _ := runWarm(t, f)
+	if state != v1.BuildWarmDone {
+		t.Fatalf("state %q, want done; log:\n%s", state, logs)
+	}
+	for _, p := range testBuildPriceBatches {
+		if f.asked(p) != 1 {
+			t.Errorf("%s asked %d times, want once and no retry", p, f.asked(p))
+		}
+	}
+	if !strings.Contains(logs, `msg="explorer build warm price batches" paths=4 status="503=4"`) {
+		t.Errorf("price batch outcome not logged:\n%s", logs)
 	}
 }
 

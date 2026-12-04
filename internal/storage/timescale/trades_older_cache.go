@@ -3,10 +3,12 @@ package timescale
 import "time"
 
 // Live writes land inside the recent window, so only a backfill or re-derive can fill [since, recent) after a miss; the TTL bounds how
-// long that stays unseen. A miss there plans every trades chunk in range (~165ms per arm on a fresh connection on r1).
+// long that stays unseen (the pair reads as having no last trade). A miss there plans every trades chunk in range (45-140ms a walk
+// on r1) and a 100-id batch of dormant pairs runs a score of them, so the TTL spans the explorer build that starts minutes after the
+// restart warm asked its batches; the cap holds that build's pairs.
 const (
-	olderTradesEmptyTTL        = time.Minute
-	olderTradesEmptyMaxEntries = 4096
+	olderTradesEmptyTTL        = 15 * time.Minute
+	olderTradesEmptyMaxEntries = 16384
 )
 
 func (s *Store) olderTradesKnownEmpty(key string) bool {
