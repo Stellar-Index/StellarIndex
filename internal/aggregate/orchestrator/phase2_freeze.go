@@ -231,6 +231,40 @@ func (o *Orchestrator) stepFreezeLifecycle(
 	return true
 }
 
+// undecidedFreezeStepBudget bounds the end-of-tick freeze pass; it runs after the tick's own deadline may have fired.
+const undecidedFreezeStepBudget = 5 * time.Second
+
+// stepUndecidedFreezes advances the freeze lifecycle of every window whose closed bucket this tick left undecided (cut before
+// reaching it, or its fetch failed) and whose hold has run out or whose state this process has not loaded yet. A marker expires
+// one grace period after its hold and its absence reads as the operator override, so without this a freeze nobody evaluated
+// would publish its next bucket with no release check. The step is the unscored one an empty bucket takes: it slides the hold in
+// the marker and the durable ladder, so a restart finds the freeze live, and it still honours an operator's removed marker.
+// A window inside its hold is left alone: its marker outlives the hold by construction and an unscored step would cost it
+// the release streak it has earned.
+func (o *Orchestrator) stepUndecidedFreezes(ctx context.Context, now time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, undecidedFreezeStepBudget)
+	defer cancel()
+	bucketEnd := now.Truncate(closedBucket)
+	for _, pair := range o.cfg.Pairs {
+		for _, window := range o.cfg.Windows {
+			stateKey := pair.String() + ":" + window.String()
+			if prior, ok := o.decidedBuckets[stateKey]; ok && prior.end.Equal(bucketEnd) {
+				continue
+			}
+			if st, cached := o.freezeStates[stateKey]; cached && (!st.Active() || now.Before(st.HoldUntil)) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = o.unpricedBucket(ctx, pair, window, now) //nolint:errcheck // unpricedBucket never returns an error
+		}
+	}
+}
+
 // loadFreezeState returns the working lifecycle state for a (pair, window) plus whether the operator force-unfroze it out of band (two
 // cheap Redis reads). A cold key re-hydrates THIS window's ladder from the marker,
 // else every deploy restarts the 2-hour escalation clock; an absent marker is the operator override (window-AGNOSTIC read, pair-scoped

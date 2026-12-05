@@ -1428,3 +1428,120 @@ func TestFreezeLifecycle_OperatorOverrideReachesAKeyWithNoMarker(t *testing.T) {
 		t.Error("an operator override written after the freeze fired did not release it")
 	}
 }
+
+// stall runs ticks one minute apart for d while every fetch fails, so no tick evaluates the frozen window.
+func (f *freezeFixture) stall(t *testing.T, d time.Duration) {
+	t.Helper()
+	f.store.returnErr = errors.New("timescale: statement timeout")
+	for elapsed := time.Duration(0); elapsed < d; elapsed += time.Minute {
+		f.mr.FastForward(time.Minute)
+		f.now = f.now.Add(time.Minute)
+		_ = f.orch.Tick(context.Background())
+	}
+	f.store.returnErr = nil
+}
+
+// heldThroughStall asserts the freeze survived: marker present, held value served, and a still-manipulated bucket refused.
+func (f *freezeFixture) heldThroughStall(t *testing.T, w *freeze.Writer, when string) {
+	t.Helper()
+	if _, present, err := w.LoadState(context.Background(), f.pair.Base, f.pair.Quote); err != nil || !present {
+		t.Fatalf("%s: marker present=%v err=%v, want it alive", when, present, err)
+	}
+	if got := f.served(t); got != lkgFormatted {
+		t.Fatalf("%s: served %q, want the held value %q", when, got, lkgFormatted)
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatalf("%s: the first bucket after the stall released the freeze with no release check", when)
+	}
+	if got := f.served(t); got != lkgFormatted {
+		t.Errorf("%s: served %q after the stall, want the held value %q", when, got, lkgFormatted)
+	}
+}
+
+func firedWiredFreeze(t *testing.T) (*freezeFixture, *freeze.Writer) {
+	t.Helper()
+	f := newWiredFreezeFixture(t)
+	w, ok := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	if !ok {
+		t.Fatal("setup: the wired fixture must use freeze.Writer")
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("setup: freeze did not fire")
+	}
+	return f, w
+}
+
+// stallLongerThanTheHold outlasts the initial hold and its marker grace several times over.
+const stallLongerThanTheHold = freeze.DefaultUncorroboratedInitialHold + 3*cachekeys.FreezeTTL
+
+// A frozen window no tick decides for longer than its hold plus the marker grace must stay frozen, in this process and
+// in one started during or after the stall: the next bucket faces the release check instead of publishing.
+func TestFreezeLifecycle_UndecidedFreezeOutlivesItsHold(t *testing.T) {
+	t.Run("same process", func(t *testing.T) {
+		f, w := firedWiredFreeze(t)
+		lapsed := testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues("lapsed"))
+		f.stall(t, stallLongerThanTheHold)
+		f.heldThroughStall(t, w, "same process")
+		if got := testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues("lapsed")) - lapsed; got != 0 {
+			t.Errorf("lapsed releases = %v, want 0", got)
+		}
+	})
+	t.Run("restart after the stall", func(t *testing.T) {
+		f, w := firedWiredFreeze(t)
+		f.stall(t, stallLongerThanTheHold)
+		f.restart(w)
+		f.heldThroughStall(t, w, "restart after the stall")
+	})
+	t.Run("restart during the stall", func(t *testing.T) {
+		f, w := firedWiredFreeze(t)
+		f.restart(w)
+		f.stall(t, stallLongerThanTheHold)
+		f.heldThroughStall(t, w, "restart during the stall")
+	})
+	t.Run("ticks cut by their deadline", func(t *testing.T) {
+		f, w := firedWiredFreeze(t)
+		f.orch.cfg.TickTimeout = time.Nanosecond
+		for elapsed := time.Duration(0); elapsed < stallLongerThanTheHold; elapsed += time.Minute {
+			f.mr.FastForward(time.Minute)
+			f.now = f.now.Add(time.Minute)
+			_ = f.orch.Tick(context.Background())
+		}
+		f.orch.cfg.TickTimeout = time.Minute
+		f.heldThroughStall(t, w, "ticks cut by their deadline")
+	})
+}
+
+// A window inside its hold is not stepped by the end-of-tick pass: an undecided tick must not cost it the release streak
+// it has earned.
+func TestFreezeLifecycle_UndecidedTickInsideTheHoldLeavesTheLadderAlone(t *testing.T) {
+	f, _ := firedWiredFreeze(t)
+	before := f.state()
+	f.stall(t, 2*time.Minute)
+	if got := f.state(); got != before {
+		t.Errorf("state after two undecided ticks inside the hold = %+v, want it untouched %+v", got, before)
+	}
+}
+
+// An operator's unfreeze issued during a stall still lands: once the hold has run out the end-of-tick pass reads the removed
+// marker as the override, releases the window and does not write the marker back.
+func TestFreezeLifecycle_OperatorUnfreezeLandsDuringAStall(t *testing.T) {
+	f, w := firedWiredFreeze(t)
+	ctx := context.Background()
+	if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
+		t.Fatalf("RecordOverride: %v", err)
+	}
+	if err := w.Clear(ctx, f.pair.Base, f.pair.Quote); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	f.stall(t, stallLongerThanTheHold)
+	if _, present, err := w.LoadState(ctx, f.pair.Base, f.pair.Quote); err != nil || present {
+		t.Fatalf("marker after the operator cleared it: present=%v err=%v, want it left absent", present, err)
+	}
+	if f.state().Active() {
+		t.Error("the operator's unfreeze did not release the window during the stall")
+	}
+}

@@ -596,6 +596,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 		o.refreshDivergenceAll(tickCtx, now)
 	}
 	o.flushHeldDirect(tickCtx)
+	o.stepUndecidedFreezes(ctx, now)
 
 	// The tick's own deadline fired (caller's context still live): the tick is an error but still does end-of-tick accounting, so staleness gauges keep climbing for pairs the cut tick didn't reach.
 	timedOut := ctx.Err() == nil && tickCtx.Err() != nil
