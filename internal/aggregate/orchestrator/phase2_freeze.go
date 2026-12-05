@@ -501,7 +501,7 @@ func (o *Orchestrator) releaseFreeze(
 	delete(o.markerUnwritten, stateKey)
 	o.freezeStates[stateKey] = freeze.State{}
 	if transition == freeze.TransitionOverridden {
-		mode = o.overrideMode(ctx, pair)
+		mode = o.overrideMode(ctx, pair, prev.FiredAt)
 		o.freezeStates[stateKey] = prev.Overridden(o.clock())
 	}
 	obs.AnomalyFreezeReleasedTotal.WithLabelValues(mode).Inc()
@@ -537,9 +537,19 @@ func (o *Orchestrator) releaseFreeze(
 // overrideMode labels a release detected as a missing marker: "operator" when freeze-unfreeze left its tombstone (or the writer cannot
 // say), "lapsed" when marker and ladder expired,
 // so the operator series counts only human force-unfreezes.
-func (o *Orchestrator) overrideMode(ctx context.Context, pair canonical.Pair) string {
+func (o *Orchestrator) overrideMode(ctx context.Context, pair canonical.Pair, firedAt time.Time) string {
 	if o.overrideReader == nil {
 		return "operator"
+	}
+	// The record outlives the freeze it lifted; one older than this freeze is about an earlier one.
+	if o.overrideAt != nil {
+		at, ok, err := o.overrideAt.OverrideRecordedAt(ctx, pair.Base, pair.Quote)
+		if err == nil {
+			if ok && !at.Before(firedAt) {
+				return "operator"
+			}
+			return "lapsed"
+		}
 	}
 	recorded, err := o.overrideReader.OverrideRecorded(ctx, pair.Base, pair.Quote)
 	if err != nil {

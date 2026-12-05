@@ -792,7 +792,7 @@ func (w *Writer) RecordOverride(ctx context.Context, asset, quote canonical.Asse
 	if err != nil {
 		return fmt.Errorf("freeze: marshal override: %w", err)
 	}
-	if err := w.cache.Set(ctx, key.String(), body, cachekeys.FreezeTTL).Err(); err != nil {
+	if err := w.cache.Set(ctx, key.String(), body, cachekeys.FreezeOverrideTTL).Err(); err != nil {
 		return fmt.Errorf("freeze: cache set %s: %w", key, err)
 	}
 	return nil
