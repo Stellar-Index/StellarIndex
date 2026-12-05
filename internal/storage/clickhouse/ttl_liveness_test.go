@@ -178,10 +178,19 @@ func TestTTLHashesExternalTableCarriesEveryHash(t *testing.T) {
 	if len(block.Columns) != 1 || block.Rows() != len(hashes) {
 		t.Fatalf("%d column(s) and %d row(s), want 1 and %d", len(block.Columns), block.Rows(), len(hashes))
 	}
+	zeroTail := 0
 	for i, want := range hashes {
 		if got := block.Columns[0].Row(i, false); got != want {
 			t.Fatalf("row %d = %v, want %s", i, got, want)
 		}
+		if strings.HasSuffix(want, "00") {
+			zeroTail++
+		}
+	}
+	// A hash ending in a zero byte is the case the query's FixedString cast exists for; it must reach the table as all 64 hex
+	// characters. The integration suite checks the server matches it.
+	if zeroTail == 0 {
+		t.Fatal("no fixture hash ends in 0x00; the set no longer covers the padded-key case")
 	}
 }
 
