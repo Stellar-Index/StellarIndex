@@ -2729,7 +2729,7 @@ var APIFreezeLookupFailuresTotal = prometheus.NewCounter(
 	},
 )
 
-// AnomalyFreezeRecoverySweepsTotal counts recovery-worker poll cycles by outcome (ok, partial, error); partial means MarkRecovered is failing for some rows.
+// AnomalyFreezeRecoverySweepsTotal counts recovery-worker poll cycles by outcome (ok, partial, error); partial means some rows were left open because their close could not be decided or did not land.
 var AnomalyFreezeRecoverySweepsTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "stellarindex_anomaly_freeze_recovery_sweeps_total",

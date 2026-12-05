@@ -399,12 +399,13 @@ func TestRecovery_HeldRowLogsInfoOncePerHold(t *testing.T) {
 	}
 }
 
-// TestRecovery_LadderReadFailureClosesOnThePre0119Rule: a ladder read failure must not strand rows; a wrong close is bounded, never closing is not.
-func TestRecovery_LadderReadFailureClosesOnThePre0119Rule(t *testing.T) {
+// A ladder read failure leaves the row open: closing it would delete the record a restart rehydrates a live freeze from.
+// The row closes on a later sweep, once the ladder reads again and no longer holds.
+func TestRecovery_LadderReadFailureLeavesTheRowOpen(t *testing.T) {
 	_, rdb := newRedis(t)
 	asset, quote := nativeUSD(t)
 
-	ladder := &ladderStub{state: escalatedLadder(time.Now().UTC()), err: errors.New("pg blip")}
+	ladder := &ladderStub{err: errors.New("pg blip")}
 	lister := &fakeOpenLister{pairs: []freeze.OpenFreezePair{{Asset: asset, Quote: quote}}}
 	closer := &ladderCloser{ladder: ladder}
 
@@ -413,11 +414,128 @@ func TestRecovery_LadderReadFailureClosesOnThePre0119Rule(t *testing.T) {
 		Ladder:   ladder,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	_ = r.Run(ctx)
+	cancel()
+	if n := closer.callCount(); n != 0 {
+		t.Fatalf("a failing ladder read closed the row %d time(s); want it left open", n)
+	}
+
+	ladder.mu.Lock()
+	ladder.err = nil
+	ladder.mu.Unlock()
+	ctx, cancel = context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 	_ = r.Run(ctx)
-
 	if closer.callCount() == 0 {
-		t.Error("a failing ladder read stranded the open row; want the pre-0119 close")
+		t.Error("the row stayed open after the ladder read recovered with no hold")
+	}
+}
+
+// unheldCloser models the production sink's conditional close: one open row with a durable ladder, closed only when
+// held says no, and absent afterwards.
+type unheldCloser struct {
+	mu     sync.Mutex
+	ladder freeze.State
+	open   bool
+	asked  int
+	// onHeld runs inside the close, before held is asked: the moment a racing writer can still change what it sees.
+	onHeld func()
+}
+
+func (c *unheldCloser) MarkRecovered(context.Context, canonical.Asset, canonical.Asset, string) error {
+	panic("the sweep must use the conditional close when the closer offers one")
+}
+
+func (c *unheldCloser) MarkRecoveredUnlessHeld(_ context.Context, _, _ canonical.Asset, _ string,
+	held func(freeze.State) (bool, error),
+) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.open {
+		return false, freeze.ErrNoOpenRow
+	}
+	c.asked++
+	if c.onHeld != nil {
+		c.onHeld()
+	}
+	isHeld, err := held(c.ladder)
+	if err != nil || isHeld {
+		return false, err
+	}
+	c.open = false
+	return true, nil
+}
+
+func (c *unheldCloser) isOpen() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open
+}
+
+func sweepPairOnce(t *testing.T, rdb freeze.RedisCache, closer freeze.Recoverer, opts freeze.RecoveryOptions) {
+	t.Helper()
+	asset, quote := nativeUSD(t)
+	lister := &fakeOpenLister{pairs: []freeze.OpenFreezePair{{Asset: asset, Quote: quote}}}
+	opts.Interval = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_ = freeze.NewRecovery(rdb, lister, closer, opts).Run(ctx)
+}
+
+// The conditional close judges the ladder the store hands it under its lock, not a ladder read beforehand.
+func TestRecovery_ConditionalCloseJudgesTheLadderItIsHanded(t *testing.T) {
+	now := time.Now().UTC()
+	for name, tc := range map[string]struct {
+		ladder   freeze.State
+		wantOpen bool
+	}{
+		"live hold":          {freeze.State{FiredAt: now.Add(-time.Minute), HoldUntil: now.Add(time.Hour)}, true},
+		"escalated, lapsed":  {freeze.State{FiredAt: now.Add(-3 * time.Hour), HoldUntil: now.Add(-time.Hour), Escalated: true}, true},
+		"lapsed past grace":  {freeze.State{FiredAt: now.Add(-3 * time.Hour), HoldUntil: now.Add(-time.Hour)}, false},
+		"no ladder recorded": {freeze.State{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, rdb := newRedis(t)
+			closer := &unheldCloser{ladder: tc.ladder, open: true}
+			// The stale pre-read says "no ladder": only the handed ladder may decide.
+			sweepPairOnce(t, rdb, closer, freeze.RecoveryOptions{Ladder: &ladderStub{}})
+			if closer.isOpen() != tc.wantOpen {
+				t.Errorf("row open = %v, want %v", closer.isOpen(), tc.wantOpen)
+			}
+		})
+	}
+}
+
+// A marker written between the sweep's read and the close belongs to a freeze that reused the open row: the row stays.
+func TestRecovery_ConditionalCloseKeepsARowMarkedSinceTheSweepRead(t *testing.T) {
+	_, rdb := newRedis(t)
+	asset, quote := nativeUSD(t)
+	closer := &unheldCloser{open: true}
+	closer.onHeld = func() {
+		if err := rdb.Set(context.Background(), cachekeys.Freeze(asset, quote).String(), "{}", time.Minute).Err(); err != nil {
+			t.Errorf("seed marker: %v", err)
+		}
+	}
+	sweepPairOnce(t, rdb, closer, freeze.RecoveryOptions{Ladder: &ladderStub{}})
+	if !closer.isOpen() {
+		t.Error("the sweep closed a row whose marker was written before the close")
+	}
+}
+
+// A marker that cannot be re-read leaves the row open: the answer is unknown, and the next sweep asks again.
+func TestRecovery_ConditionalCloseKeepsTheRowWhenTheMarkerCannotBeReRead(t *testing.T) {
+	mr, rdb := newRedis(t)
+	closer := &unheldCloser{open: true}
+	closer.onHeld = func() { mr.SetError("LOADING redis is loading") }
+	sweepPairOnce(t, rdb, closer, freeze.RecoveryOptions{Ladder: &ladderStub{}})
+	mr.SetError("")
+	if !closer.isOpen() {
+		t.Error("the sweep closed a row while the marker could not be read")
+	}
+	closer.onHeld = nil
+	sweepPairOnce(t, rdb, closer, freeze.RecoveryOptions{Ladder: &ladderStub{}})
+	if closer.isOpen() {
+		t.Error("the row stayed open after the marker read recovered with no marker")
 	}
 }
 

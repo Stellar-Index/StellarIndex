@@ -31,6 +31,18 @@ type Recoverer interface {
 	MarkRecovered(ctx context.Context, asset, quote canonical.Asset, releasedBy string) error
 }
 
+// UnheldRecoverer closes the pair's open row only when held reports false for the row's durable ladder (zero when it has
+// none), with the check and the close serialised against a freeze opening or reusing the row; closed=false means held
+// said true. A reusing freeze is caught by held re-reading the marker, so [Writer] must set the marker before its row writes. With no open row it returns an error wrapping [ErrNoOpenRow]. Optional: a [Recoverer] without it is closed on a
+// separate ladder read.
+type UnheldRecoverer interface {
+	MarkRecoveredUnlessHeld(ctx context.Context, asset, quote canonical.Asset, releasedBy string,
+		held func(ladder State) (bool, error)) (closed bool, err error)
+}
+
+// recoveryCloseTimeout bounds one row's check-and-close, which holds the pair's row lock the price tick also takes.
+const recoveryCloseTimeout = 2 * time.Second
+
 // ErrNoOpenRow reports a close that found the row already closed; the releasing [Writer], the sweep and
 // freeze-unfreeze race to close one row, and the loser has reached the intended end state.
 var ErrNoOpenRow = errors.New("freeze: no open freeze_events row")
@@ -43,6 +55,7 @@ type Recovery struct {
 	cache    RedisCache
 	lister   OpenFreezeLister
 	closer   Recoverer
+	unheld   UnheldRecoverer
 	ladder   LadderStore
 	grace    time.Duration
 	interval time.Duration
@@ -106,7 +119,9 @@ func NewRecovery(
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
+	unheld, _ := closer.(UnheldRecoverer)
 	return &Recovery{
+		unheld:   unheld,
 		cache:    cache,
 		lister:   lister,
 		closer:   closer,
@@ -166,24 +181,28 @@ func (r *Recovery) tick(ctx context.Context) {
 		case errors.Is(err, redis.Nil):
 			// Marker gone is AMBIGUOUS: the freeze ended (close the row) or Redis lost it (leave it, the orchestrator
 			// rehydrates from this row). Ask the durable ladder before destroying the evidence.
-			if r.ladderStillHolds(ctx, p, r.held[key.String()]) {
-				held[key.String()] = true
-				heldByLadder++
-				continue
-			}
-			// Freeze cleared. Close the durable row.
-			err := r.closer.MarkRecovered(ctx, p.Asset, p.Quote, ReleasedBySystemRecovery)
+			outcome, err := r.closeUnlessHeld(ctx, p, r.held[key.String()])
 			if errors.Is(err, ErrNoOpenRow) {
 				r.logger.Debug("freeze row already closed", "asset", p.Asset.String(), "quote", p.Quote.String())
 				continue
 			}
 			if err != nil {
-				r.logger.Warn("MarkRecovered failed",
+				r.logger.Warn("freeze row left open — its close could not be decided or did not land",
 					"asset", p.Asset.String(),
 					"quote", p.Quote.String(),
 					"err", err)
 				errs++
 				continue
+			}
+			switch outcome {
+			case rowHeldByLadder:
+				held[key.String()] = true
+				heldByLadder++
+				continue
+			case rowMarkedAgain:
+				stillFiring++
+				continue
+			case rowClosed:
 			}
 			recovered++
 			obs.AnomalyFreezeRecoveredTotal.Inc()
@@ -213,21 +232,59 @@ func (r *Recovery) tick(ctx context.Context) {
 	obs.AnomalyFreezeRecoverySweepDurationSeconds.WithLabelValues(outcome).Observe(time.Since(start).Seconds())
 }
 
-// ladderStillHolds reports whether the durable ladder says the freeze is still running. Fails
-// toward closing (no store, read error, a non-escalated hold lapsed past grace): a wrong close re-freezes on the
-// next signal, a missed one shows a finished freeze firing forever. Shares [DurableLadderLive] with [Writer.LoadState].
-// announced (the previous sweep already held this pair) drops the hold's log line from INFO to DEBUG.
-func (r *Recovery) ladderStillHolds(ctx context.Context, p OpenFreezePair, announced bool) bool {
-	if r.ladder == nil {
-		return false
+// closeOutcome is what [Recovery.closeUnlessHeld] did with a row whose marker was missing.
+type closeOutcome int
+
+const (
+	rowClosed closeOutcome = iota
+	rowHeldByLadder
+	rowMarkedAgain
+)
+
+// closeUnlessHeld closes p's open row unless its durable ladder still holds or a marker has appeared since the sweep
+// read it. Anything unreadable leaves the row open for the next sweep: a wrong close deletes the record a restart
+// rehydrates a live freeze from, a late close only shows a finished freeze as firing for one more interval.
+func (r *Recovery) closeUnlessHeld(ctx context.Context, p OpenFreezePair, announced bool) (closeOutcome, error) {
+	if r.unheld == nil {
+		if r.ladder != nil {
+			st, ok, err := r.ladder.LoadLadder(ctx, p.Asset, p.Quote)
+			if err != nil {
+				return rowClosed, fmt.Errorf("read durable ladder: %w", err)
+			}
+			if ok && r.ladderHolds(ctx, p, st, announced) {
+				return rowHeldByLadder, nil
+			}
+		}
+		return rowClosed, r.closer.MarkRecovered(ctx, p.Asset, p.Quote, ReleasedBySystemRecovery)
 	}
-	st, ok, err := r.ladder.LoadLadder(ctx, p.Asset, p.Quote)
-	if err != nil {
-		r.logger.Warn("durable ladder read failed during recovery sweep — closing the row on the pre-0119 rule",
-			"asset", p.Asset.String(), "quote", p.Quote.String(), "err", err)
-		return false
-	}
-	if !ok || !DurableLadderLive(st, r.grace, r.clock()) {
+	ctx, cancel := context.WithTimeout(ctx, recoveryCloseTimeout)
+	defer cancel()
+	outcome := rowClosed
+	_, err := r.unheld.MarkRecoveredUnlessHeld(ctx, p.Asset, p.Quote, ReleasedBySystemRecovery,
+		func(st State) (bool, error) {
+			if r.ladder != nil && r.ladderHolds(ctx, p, st, announced) {
+				outcome = rowHeldByLadder
+				return true, nil
+			}
+			// A freeze that marked after the sweep's read owns this row; one that marks after this read finds it closed
+			// and opens its own.
+			err := r.cache.Get(ctx, cachekeys.Freeze(p.Asset, p.Quote).String()).Err()
+			if errors.Is(err, redis.Nil) {
+				return false, nil
+			}
+			if err != nil {
+				return true, fmt.Errorf("re-read marker: %w", err)
+			}
+			outcome = rowMarkedAgain
+			return true, nil
+		})
+	return outcome, err
+}
+
+// ladderHolds reports whether the durable ladder st says the freeze is still running; shares [DurableLadderLive] with
+// [Writer.LoadState]. announced (the previous sweep already held this pair) drops the log line from INFO to DEBUG.
+func (r *Recovery) ladderHolds(ctx context.Context, p OpenFreezePair, st State, announced bool) bool {
+	if !DurableLadderLive(st, r.grace, r.clock()) {
 		return false
 	}
 	level := slog.LevelInfo
