@@ -136,7 +136,7 @@ func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
 	for _, want := range []string{
 		"FROM stellar.ttl_live_until",
 		"argMax(live_until, version)",
-		"key_hash IN (SELECT toFixedString(unhex(arrayJoin({hashes:Array(String)})), 32))",
+		"key_hash IN (SELECT toFixedString(unhex(h), 32) FROM ttl_key_hashes)",
 		"GROUP BY key_hash",
 		"max_threads = 4",
 		"max_memory_usage = 8000000000",
@@ -145,7 +145,8 @@ func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
 			t.Errorf("batch query missing %q:\n%s", want, q)
 		}
 	}
-	for _, banned := range []string{"ledger_entries_current", "entry_xdr", "base64Decode"} {
+	// An inlined key list ({hashes:Array(String)}, arrayJoin) makes the server aggregate every row it reads: 6.6 GiB at 20,000 keys.
+	for _, banned := range []string{"ledger_entries_current", "entry_xdr", "base64Decode", "arrayJoin", "{hashes"} {
 		if strings.Contains(q, banned) {
 			t.Errorf("batch query resurrects the deleted scan path (%q):\n%s", banned, q)
 		}
@@ -165,10 +166,10 @@ func (c *ttlCountingConn) QueryRow(context.Context, string, ...any) driver.Row {
 	return scalarRow{v: uint8(1)}
 }
 
-func (c *ttlCountingConn) Query(_ context.Context, _ string, args ...any) (driver.Rows, error) {
+func (c *ttlCountingConn) Query(ctx context.Context, _ string, args ...any) (driver.Rows, error) {
 	c.queries++
 	out := &ttlRows{}
-	for _, h := range ttlHashesArg(args) {
+	for _, h := range ttlHashesArg(ctx, args) {
 		if lu, ok := c.byHash[h]; ok {
 			out.hashes = append(out.hashes, h)
 			out.liveUntil = append(out.liveUntil, lu)
