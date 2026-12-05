@@ -47,6 +47,8 @@ var (
 // upshift's constant so the price and the decoded activity cannot drift onto different asset ids.
 const earnUSDCVaultContract = upshift.MainnetVaultEarnUSDC
 
+var earnUSDCVault = mustSoroban(earnUSDCVaultContract)
+
 // earnUSDCFeedHandoverLedger is the last ledger earnUSDC_FUNDAMENTAL/USD was written at.
 const earnUSDCFeedHandoverLedger = 65767677
 
@@ -69,9 +71,9 @@ var feedRegistry = map[string]feedEntry{
 	// The bare feed is NAV in the USDC reserve; the `/USD` sibling is the same NAV in dollars. Both stopped at
 	// earnUSDCFeedHandoverLedger; the share-price feed, published beside them at 3-4 bps lower, carries
 	// the dollar series from the next ledger and is raw before it, so the two never blend.
-	"earnUSDC_FUNDAMENTAL":         {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSDC},
-	"earnUSDC_FUNDAMENTAL/USD":     {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSD, UntilLedger: earnUSDCFeedHandoverLedger},
-	"earnUSDC_PPS_FUNDAMENTAL/USD": {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSD, FromLedger: earnUSDCFeedHandoverLedger + 1},
+	"earnUSDC_FUNDAMENTAL":         {Base: earnUSDCVault, Quote: quoteUSDC},
+	"earnUSDC_FUNDAMENTAL/USD":     {Base: earnUSDCVault, Quote: quoteUSD, UntilLedger: earnUSDCFeedHandoverLedger},
+	"earnUSDC_PPS_FUNDAMENTAL/USD": {Base: earnUSDCVault, Quote: quoteUSD, FromLedger: earnUSDCFeedHandoverLedger + 1},
 	// MXNe is published units-per-USD; Invert reciprocates it to MXNe-in-USD.
 	"MXNe": {Base: mustCrypto("MXNe"), Quote: quoteUSD, Invert: true},
 

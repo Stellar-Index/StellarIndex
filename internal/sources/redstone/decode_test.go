@@ -442,7 +442,7 @@ func TestFeedRegistry_UniquePairs(t *testing.T) {
 // both never writes two rows to the series.
 func TestDecode_EarnUSDCDollarFeedHandover(t *testing.T) {
 	const retired, pps = "earnUSDC_FUNDAMENTAL/USD", "earnUSDC_PPS_FUNDAMENTAL/USD"
-	vault := mustSoroban(earnUSDCVaultContract)
+	vault := earnUSDCVault
 	recorded := obs.SourceUnknownSymbolsTotal.WithLabelValues(SourceName)
 	for _, tc := range []struct {
 		ledger uint32
