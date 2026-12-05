@@ -25,14 +25,14 @@ type storageRowsConn struct {
 	ttlErr     error
 }
 
-func (c *storageRowsConn) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {
+func (c *storageRowsConn) Query(ctx context.Context, query string, args ...any) (driver.Rows, error) {
 	if !strings.Contains(query, "ttl_live_until") {
 		return c.rows, nil
 	}
 	if c.ttlErr != nil {
 		return nil, c.ttlErr
 	}
-	c.ttlLookups = append(c.ttlLookups, len(ttlHashesArg(args)))
+	c.ttlLookups = append(c.ttlLookups, len(ttlHashesArg(ctx, args)))
 	byHash := make(map[string]uint32, len(c.liveUntil))
 	for k, lu := range c.liveUntil {
 		h, err := TTLKeyHash(k)
@@ -42,7 +42,7 @@ func (c *storageRowsConn) Query(_ context.Context, query string, args ...any) (d
 		byHash[h] = lu
 	}
 	out := &ttlRows{}
-	for _, h := range ttlHashesArg(args) {
+	for _, h := range ttlHashesArg(ctx, args) {
 		if lu, ok := byHash[h]; ok {
 			out.hashes = append(out.hashes, h)
 			out.liveUntil = append(out.liveUntil, lu)
@@ -51,16 +51,17 @@ func (c *storageRowsConn) Query(_ context.Context, query string, args ...any) (d
 	return out, nil
 }
 
-// ttlHashesArg returns the hex key hashes a ttl_live_until lookup bound as its one named array parameter.
-func ttlHashesArg(args []any) []string {
-	if len(args) != 1 {
-		panic("ttl lookup must bind exactly one named parameter")
+// ttlHashesArg returns the hex key hashes a ttl_live_until lookup sent as its external table, and refuses any bound parameter:
+// a key list inlined in the query text is the form that exhausts the query's memory.
+func ttlHashesArg(ctx context.Context, args []any) []string {
+	if len(args) != 0 {
+		panic("ttl lookup must bind no parameter")
 	}
-	nv, ok := args[0].(driver.NamedValue)
+	hashes, ok := ctx.Value(ttlHashesKey{}).([]string)
 	if !ok {
-		panic("ttl lookup parameter must be a clickhouse.Named value")
+		panic("ttl lookup must send its hashes as the external table")
 	}
-	return nv.Value.([]string)
+	return hashes
 }
 
 func (c *storageRowsConn) QueryRow(_ context.Context, query string, _ ...any) driver.Row {

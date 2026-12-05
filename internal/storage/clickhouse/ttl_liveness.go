@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
@@ -130,19 +131,49 @@ func ensureTTLLiveUntilTable(ctx context.Context, conn driver.Conn) error {
 }
 
 // ttlLivenessQuery is the one lookup for every key. The toFixedString cast is load-bearing: a String set never matches a
-// FixedString(32) key whose hash ends in 0x00 (about 1 in 256), which would read as no TTL row. The hashes travel as a server-side query parameter, so the query text stays
-// constant and max_query_size does not cap the key count; the IN subquery still drives a primary-key (key_hash) read, each granule
-// at most once. argMax(live_until, version) keeps the latest TTL state per key (version = (ledger_seq<<32) | intra_ledger_seq),
-// correct over un-merged duplicates without FINAL. The SETTINGS pins are guard rails: unpinned max_threads fans a read out far
-// beyond its cost, so a layout shift fails loudly.
+// FixedString(32) key whose hash ends in 0x00 (about 1 in 256), which would read as no TTL row. The hashes travel as the
+// ttlHashesTable external table, not in the query text: with the list inlined the server aggregates every row of every granule it
+// reads before filtering (6.6 GiB for 20,000 keys, over the pin below; 91 MiB from a table), and max_query_size never caps the key
+// count. The IN subquery still drives a primary-key (key_hash) read, each granule at most once. argMax(live_until, version) keeps
+// the latest TTL state per key (version = (ledger_seq<<32) | intra_ledger_seq), correct over un-merged duplicates without FINAL.
+// The SETTINGS pins are guard rails: unpinned max_threads fans a read out far beyond its cost, so a layout shift fails loudly.
 const ttlLivenessQuery = `
 	SELECT lower(hex(key_hash)) AS key_hash_hex,
 	       argMax(live_until, version) AS live_until
 	FROM stellar.ttl_live_until
-	WHERE key_hash IN (SELECT toFixedString(unhex(arrayJoin({hashes:Array(String)})), 32))
+	WHERE key_hash IN (SELECT toFixedString(unhex(h), 32) FROM ttl_key_hashes)
 	GROUP BY key_hash
 	SETTINGS max_threads = 4,
 	         max_memory_usage = 8000000000`
+
+// ttlHashesTable is the external table ttlLivenessQuery names.
+const ttlHashesTable = "ttl_key_hashes"
+
+// ttlHashesKey carries the hashes beside the external table, which a test double cannot read back from the driver's context.
+type ttlHashesKey struct{}
+
+// ttlHashesExternalTable is hashes as the one-column table ttlLivenessQuery reads.
+func ttlHashesExternalTable(hashes []string) (*ext.Table, error) {
+	tbl, err := ext.NewTable(ttlHashesTable, ext.Column("h", "String"))
+	if err != nil {
+		return nil, fmt.Errorf("build %s external table: %w", ttlHashesTable, err)
+	}
+	for _, h := range hashes {
+		if err := tbl.Append(h); err != nil {
+			return nil, fmt.Errorf("append %s row: %w", ttlHashesTable, err)
+		}
+	}
+	return tbl, nil
+}
+
+// withTTLHashes attaches hashes as the ttlHashesTable external table.
+func withTTLHashes(ctx context.Context, hashes []string) (context.Context, error) {
+	tbl, err := ttlHashesExternalTable(hashes)
+	if err != nil {
+		return nil, err
+	}
+	return clickhouse.Context(context.WithValue(ctx, ttlHashesKey{}, hashes), clickhouse.WithExternalTable(tbl)), nil
+}
 
 // ttlLiveUntilBatch returns the newest non-zero live_until in stellar.ttl_live_until per key
 // in one query; keys with no row, an undecodable key, or a stored 0 are absent.
@@ -166,7 +197,11 @@ func ttlLiveUntilBatch(ctx context.Context, conn driver.Conn, keyXDRs []string) 
 		return out, nil
 	}
 
-	rows, err := conn.Query(ctx, ttlLivenessQuery, clickhouse.Named("hashes", hashes))
+	qctx, err := withTTLHashes(ctx, hashes)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(qctx, ttlLivenessQuery)
 	if err != nil {
 		return nil, err
 	}

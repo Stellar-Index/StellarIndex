@@ -136,7 +136,7 @@ func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
 	for _, want := range []string{
 		"FROM stellar.ttl_live_until",
 		"argMax(live_until, version)",
-		"key_hash IN (SELECT toFixedString(unhex(arrayJoin({hashes:Array(String)})), 32))",
+		"key_hash IN (SELECT toFixedString(unhex(h), 32) FROM ttl_key_hashes)",
 		"GROUP BY key_hash",
 		"max_threads = 4",
 		"max_memory_usage = 8000000000",
@@ -145,10 +145,52 @@ func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
 			t.Errorf("batch query missing %q:\n%s", want, q)
 		}
 	}
-	for _, banned := range []string{"ledger_entries_current", "entry_xdr", "base64Decode"} {
+	// An inlined key list ({hashes:Array(String)}, arrayJoin) makes the server aggregate every row it reads: 6.6 GiB at 20,000 keys.
+	for _, banned := range []string{"ledger_entries_current", "entry_xdr", "base64Decode", "arrayJoin", "{hashes"} {
 		if strings.Contains(q, banned) {
 			t.Errorf("batch query resurrects the deleted scan path (%q):\n%s", banned, q)
 		}
+	}
+}
+
+// The fakes read the hashes from the context, not the table the server receives, so this pins the table itself: the name and
+// column the query reads, and every hash in order.
+func TestTTLHashesExternalTableCarriesEveryHash(t *testing.T) {
+	hashes := make([]string, 0, 3_000)
+	for i := range 3_000 {
+		h, err := TTLKeyHash(base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("ext-table-%d", i))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes = append(hashes, h)
+	}
+	tbl, err := ttlHashesExternalTable(hashes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tbl.Name() != "ttl_key_hashes" || tbl.Structure() != "h String" {
+		t.Fatalf("table %q (%s), want ttl_key_hashes (h String)", tbl.Name(), tbl.Structure())
+	}
+	if !strings.Contains(ttlLivenessQuery, "unhex(h), 32) FROM "+tbl.Name()+")") {
+		t.Errorf("query does not read column h of %s:\n%s", tbl.Name(), ttlLivenessQuery)
+	}
+	block := tbl.Block()
+	if len(block.Columns) != 1 || block.Rows() != len(hashes) {
+		t.Fatalf("%d column(s) and %d row(s), want 1 and %d", len(block.Columns), block.Rows(), len(hashes))
+	}
+	zeroTail := 0
+	for i, want := range hashes {
+		if got := block.Columns[0].Row(i, false); got != want {
+			t.Fatalf("row %d = %v, want %s", i, got, want)
+		}
+		if strings.HasSuffix(want, "00") {
+			zeroTail++
+		}
+	}
+	// A hash ending in a zero byte is the case the query's FixedString cast exists for; it must reach the table as all 64 hex
+	// characters. The integration suite checks the server matches it.
+	if zeroTail == 0 {
+		t.Fatal("no fixture hash ends in 0x00; the set no longer covers the padded-key case")
 	}
 }
 
@@ -165,10 +207,10 @@ func (c *ttlCountingConn) QueryRow(context.Context, string, ...any) driver.Row {
 	return scalarRow{v: uint8(1)}
 }
 
-func (c *ttlCountingConn) Query(_ context.Context, _ string, args ...any) (driver.Rows, error) {
+func (c *ttlCountingConn) Query(ctx context.Context, _ string, args ...any) (driver.Rows, error) {
 	c.queries++
 	out := &ttlRows{}
-	for _, h := range ttlHashesArg(args) {
+	for _, h := range ttlHashesArg(ctx, args) {
 		if lu, ok := c.byHash[h]; ok {
 			out.hashes = append(out.hashes, h)
 			out.liveUntil = append(out.liveUntil, lu)
