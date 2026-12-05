@@ -424,6 +424,7 @@ max_extensions                      = 4    # 0 = use ADR-0019 default
 unfreeze_confidence_min             = 0.30
 unfreeze_z_score_max                = 3.0
 unfreeze_buckets                    = 2
+marker_loss_holds                   = false
 
 # ──────────────────────────────────────────────────────────────────
 # API — public serving plane (api binary only).

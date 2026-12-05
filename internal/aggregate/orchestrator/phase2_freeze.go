@@ -274,6 +274,17 @@ func (o *Orchestrator) loadFreezeState(
 	if present || readErr != nil {
 		return st, false, nil //nolint:nilerr // an unread marker keeps the freeze; it is not this bucket's failure
 	}
+	if o.cfg.FreezeMarkerLossHolds {
+		// A marker can expire under a stalled tick or be lost by Redis, so its absence is not a release: the freeze holds
+		// and this evaluation writes it again.
+		if o.overriddenSince(ctx, pair, st.FiredAt) {
+			return st, true, nil
+		}
+		obs.AnomalyFreezeMarkerLostTotal.Inc()
+		o.logger.Warn("freeze marker missing with no override on record — holding the freeze and writing the marker again",
+			"pair", pair.String(), "window", window.String(), "fired_at", st.FiredAt, "hold_until", st.HoldUntil)
+		return st, false, nil
+	}
 	if _, unwritten := o.markerUnwritten[stateKey]; unwritten {
 		return st, o.overriddenSince(ctx, pair, st.FiredAt), nil
 	}

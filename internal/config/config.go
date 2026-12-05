@@ -701,6 +701,8 @@ type Phase2FreezeConfig struct {
 	UnfreezeZScoreMax float64 `toml:"unfreeze_z_score_max" doc:"Auto-unfreeze requires z strictly BELOW this. ADR-0019: 3.0, against the 5.0 fire threshold — the gap is the hysteresis band that stops a freeze flapping on a signal hovering at the trigger. 0 = use the default." default:"3.0"`
 
 	UnfreezeBuckets int `toml:"unfreeze_buckets" doc:"How many CONSECUTIVE buckets must meet both auto-unfreeze conditions before the freeze ends. ADR-0019: 2. A bucket that cannot be scored at all resets the count. 0 = use the default." default:"2"`
+
+	MarkerLossHolds bool `toml:"marker_loss_holds" doc:"When true, a frozen pair whose Redis freeze marker has disappeared stays frozen and is re-marked; only its own auto-unfreeze, or a freeze-unfreeze override recorded after the freeze fired, releases it. When false, a missing marker with no live durable hold ends the freeze, which publishes the withheld price after a tick stall longer than the hold plus the marker grace." default:"false"`
 }
 
 // NOTE — the *Minutes fields are ints, not a `freeze.Policy`, because this package must not import

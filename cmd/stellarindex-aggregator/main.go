@@ -456,6 +456,7 @@ func run(cfgPath string, dryRun bool) error {
 				UnfreezeBuckets:           cfg.Anomaly.Phase2.UnfreezeBuckets,
 			},
 		},
+		FreezeMarkerLossHolds:     cfg.Anomaly.Phase2.MarkerLossHolds,
 		DisableClassFilter:        cfg.Aggregate.DisableClassFilter,
 		ExcludedSources:           cfg.Aggregate.ExcludedSources,
 		EnableStablecoinFiatProxy: cfg.Aggregate.EnableStablecoinFiatProxy,

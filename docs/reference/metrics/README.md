@@ -1803,6 +1803,12 @@ Counter, no labels.
 
 Holds whose expiry was first evaluated more than 2 minutes late (the tick was stalled) and slid unjudged; no extension or unscored slide is used. At most 4 per freeze (`max_extensions`), after which a late expiry is judged like any other. A rising rate means ticks are stalling across expiries.
 
+### `stellarindex_anomaly_freeze_marker_lost_total`
+
+Counter, no labels.
+
+Evaluations of a frozen key that found its Redis marker missing with no operator override recorded since the freeze fired. With `[anomaly.phase2] marker_loss_holds = true` the freeze holds and the marker is rewritten; the counter stays at zero when the switch is off. Increments after a tick stall longer than the hold plus the marker grace, or after Redis lost the key.
+
 ### `stellarindex_anomaly_freeze_escalated_total`
 
 Counter, no labels. **Drives a severity:page rule.**

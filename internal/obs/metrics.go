@@ -230,6 +230,7 @@ func registerFreezeLifecycleMetrics() {
 		AnomalyFreezeExtensionsTotal,
 		AnomalyFreezeHeldUnscoredTotal,
 		AnomalyFreezeHeldLapsedTotal,
+		AnomalyFreezeMarkerLostTotal,
 		AnomalyFreezeReleasedTotal,
 		AnomalyFreezeRefiredAfterOverrideTotal,
 		AnomalyFreezeActive,
@@ -2669,6 +2670,14 @@ var AnomalyFreezeHeldLapsedTotal = prometheus.NewCounter(
 	prometheus.CounterOpts{
 		Name: "stellarindex_anomaly_freeze_held_lapsed_total",
 		Help: "ADR-0019 freeze holds whose expiry was first evaluated more than two minutes late and slid without consuming an extension.",
+	},
+)
+
+// AnomalyFreezeMarkerLostTotal counts evaluations of a frozen key that found its marker gone with no override on record and held the freeze.
+var AnomalyFreezeMarkerLostTotal = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "stellarindex_anomaly_freeze_marker_lost_total",
+		Help: "Frozen keys whose Redis marker was missing at evaluation with no operator override recorded; the freeze held and the marker was rewritten.",
 	},
 )
 
