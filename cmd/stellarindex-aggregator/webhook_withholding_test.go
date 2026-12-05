@@ -407,11 +407,11 @@ func TestDeferredFreezeHook_RunsOffTheTickAndStillPublishes(t *testing.T) {
 
 	gateRead := make(chan struct{})
 	hookCtxErr := make(chan error, 1)
-	inner := anomalyFreezeHook(discardLogger(), off, flaggedWithholding())
-	hook := deferredFreezeHook(discardLogger(), off, func(ctx context.Context, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
+	inner := anomalyFreezeNotifier(discardLogger(), off, flaggedWithholding())
+	hook := deferredFreezeHook(discardLogger(), off, func(ctx context.Context, at time.Time, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
 		<-gateRead
 		hookCtxErr <- ctx.Err()
-		inner(ctx, asset, quote, frozenValue, decision)
+		inner(ctx, at, asset, quote, frozenValue, decision)
 	})
 
 	tickCtx, tickDone := context.WithCancel(context.Background())
@@ -425,7 +425,9 @@ func TestDeferredFreezeHook_RunsOffTheTickAndStillPublishes(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the deferred freeze hook waited for the wrapped hook")
 	}
+	engagedBy := time.Now()
 	tickDone() // the tick deadline fires with the substance read still pending
+	time.Sleep(50 * time.Millisecond)
 	close(gateRead)
 	if err := <-hookCtxErr; err != nil {
 		t.Fatalf("the wrapped hook ran on a cancelled context: %v", err)
@@ -435,6 +437,16 @@ func TestDeferredFreezeHook_RunsOffTheTickAndStillPublishes(t *testing.T) {
 
 	if got := len(pub.keys); got != 1 {
 		t.Fatalf("fan-outs published = %d, want 1", got)
+	}
+	var body struct {
+		At time.Time `json:"at"`
+	}
+	if err := json.Unmarshal(pub.payloads[0], &body); err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	if body.At.After(engagedBy) {
+		t.Errorf("payload at = %s, later than the hook call (%s): it reports when the worker ran, not when the freeze engaged",
+			body.At, engagedBy)
 	}
 }
 
@@ -446,7 +458,8 @@ func TestDeferredFreezeHook_FullQueueIsCountedAsLost(t *testing.T) {
 	}
 	off := newOffTickPublisher(&recordingPublisher{}, discardLogger()) // no worker: the queue only fills
 	ran := 0
-	hook := deferredFreezeHook(discardLogger(), off, func(context.Context, canonical.Asset, canonical.Asset, string, anomaly.Decision) { ran++ })
+	hook := deferredFreezeHook(discardLogger(), off,
+		func(context.Context, time.Time, canonical.Asset, canonical.Asset, string, anomaly.Decision) { ran++ })
 	lost := obs.CustomerWebhookFanoutFailuresTotal.WithLabelValues(
 		string(platform.WebhookEventAnomalyFreeze), obs.FanoutFailureQueueFull)
 	before := testutil.ToFloat64(lost)

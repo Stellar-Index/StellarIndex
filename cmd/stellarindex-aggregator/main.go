@@ -293,7 +293,7 @@ func run(cfgPath string, dryRun bool) error {
 			go offTick.run(rootCtx)
 			defer offTick.wait(offTickShutdownWait)
 			sinkOpts = append(sinkOpts, timescale.WithFreezeHook(
-				deferredFreezeHook(logger, offTick, anomalyFreezeHook(logger, offTick, withholding))))
+				deferredFreezeHook(logger, offTick, anomalyFreezeNotifier(logger, offTick, withholding))))
 			logger.Info("freeze events: customer-webhook fan-out wired")
 		}
 		sink := timescale.NewFreezeEventSink(store, sinkOpts...)
