@@ -1642,7 +1642,7 @@ Subcommands:
                           Dry-run unless -write. Prints counts and
                           ids only. Runbook:
                           docs/operations/runbooks/account-erasure.md.
-  freeze-unfreeze -config PATH [-list] [-asset A -quote Q -reason "..." [-actor NAME]] [-write]
+  freeze-unfreeze -config PATH [-list] [-asset A -quote Q | -all] [-reason "..." [-actor NAME]] [-write]
                           Manually lift an ADR-0019 price freeze. An
                           ESCALATED freeze (the 4x30m extension
                           ladder ran out) never auto-unfreezes by

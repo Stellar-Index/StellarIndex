@@ -588,3 +588,109 @@ func TestAccountErase_FlagValidation(t *testing.T) {
 		}
 	}
 }
+
+type fixedLister struct {
+	open []freeze.OpenFreezePair
+	err  error
+}
+
+func (l fixedLister) ListOpen(context.Context) ([]freeze.OpenFreezePair, error) { return l.open, l.err }
+
+// pairFailingRecoverer fails MarkRecovered for one pair only.
+type pairFailingRecoverer struct {
+	recordingRecoverer
+	failFor string
+}
+
+func (r *pairFailingRecoverer) MarkRecovered(ctx context.Context, asset, quote canonical.Asset, releasedBy string) error {
+	_ = r.recordingRecoverer.MarkRecovered(ctx, asset, quote, releasedBy)
+	if asset.String()+"/"+quote.String() == r.failFor {
+		return errors.New("postgres: connection reset")
+	}
+	return nil
+}
+
+// -all lifts every open freeze with its own audit row and override record; one pair failing does not stop the others, and the run still fails.
+func TestUnfreezeAll_LiftsEveryOpenFreezeAndReportsTheFailures(t *testing.T) {
+	asset, quote := testPair(t)
+	open := []freeze.OpenFreezePair{{Asset: asset, Quote: quote}, {Asset: quote, Quote: asset}, {Asset: asset, Quote: asset}}
+	failing := open[1].Asset.String() + "/" + open[1].Quote.String()
+	clearer := &recordingClearer{}
+	recoverer := &pairFailingRecoverer{failFor: failing}
+	audit := &recordingAudit{}
+
+	err := unfreezeAll(context.Background(), audit, fixedLister{open: open}, recoverer, clearer,
+		unfreezeRequest{actor: "oncall", reason: "feed verified by hand"})
+	if err == nil || !strings.Contains(err.Error(), failing) {
+		t.Fatalf("err = %v, want a failure naming %s", err, failing)
+	}
+	if len(clearer.calls) != 3 || len(clearer.overrides) != 3 || len(recoverer.calls) != 3 {
+		t.Errorf("clears = %d, override records = %d, row closes = %d; want 3 each: a failed pair must not stop the rest",
+			len(clearer.calls), len(clearer.overrides), len(recoverer.calls))
+	}
+	if got := len(audit.entries); got != 3 {
+		t.Errorf("audit rows = %d, want one per pair (3)", got)
+	}
+}
+
+func TestUnfreezeAll_ListFailureChangesNothing(t *testing.T) {
+	clearer := &recordingClearer{}
+	err := unfreezeAll(context.Background(), &recordingAudit{}, fixedLister{err: errors.New("postgres: down")},
+		&recordingRecoverer{}, clearer, unfreezeRequest{actor: "oncall", reason: "why"})
+	if err == nil || !strings.Contains(err.Error(), "NOTHING was changed") {
+		t.Fatalf("err = %v, want a refusal saying nothing changed", err)
+	}
+	if len(clearer.calls)+len(clearer.overrides) != 0 {
+		t.Errorf("the serving path was touched after a failed list: %v %v", clearer.calls, clearer.overrides)
+	}
+}
+
+func TestUnfreezeAll_DryRunTouchesNothing(t *testing.T) {
+	asset, quote := testPair(t)
+	clearer := &recordingClearer{}
+	audit := &recordingAudit{}
+	if err := unfreezeAll(context.Background(), audit, fixedLister{open: []freeze.OpenFreezePair{{Asset: asset, Quote: quote}}},
+		&recordingRecoverer{}, clearer, unfreezeRequest{actor: "oncall", reason: "why", dryRun: true}); err != nil {
+		t.Fatalf("unfreezeAll: %v", err)
+	}
+	if len(clearer.calls)+len(clearer.overrides)+len(audit.entries) != 0 {
+		t.Error("a dry run wrote something")
+	}
+}
+
+func TestFreezeUnfreeze_BulkFlagRules(t *testing.T) {
+	const usdc = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"all with a pair", []string{"-all", "-asset", "native", "-quote", usdc, "-reason", "why"}, "-all takes no -asset/-quote"},
+		{"all with list", []string{"-all", "-list"}, "-all takes no -asset/-quote"},
+		{"all without a reason", []string{"-all"}, "-reason is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := FreezeUnfreeze(append([]string{"-config", "/nonexistent/stellarindex.toml"}, tc.args...))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A cancelled bulk run reports how many pairs it never reached.
+func TestUnfreezeAll_CancelReportsThePairsNotAttempted(t *testing.T) {
+	asset, quote := testPair(t)
+	open := []freeze.OpenFreezePair{{Asset: asset, Quote: quote}, {Asset: quote, Quote: asset}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	clearer := &recordingClearer{}
+	err := unfreezeAll(ctx, &recordingAudit{}, fixedLister{open: open}, &recordingRecoverer{}, clearer,
+		unfreezeRequest{actor: "oncall", reason: "why"})
+	if err == nil || !strings.Contains(err.Error(), "2 of 2 not attempted") {
+		t.Fatalf("err = %v, want it to say 2 of 2 were not attempted", err)
+	}
+	if len(clearer.calls) != 0 {
+		t.Errorf("clears after cancel = %v, want none", clearer.calls)
+	}
+}
