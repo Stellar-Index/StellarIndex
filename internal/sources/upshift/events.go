@@ -1,7 +1,7 @@
 // Package upshift decodes events from the Upshift tokenized yield vaults on Stellar.
 //
 // A vault is ERC-4626-shaped and the vault contract IS the share token (SEP-41). RedStone prices
-// `earnUSDC_FUNDAMENTAL` on that identity ([MainnetVaultEarnUSDC]), not the underlying's: a
+// its earnUSDC feeds on that identity ([MainnetVaultEarnUSDC]), not the underlying's: a
 // yield-bearing claim is a different instrument from USDC. Each underlying is proven by the SAC
 // `transfer` one event ahead of a `deposit` for exactly its `assets` amount; ticker names are
 // inferred, CONTRACT IDS are proven.
@@ -32,7 +32,7 @@ const EventKind = "upshift.vault_event"
 // row, and for earnUSDC a published oracle price, at a different instrument.
 const (
 	// MainnetVaultEarnUSDC is the earnUSDC vault and the base asset of the RedStone
-	// `earnUSDC_FUNDAMENTAL` feed; redstone imports THIS constant so the two cannot drift.
+	// earnUSDC feeds; redstone imports THIS constant so the two cannot drift.
 	MainnetVaultEarnUSDC = "CCL3WITWFFXIHV2I52ECV5DPIEOFSTU3PBPR53ILPLF2IP5KHECXRUTY"
 
 	// MainnetVaultEarnXLM is the earnXLM vault, identified like earnUSDC (package doc): its

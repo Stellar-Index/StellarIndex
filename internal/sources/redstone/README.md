@@ -78,7 +78,7 @@ in the regression fixture.
 Every feed publishes at `DECIMALS = 8`, so price-scale handling
 is uniform. The asset modelling is an explicit registry.
 
-`feeds.go` holds `feedRegistry` — all 32 mainnet feeds keyed on the
+`feeds.go` holds `feedRegistry` — all 34 mainnet feeds keyed on the
 **exact** on-chain `feed_id()` string, each mapped to a canonical
 `(base, quote)` pair (19 captured on-chain 2026-05-22 + 11 from
 the 2026-07-24 relayer expansion at ledger 63624934, + `USDT0`

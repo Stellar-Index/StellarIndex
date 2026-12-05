@@ -158,7 +158,8 @@ pipeline. The offset is recorded as evidence, not applied as a constant.
   `Store.UpshiftVaultShareSupplies` computes it.
 - **No price, and no VWAP contribution.** The vaults publish nothing. A
   price for the earnUSDC *share* is published by RedStone
-  (`earnUSDC_FUNDAMENTAL`) and reaches the index through the oracle path;
+  (`earnUSDC_PPS_FUNDAMENTAL/USD`; `earnUSDC_FUNDAMENTAL` up to ledger
+  65767677) and reaches the index through the oracle path;
   that feed's base asset is this same vault contract id, held as a single
   constant (`upshift.MainnetVaultEarnUSDC`) that
   `internal/sources/redstone` imports, so the price and the activity
