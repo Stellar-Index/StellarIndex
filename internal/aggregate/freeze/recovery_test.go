@@ -641,6 +641,20 @@ func TestRecovery_KeepsARowTheOwnerStillHolds(t *testing.T) {
 	}
 }
 
+// An owner that takes the pair after the sweep's first look but before the row is judged under its lock keeps the row.
+func TestRecovery_ConditionalCloseAsksTheOwnerAgainUnderTheLock(t *testing.T) {
+	now := time.Now().UTC()
+	asset, quote := nativeUSD(t)
+	_, rdb := newRedis(t)
+	held := &freeze.HeldPairs{}
+	closer := &unheldCloser{open: true, ladder: freeze.State{FiredAt: now.Add(-3 * time.Hour), HoldUntil: now.Add(-time.Hour)}}
+	closer.onHeld = func() { held.Replace([]canonical.Pair{{Base: asset, Quote: quote}}) }
+	sweepPairOnce(t, rdb, closer, freeze.RecoveryOptions{Ladder: &ladderStub{}, Held: held})
+	if !closer.isOpen() {
+		t.Error("the row closed although the owner held the pair when it was judged")
+	}
+}
+
 func TestHeldPairs_NilHoldsNothingAndReplaceIsExact(t *testing.T) {
 	asset, quote := nativeUSD(t)
 	var none *freeze.HeldPairs

@@ -212,7 +212,7 @@ func (o *Orchestrator) stepFreezeLifecycle(
 		// Unknown is not "never frozen": this may be the first bucket
 		// after a restart, unscored and unable to re-fire a live freeze,
 		// so withhold it and leave marker and state untouched.
-		o.logger.Warn("freeze lifecycle: marker read failed on cold key; withholding bucket",
+		o.logger.Warn("freeze lifecycle: freeze state could not be read; withholding bucket",
 			"pair", pair.String(), "window", window.String(), "err", err)
 		return true
 	}
@@ -278,7 +278,12 @@ func (o *Orchestrator) loadFreezeState(
 	if o.cfg.FreezeMarkerLossHolds {
 		// A marker can expire under a stalled tick or be lost by Redis, so its absence is not a release: the freeze holds
 		// and this evaluation writes it again.
-		if o.overriddenSince(ctx, pair, st.FiredAt) {
+		at, recorded, err := o.overrideAt.OverrideRecordedAt(ctx, pair.Base, pair.Quote)
+		if err != nil {
+			// Writing the marker again here would bury an override this read missed: withhold and read again next bucket.
+			return st, false, fmt.Errorf("read override record: %w", err)
+		}
+		if recorded && at.After(st.FiredAt) {
 			return st, true, nil
 		}
 		obs.AnomalyFreezeMarkerLostTotal.Inc()

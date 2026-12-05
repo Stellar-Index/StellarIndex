@@ -159,17 +159,33 @@ func TestMarkerLoss_OverrideSinceTheFreezeReleases(t *testing.T) {
 	}
 }
 
-// An override that cannot be read is not an override: after the marker lapses the freeze holds until it can be.
-func TestMarkerLoss_UnreadableOverrideHolds(t *testing.T) {
-	f, w, _ := newMarkerLossFixture(t)
+// An override that cannot be read neither releases the freeze nor is buried by a fresh marker: the bucket is withheld,
+// and the override releases the freeze once it can be read.
+func TestMarkerLoss_UnreadableOverrideHoldsWithoutRemarking(t *testing.T) {
+	f, w, held := newMarkerLossFixture(t)
+	marker := cachekeys.Freeze(f.pair.Base, f.pair.Quote).String()
 	f.now = f.now.Add(time.Second)
 	if err := w.RecordOverride(context.Background(), f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
 		t.Fatalf("RecordOverride: %v", err)
 	}
+	readable := f.orch.overrideAt
 	f.orch.overrideAt = failingOverrideAt{}
 	f.tick(t, f.stallPastMarker(t, 6*time.Minute))
 	if !f.state().Active() {
 		t.Fatal("an unreadable override released the freeze")
+	}
+	if f.mr.Exists(marker) {
+		t.Fatal("the marker was written again over an override that could not be read")
+	}
+	if got, err := f.mr.Get(f.vwapKey()); err == nil && got != held {
+		t.Errorf("cached %q while the override was unreadable, want the last good %q or nothing", got, held)
+	}
+
+	f.orch.overrideAt = readable
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if f.state().Active() {
+		t.Fatalf("the override did not release the freeze once it could be read: %+v", f.state())
 	}
 }
 
