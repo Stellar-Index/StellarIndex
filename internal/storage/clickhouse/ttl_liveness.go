@@ -141,11 +141,12 @@ const ttlLivenessQuery = `
 	SELECT lower(hex(key_hash)) AS key_hash_hex,
 	       argMax(live_until, version) AS live_until
 	FROM stellar.ttl_live_until
-	WHERE key_hash IN (SELECT toFixedString(unhex(h), 32) FROM ` + ttlHashesTable + `)
+	WHERE key_hash IN (SELECT toFixedString(unhex(h), 32) FROM ttl_key_hashes)
 	GROUP BY key_hash
 	SETTINGS max_threads = 4,
 	         max_memory_usage = 8000000000`
 
+// ttlHashesTable is the external table ttlLivenessQuery names.
 const ttlHashesTable = "ttl_key_hashes"
 
 // ttlHashesKey carries the hashes beside the external table, which a test double cannot read back from the driver's context.
