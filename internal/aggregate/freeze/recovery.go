@@ -61,6 +61,7 @@ type Recovery struct {
 	interval time.Duration
 	logger   *slog.Logger
 	clock    func() time.Time
+	owner    *HeldPairs
 	// held is the set of pair keys the previous sweep left open on the durable ladder; only a pair new to it logs at
 	// INFO, since an escalated freeze on a removed window stays held until freeze-unfreeze. Touched only by [Recovery.Run].
 	held map[string]bool
@@ -85,6 +86,10 @@ type RecoveryOptions struct {
 	// still treated as live. MUST match the [Writer]'s — the two are reading
 	// the same fact from opposite directions. Zero → [DefaultLadderGrace].
 	LadderGrace time.Duration
+
+	// Held is the lifecycle owner's in-memory frozen set. A pair in it keeps its row whatever the marker and the ladder
+	// say: the owner has not released it and will write the marker again. Nil = no such check.
+	Held *HeldPairs
 
 	// Clock is the time a durable hold's liveness is judged at, so the
 	// grace boundary can be pinned without the wall clock. Nil → time.Now.
@@ -130,6 +135,7 @@ func NewRecovery(
 		interval: opts.Interval,
 		logger:   opts.Logger.With("component", "freeze-recovery"),
 		clock:    opts.Clock,
+		owner:    opts.Held,
 	}
 }
 
@@ -199,7 +205,7 @@ func (r *Recovery) tick(ctx context.Context) {
 				held[key.String()] = true
 				heldByLadder++
 				continue
-			case rowMarkedAgain:
+			case rowMarkedAgain, rowHeldByOwner:
 				stillFiring++
 				continue
 			case rowClosed:
@@ -239,12 +245,16 @@ const (
 	rowClosed closeOutcome = iota
 	rowHeldByLadder
 	rowMarkedAgain
+	rowHeldByOwner
 )
 
 // closeUnlessHeld closes p's open row unless its durable ladder still holds or a marker has appeared since the sweep
 // read it. Anything unreadable leaves the row open for the next sweep: a wrong close deletes the record a restart
 // rehydrates a live freeze from, a late close only shows a finished freeze as firing for one more interval.
 func (r *Recovery) closeUnlessHeld(ctx context.Context, p OpenFreezePair, announced bool) (closeOutcome, error) {
+	if r.owner.Holds(p.Asset, p.Quote) {
+		return rowHeldByOwner, nil
+	}
 	if r.unheld == nil {
 		if r.ladder != nil {
 			st, ok, err := r.ladder.LoadLadder(ctx, p.Asset, p.Quote)
@@ -262,6 +272,10 @@ func (r *Recovery) closeUnlessHeld(ctx context.Context, p OpenFreezePair, announ
 	outcome := rowClosed
 	_, err := r.unheld.MarkRecoveredUnlessHeld(ctx, p.Asset, p.Quote, ReleasedBySystemRecovery,
 		func(st State) (bool, error) {
+			if r.owner.Holds(p.Asset, p.Quote) {
+				outcome = rowHeldByOwner
+				return true, nil
+			}
 			if r.ladder != nil && r.ladderHolds(ctx, p, st, announced) {
 				outcome = rowHeldByLadder
 				return true, nil

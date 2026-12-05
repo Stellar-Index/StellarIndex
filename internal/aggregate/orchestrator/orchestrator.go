@@ -179,6 +179,14 @@ type Config struct {
 	// filter (and even with DisableClassFilter), so a misbehaving source leaves VWAP without a purge.
 	ExcludedSources []string
 
+	// FreezeMarkerLossHolds keeps a frozen key frozen when its marker has disappeared: only the lifecycle's own release or
+	// an override recorded after the freeze fired ends it. Needs a writer that dates the override ([FreezeOverrideTimeReader]).
+	FreezeMarkerLossHolds bool
+
+	// FreezeHeld, when set, is replaced at the end of every tick with the pairs held frozen in memory, for the recovery
+	// sweep to read.
+	FreezeHeld *freeze.HeldPairs
+
 	// Phase2Thresholds tunes the ADR-0019 Phase 2 freeze (3-signal AND on confidence, z, source count); zero fields fall back to the [Default*] constants.
 	Phase2Thresholds Phase2Thresholds
 
@@ -443,6 +451,9 @@ type Orchestrator struct {
 	// marker was written, so these keys skip that reading until a write lands. Lock-free as freezeStates.
 	markerUnwritten map[string]struct{}
 
+	// freezePairs maps a freezeStates key back to its pair, for [Config.FreezeHeld].
+	freezePairs map[string]canonical.Pair
+
 	// pendingReleases holds the automatic releases whose durable record has not been confirmed retired; they are
 	// finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
 	pendingReleases map[string]pendingRelease
@@ -512,6 +523,7 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		lastComposites:    make(map[string]compositeSample, len(cfg.Triangulations)*max(len(cfg.Windows), 1)),
 		freezeStates:      make(map[string]freeze.State, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		markerUnwritten:   make(map[string]struct{}),
+		freezePairs:       make(map[string]canonical.Pair),
 		pendingReleases:   make(map[string]pendingRelease),
 		bootstrapReleased: make(map[string]bool, len(cfg.Pairs)),
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
@@ -527,6 +539,10 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 	}
 	if reader, ok := cfg.FreezeWriter.(FreezeOverrideTimeReader); ok {
 		o.overrideAt = reader
+	}
+	if o.cfg.FreezeMarkerLossHolds && o.cfg.FreezeWriter != nil && o.overrideAt == nil {
+		o.logger.Warn("freeze: marker_loss_holds is set but the freeze writer cannot date an override — a missing marker still ends a freeze")
+		o.cfg.FreezeMarkerLossHolds = false
 	}
 	if finisher, ok := cfg.FreezeWriter.(FreezeReleaseFinisher); ok {
 		o.releaseFinisher = finisher
@@ -634,6 +650,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	// A gauge of freezes HELD now, unlike the engaged counter, tells "one pair frozen for an hour"
 	// from "sixty pairs frozen for one tick" (obs.AnomalyFreezeActive).
 	obs.AnomalyFreezeActive.Set(float64(o.activeFreezeCount()))
+	o.cfg.FreezeHeld.Replace(o.heldPairs())
 
 	if timedOut {
 		return fmt.Errorf("orchestrator: tick cut by its %s wedge guard: %w",
@@ -681,6 +698,17 @@ func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadE
 
 // activeFreezeCount counts keys holding a freeze; released keys keep an inactive entry (so
 // hydration stays once), so it walks the map rather than taking len.
+// heldPairs lists the pair of every key with an active freeze; a pair frozen on two windows appears twice.
+func (o *Orchestrator) heldPairs() []canonical.Pair {
+	var held []canonical.Pair
+	for stateKey, st := range o.freezeStates {
+		if pair, ok := o.freezePairs[stateKey]; ok && st.Active() {
+			held = append(held, pair)
+		}
+	}
+	return held
+}
+
 func (o *Orchestrator) activeFreezeCount() int {
 	n := 0
 	for _, st := range o.freezeStates {

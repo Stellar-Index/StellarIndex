@@ -274,6 +274,11 @@ func run(cfgPath string, dryRun bool) error {
 	}
 	var freezeWriter orchestrator.FreezeMarker
 	var freezeRecovery *freeze.Recovery
+	// Shared only under marker_loss_holds: with it off, a marker that expires ends the freeze and the sweep closes its row.
+	var freezeHeld *freeze.HeldPairs
+	if cfg.Anomaly.Phase2.MarkerLossHolds {
+		freezeHeld = &freeze.HeldPairs{}
+	}
 	if rdb != nil {
 		// Durable mirror of every freeze decision in the freeze_events hypertable, for the
 		// /anomalies timeline. Idempotent on the currently-firing row, so a Redis TTL refresh
@@ -321,6 +326,7 @@ func run(cfgPath string, dryRun bool) error {
 			// records a normal recovery. After a Redis flush its immediate first tick beats the
 			// orchestrator's (which computes VWAPs before evaluating freezes), so it wins that race.
 			Ladder: sink,
+			Held:   freezeHeld,
 		})
 		logger.Info("anomaly + freeze: wired",
 			"thresholds", len(cfg.Anomaly.Thresholds),
@@ -456,6 +462,8 @@ func run(cfgPath string, dryRun bool) error {
 				UnfreezeBuckets:           cfg.Anomaly.Phase2.UnfreezeBuckets,
 			},
 		},
+		FreezeMarkerLossHolds:     cfg.Anomaly.Phase2.MarkerLossHolds,
+		FreezeHeld:                freezeHeld,
 		DisableClassFilter:        cfg.Aggregate.DisableClassFilter,
 		ExcludedSources:           cfg.Aggregate.ExcludedSources,
 		EnableStablecoinFiatProxy: cfg.Aggregate.EnableStablecoinFiatProxy,

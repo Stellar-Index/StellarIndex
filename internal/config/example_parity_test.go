@@ -34,7 +34,7 @@ func TestExampleTOMLDocumentsSchemaFields(t *testing.T) {
 	// serves as the marker that the surrounding section/table exists.
 	leaves := []string{
 		"confidence_max_freeze", "extension_minutes", "initial_hold_minutes",
-		"max_extensions", "source_count_max_freeze",
+		"marker_loss_holds", "max_extensions", "source_count_max_freeze",
 		"uncorroborated_initial_hold_minutes", "unfreeze_buckets",
 		"unfreeze_confidence_min", "unfreeze_z_score_max", "z_score_min_freeze",
 		"allow_credentials", "auth_backend", "code_secret_env", "cookie_domain",
