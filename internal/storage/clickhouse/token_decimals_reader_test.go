@@ -182,3 +182,62 @@ func TestDecimalsFromInstanceEntry_NoScaleIsNotZero(t *testing.T) {
 		t.Errorf("a METADATA map declaring no scale answered %d", got)
 	}
 }
+
+// mkVariantMetaEntry is an instance whose metadata map sits under a single-element Vec key, as a Rust enum variant derives to.
+func mkVariantMetaEntry(t *testing.T, variant string, extra *xdr.ScMapEntry) string {
+	t.Helper()
+	variantSym, decSym, nameSym, symSym := xdr.ScSymbol(variant), xdr.ScSymbol("decimals"), xdr.ScSymbol("name"), xdr.ScSymbol("symbol")
+	dec, name, sym := xdr.Uint32(8), xdr.ScString("Bitcoin"), xdr.ScString("BTC")
+	inner := &xdr.ScMap{
+		{Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &decSym}, Val: xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: &dec}},
+		{Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &nameSym}, Val: xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &name}},
+		{Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &symSym}, Val: xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &sym}},
+	}
+	keyVec := &xdr.ScVec{{Type: xdr.ScValTypeScvSymbol, Sym: &variantSym}}
+	storage := xdr.ScMap{{Key: xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &keyVec}, Val: xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &inner}}}
+	if extra != nil {
+		storage = append(storage, *extra)
+	}
+	inst := xdr.ScContractInstance{
+		Executable: xdr.ContractExecutable{Type: xdr.ContractExecutableTypeContractExecutableWasm, WasmHash: &xdr.Hash{1}},
+		Storage:    &storage,
+	}
+	var cid xdr.ContractId
+	entry := xdr.LedgerEntry{Data: xdr.LedgerEntryData{
+		Type: xdr.LedgerEntryTypeContractData,
+		ContractData: &xdr.ContractDataEntry{
+			Contract:   xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &cid},
+			Key:        xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance},
+			Durability: xdr.ContractDataDurabilityPersistent,
+			Val:        xdr.ScVal{Type: xdr.ScValTypeScvContractInstance, Instance: &inst},
+		},
+	}}
+	b64, err := xdr.MarshalBase64(entry)
+	if err != nil {
+		t.Fatalf("marshal instance entry: %v", err)
+	}
+	return b64
+}
+
+// TestDecimalsFromInstanceEntry_ReadsVariantMeta pins the bridged-token layout: the map under the enum-variant key `Meta` declares the
+// scale. Read at the default 7, an 8-decimal token's price is off by ten.
+func TestDecimalsFromInstanceEntry_ReadsVariantMeta(t *testing.T) {
+	if got, ok := decimalsFromInstanceEntry(mkVariantMetaEntry(t, "Meta", nil)); !ok || got != 8 {
+		t.Fatalf("Meta variant: decimals = %d, ok = %v; want 8, true", got, ok)
+	}
+	// The pair display path reads the same map for the name and symbol.
+	if m, ok := displayMetaFromInstanceEntry(mkVariantMetaEntry(t, "Meta", nil)); !ok || m.Symbol != "BTC" || m.Name != "Bitcoin" || m.Decimals != 8 {
+		t.Fatalf("Meta variant display = %+v, ok = %v; want BTC / Bitcoin / 8", m, ok)
+	}
+	if got, ok := decimalsFromInstanceEntry(mkVariantMetaEntry(t, "Other", nil)); ok {
+		t.Fatalf("an unlisted variant key declared a scale: %d", got)
+	}
+	// A METADATA map that disagrees with Meta: refused, not resolved by preference.
+	metaSym, decSym := xdr.ScSymbol("METADATA"), xdr.ScSymbol("decimal")
+	dec := xdr.Uint32(7)
+	inner := &xdr.ScMap{{Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &decSym}, Val: xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: &dec}}}
+	clash := xdr.ScMapEntry{Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &metaSym}, Val: xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &inner}}
+	if got, ok := decimalsFromInstanceEntry(mkVariantMetaEntry(t, "Meta", &clash)); ok {
+		t.Fatalf("disagreeing METADATA and Meta declared a scale: %d", got)
+	}
+}
