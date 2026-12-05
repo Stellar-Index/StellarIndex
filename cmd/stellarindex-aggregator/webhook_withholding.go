@@ -37,8 +37,21 @@ type webhookPublisher interface {
 // delivered
 // (the freeze stays durable in freeze_events; only the customer copy carrying the price is skipped).
 func anomalyFreezeHook(logger *slog.Logger, pub webhookPublisher, gates pricingguard.Gate) timescale.FreezeHook {
+	notify := anomalyFreezeNotifier(logger, pub, gates)
 	return func(ctx context.Context, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
-		withheld, err := gates.PushWithholding(ctx, asset, quote, freezeWebhookGateSurface)
+		notify(ctx, time.Now(), asset, quote, frozenValue, decision)
+	}
+}
+
+// freezeNotifier is [anomalyFreezeHook] with the freeze's engaged time passed in, so a deferred run still reports it.
+type freezeNotifier func(ctx context.Context, engagedAt time.Time, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision)
+
+func anomalyFreezeNotifier(logger *slog.Logger, pub webhookPublisher, gates pricingguard.Gate) freezeNotifier {
+	return func(ctx context.Context, engagedAt time.Time, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
+		// Both reads are bounded: on the off-tick worker a hung read would otherwise hold every queued freeze behind it.
+		fctx, fcancel := context.WithTimeout(ctx, freezeGateRetryTimeout)
+		withheld, err := gates.PushWithholding(fctx, asset, quote, freezeWebhookGateSurface)
+		fcancel()
 		if err != nil {
 			// The hook runs once per freeze, so one retry on a budget the caller's cancellation cannot cut.
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), freezeGateRetryTimeout)
@@ -57,7 +70,7 @@ func anomalyFreezeHook(logger *slog.Logger, pub webhookPublisher, gates pricingg
 				"asset", asset.String(), "quote", quote.String(), "reason", string(withheld))
 			return
 		}
-		at := time.Now().UTC().Format(time.RFC3339Nano)
+		at := engagedAt.UTC().Format(time.RFC3339Nano)
 		payload := customerwebhook.MarshalPayload(logger, anomalyFreezeWebhookPayload{
 			Event:       string(platform.WebhookEventAnomalyFreeze),
 			Asset:       asset.String(),
@@ -94,10 +107,12 @@ const (
 
 var errOffTickFanoutFull = errors.New("off-tick webhook fan-out queue is full")
 
+// offTickJob is one queued fan-out, or, when run is set, one deferred hook.
 type offTickJob struct {
 	eventType platform.WebhookEventType
 	key       string
 	payload   []byte
+	run       func(ctx context.Context)
 }
 
 // offTickPublisher queues a fan-out for one worker goroutine, so the caller's tick neither waits on one INSERT per
@@ -133,6 +148,25 @@ func (p *offTickPublisher) PublishOnce(
 	}
 }
 
+// deferredFreezeHook runs notify on the off-tick worker. The freeze row is written inside the price refresh, and the hook
+// reads the pair's market substance from the same database before it publishes, so run in line it would hold the tick
+// for that read once per pair frozen in the bucket.
+// The engaged time is taken here, in the tick, so the payload's `at` does not drift with the queue.
+func deferredFreezeHook(logger *slog.Logger, q *offTickPublisher, notify freezeNotifier) timescale.FreezeHook {
+	return func(_ context.Context, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
+		engagedAt := time.Now()
+		job := offTickJob{run: func(ctx context.Context) { notify(ctx, engagedAt, asset, quote, frozenValue, decision) }}
+		select {
+		case q.jobs <- job:
+		default:
+			obs.CustomerWebhookFanoutFailuresTotal.WithLabelValues(
+				string(platform.WebhookEventAnomalyFreeze), obs.FanoutFailureQueueFull).Inc()
+			logger.Error("anomaly.freeze webhook lost: off-tick queue is full",
+				"asset", asset.String(), "quote", quote.String())
+		}
+	}
+}
+
 // run publishes queued fan-outs until ctx ends, then publishes what is already queued and closes done.
 func (p *offTickPublisher) run(ctx context.Context) {
 	defer close(p.done)
@@ -165,6 +199,12 @@ func (p *offTickPublisher) wait(d time.Duration) {
 // publish runs one fan-out on its own budget, and once more when subscribers were missed: the event key makes the
 // second pass enqueue only those.
 func (p *offTickPublisher) publish(ctx context.Context, j offTickJob) {
+	if j.run != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
+		defer cancel()
+		j.run(rctx)
+		return
+	}
 	var (
 		res customerwebhook.PublishResult
 		err error

@@ -13,12 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/Stellar-Index/StellarIndex/internal/astguard"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/anomaly"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/customerwebhook"
 	"github.com/Stellar-Index/StellarIndex/internal/divergence"
+	"github.com/Stellar-Index/StellarIndex/internal/obs"
 	"github.com/Stellar-Index/StellarIndex/internal/platform"
 	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
 )
@@ -385,5 +388,88 @@ func TestOffTickPublisher_FullQueueIsReportedAsLost(t *testing.T) {
 	}
 	if _, err := off.PublishOnce(context.Background(), platform.WebhookEventAnomalyFreeze, "k", []byte(`{}`)); !errors.Is(err, errOffTickFanoutFull) {
 		t.Fatalf("err = %v, want errOffTickFanoutFull", err)
+	}
+}
+
+// The deferred hook is called inside the price tick: it must return while the wrapped hook is still stuck on its
+// substance read, the wrapped hook must run on a context the tick's deadline cannot cut, and the fan-out it queues
+// must still be published by the same worker.
+func TestDeferredFreezeHook_RunsOffTheTickAndStillPublishes(t *testing.T) {
+	_, native := webhookGatePairs(t)
+	usd, err := canonical.NewFiatAsset("USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := &recordingPublisher{}
+	off := newOffTickPublisher(pub, discardLogger())
+	runCtx, stop := context.WithCancel(context.Background())
+	go off.run(runCtx)
+
+	gateRead := make(chan struct{})
+	hookCtxErr := make(chan error, 1)
+	inner := anomalyFreezeNotifier(discardLogger(), off, flaggedWithholding())
+	hook := deferredFreezeHook(discardLogger(), off, func(ctx context.Context, at time.Time, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
+		<-gateRead
+		hookCtxErr <- ctx.Err()
+		inner(ctx, at, asset, quote, frozenValue, decision)
+	})
+
+	tickCtx, tickDone := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		hook(tickCtx, native, usd, "0.4200000", anomaly.Decision{Reason: "test"})
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the deferred freeze hook waited for the wrapped hook")
+	}
+	engagedBy := time.Now()
+	tickDone() // the tick deadline fires with the substance read still pending
+	time.Sleep(50 * time.Millisecond)
+	close(gateRead)
+	if err := <-hookCtxErr; err != nil {
+		t.Fatalf("the wrapped hook ran on a cancelled context: %v", err)
+	}
+	stop()
+	off.wait(5 * time.Second)
+
+	if got := len(pub.keys); got != 1 {
+		t.Fatalf("fan-outs published = %d, want 1", got)
+	}
+	var body struct {
+		At time.Time `json:"at"`
+	}
+	if err := json.Unmarshal(pub.payloads[0], &body); err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	if body.At.After(engagedBy) {
+		t.Errorf("payload at = %s, later than the hook call (%s): it reports when the worker ran, not when the freeze engaged",
+			body.At, engagedBy)
+	}
+}
+
+func TestDeferredFreezeHook_FullQueueIsCountedAsLost(t *testing.T) {
+	_, native := webhookGatePairs(t)
+	usd, err := canonical.NewFiatAsset("USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := newOffTickPublisher(&recordingPublisher{}, discardLogger()) // no worker: the queue only fills
+	ran := 0
+	hook := deferredFreezeHook(discardLogger(), off,
+		func(context.Context, time.Time, canonical.Asset, canonical.Asset, string, anomaly.Decision) { ran++ })
+	lost := obs.CustomerWebhookFanoutFailuresTotal.WithLabelValues(
+		string(platform.WebhookEventAnomalyFreeze), obs.FanoutFailureQueueFull)
+	before := testutil.ToFloat64(lost)
+	for range offTickFanoutBuffer + 1 {
+		hook(context.Background(), native, usd, "0.42", anomaly.Decision{Reason: "test"})
+	}
+	if got := testutil.ToFloat64(lost) - before; got != 1 {
+		t.Errorf("lost-event counter delta = %v, want 1", got)
+	}
+	if ran != 0 {
+		t.Errorf("the wrapped hook ran %d times in line", ran)
 	}
 }
