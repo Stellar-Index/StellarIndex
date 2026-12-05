@@ -45,8 +45,10 @@ RestartMaxDelaySec=2min
 # throttles (cgroup reclaim) well before the hard MemoryMax kill.
 # Deliberately generous for a lean Go service — conservative starting
 # point to avoid a false-positive OOM-kill outage; tune down once
-# real steady-state RSS is observed.
-MemoryHigh=4G
+# real steady-state RSS is observed. In a market burst the wide-minute
+# cache (up to 1.5M raw rows) takes RSS to 4G; at a 4G MemoryHigh the
+# kernel reclaimed the service into swap for hours.
+MemoryHigh=6G
 MemoryMax=8G
 
 # Hardening — read-only most of the filesystem, write only the
