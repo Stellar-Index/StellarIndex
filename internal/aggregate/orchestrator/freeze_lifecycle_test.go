@@ -1455,9 +1455,13 @@ func TestFreezeLifecycle_StallAcrossTheExpiryCostsNoRung(t *testing.T) {
 		t.Fatal("setup: freeze did not fire")
 	}
 
+	lapsedBefore := testutil.ToFloat64(obs.AnomalyFreezeHeldLapsedTotal)
 	f.feed(t, manipQuoteAmount, "soroswap")
 	f.advance(t, fired.HoldUntil.Sub(f.now)+3*time.Minute)
 	slid := f.state()
+	if got := testutil.ToFloat64(obs.AnomalyFreezeHeldLapsedTotal) - lapsedBefore; got != 1 {
+		t.Errorf("held_lapsed counter moved by %v, want 1", got)
+	}
 	if !slid.Active() || slid.ExtensionsUsed != 0 || slid.UnscoredSlides != 0 || slid.Escalated || slid.LapsedSlides != 1 {
 		t.Fatalf("after a stall 3m past the expiry: %+v, want frozen with one lapsed slide and no rung", slid)
 	}

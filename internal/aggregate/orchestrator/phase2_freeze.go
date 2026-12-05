@@ -461,6 +461,7 @@ func (o *Orchestrator) logFreezeTransition(
 			"fired_at", out.State.FiredAt,
 			"extensions_used", out.State.ExtensionsUsed,
 			"unscored_slides", out.State.UnscoredSlides,
+			"lapsed_slides", out.State.LapsedSlides,
 			"resumed_override_ladder", !out.State.OverriddenAt.IsZero(),
 			"reason", decision.Reason)
 	case freeze.TransitionHeldUnscored:
@@ -474,6 +475,7 @@ func (o *Orchestrator) logFreezeTransition(
 			"unscored_slides", out.State.UnscoredSlides,
 			"max_unscored_slides", o.cfg.Phase2Thresholds.Lifecycle.WithDefaults().MaxExtensions)
 	case freeze.TransitionHeldLapsed:
+		obs.AnomalyFreezeHeldLapsedTotal.Inc()
 		o.logger.Warn("freeze hold slid — its expiry went unevaluated",
 			"pair", pair.String(),
 			"window", window.String(),

@@ -537,8 +537,9 @@ func TestPolicy_ExpiryNoticedOnTimeIsJudged(t *testing.T) {
 	}
 }
 
-// A stall that outlasts the hold costs no rung and no unscored slide, however long it ran and whatever the first bucket
-// after it says; it slides once, not once per missed extension.
+// A late expiry that reaches the policy costs no rung and no unscored slide, however late and whatever the first bucket
+// after the gap says; it slides once, not once per missed extension. (Whether a long stall reaches the policy at all is
+// the marker's lifetime, not the policy's.)
 func TestPolicy_LapsedExpirySlidesWithoutClimbing(t *testing.T) {
 	p := freeze.Policy{}
 	for _, late := range []time.Duration{2*time.Minute + time.Second, 20 * time.Minute, 3 * time.Hour} {

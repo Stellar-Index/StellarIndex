@@ -229,6 +229,7 @@ func registerFreezeLifecycleMetrics() {
 		AnomalyFreezeEscalatedTotal,
 		AnomalyFreezeExtensionsTotal,
 		AnomalyFreezeHeldUnscoredTotal,
+		AnomalyFreezeHeldLapsedTotal,
 		AnomalyFreezeReleasedTotal,
 		AnomalyFreezeRefiredAfterOverrideTotal,
 		AnomalyFreezeActive,
@@ -2660,6 +2661,14 @@ var AnomalyFreezeHeldUnscoredTotal = prometheus.NewCounter(
 	prometheus.CounterOpts{
 		Name: "stellarindex_anomaly_freeze_held_unscored_total",
 		Help: "ADR-0019 freeze holds that expired on an unscored bucket (restart bootstrap or scoring outage).",
+	},
+)
+
+// AnomalyFreezeHeldLapsedTotal counts hold expiries first evaluated late (a stalled tick) that slid unjudged; bounded per freeze.
+var AnomalyFreezeHeldLapsedTotal = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "stellarindex_anomaly_freeze_held_lapsed_total",
+		Help: "ADR-0019 freeze holds whose expiry was first evaluated more than two minutes late and slid without consuming an extension.",
 	},
 )
 

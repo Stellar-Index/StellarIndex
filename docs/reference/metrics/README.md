@@ -1797,6 +1797,12 @@ Counter, no labels.
 
 Holds that expired on an unscored bucket; no extension is used. At most 4 per freeze (`max_extensions`): the next unscored expiry escalates and counts under `stellarindex_anomaly_freeze_escalated_total`. A sustained rate across pairs means scoring is down.
 
+### `stellarindex_anomaly_freeze_held_lapsed_total`
+
+Counter, no labels.
+
+Holds whose expiry was first evaluated more than 2 minutes late (the tick was stalled) and slid unjudged; no extension or unscored slide is used. At most 4 per freeze (`max_extensions`), after which a late expiry is judged like any other. A rising rate means ticks are stalling across expiries.
+
 ### `stellarindex_anomaly_freeze_escalated_total`
 
 Counter, no labels. **Drives a severity:page rule.**
