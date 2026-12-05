@@ -124,6 +124,10 @@ type State struct {
 	// next unscored expiry escalates, so a pair that can never be scored still reaches an operator.
 	UnscoredSlides int `json:"unscored_slides,omitempty"`
 
+	// LapsedSlides counts expiries noticed more than [lapseSlack] late that slid without being judged; at
+	// [Policy.MaxExtensions] a late expiry is judged like any other.
+	LapsedSlides int `json:"lapsed_slides,omitempty"`
+
 	// Escalated records that the ladder ran out and an operator must act. An escalated freeze
 	// does NOT auto-unfreeze (ADR-0019: it stays active until manual unfreeze).
 	Escalated bool `json:"escalated,omitempty"`
@@ -144,7 +148,10 @@ type State struct {
 
 // Overridden returns the inactive State an override leaves behind: the ended ladder, remembered from now.
 func (s State) Overridden(now time.Time) State {
-	return State{ExtensionsUsed: s.ExtensionsUsed, UnscoredSlides: s.UnscoredSlides, Escalated: s.Escalated, OverriddenAt: now}
+	return State{
+		ExtensionsUsed: s.ExtensionsUsed, UnscoredSlides: s.UnscoredSlides, LapsedSlides: s.LapsedSlides,
+		Escalated: s.Escalated, OverriddenAt: now,
+	}
 }
 
 // Active reports whether the state describes a live freeze.
@@ -193,6 +200,9 @@ const (
 	// TransitionHeldUnscored: the hold expired on an unscored bucket and slid without consuming an
 	// extension.
 	TransitionHeldUnscored Transition = "held_unscored"
+	// TransitionHeldLapsed: the hold expired with no evaluation near its expiry (a stalled tick) and slid without
+	// consuming an extension or an unscored slide.
+	TransitionHeldLapsed Transition = "held_lapsed"
 	// TransitionEscalated — the ladder or the unscored-slide budget ran out; operator review (P1).
 	TransitionEscalated Transition = "escalated"
 	// TransitionReleased: the auto-unfreeze condition was met at expiry.
@@ -217,6 +227,10 @@ type Outcome struct {
 	// frozen.
 	MarkerTTL time.Duration
 }
+
+// lapseSlack is how late an expiry may be noticed and still count as evaluated on time: above one bucket's cadence, below
+// the marker grace, so a lapse is still seen while the marker lives.
+const lapseSlack = 2 * time.Minute
 
 // Evaluate advances the lifecycle by one bucket; pure, so persistence, marker IO, metrics and logging are the caller's.
 func (p Policy) Evaluate(prev State, sig Signal) Outcome {
@@ -249,6 +263,14 @@ func (p Policy) Evaluate(prev State, sig Signal) Outcome {
 		// Inside the hold: the streak keeps accumulating so the checks above and the expiry
 		// below read a CURRENT answer.
 		return p.frozen(st, TransitionHeld, sig.Now)
+
+	case sig.Now.Sub(st.HoldUntil) > lapseSlack && st.LapsedSlides < p.MaxExtensions:
+		// The expiry went unnoticed for longer than a live tick allows, so the streak had no chance to build: this
+		// bucket is the first evidence since the gap, not a verdict on the hold. Bounded, so a pair whose every expiry
+		// is missed still climbs the ladder on its own evidence.
+		st.LapsedSlides++
+		st.HoldUntil = sig.Now.Add(p.Extension)
+		return p.frozen(st, TransitionHeldLapsed, sig.Now)
 
 	case !sig.Scored && st.UnscoredSlides < p.MaxExtensions:
 		// Unscored expiry (post-restart bootstrap, scoring outage): slide without climbing the ladder,
@@ -289,6 +311,7 @@ func (p Policy) fire(prev State, sig Signal) Outcome {
 	}
 	st.ExtensionsUsed = prev.ExtensionsUsed
 	st.UnscoredSlides = prev.UnscoredSlides
+	st.LapsedSlides = prev.LapsedSlides
 	st.OverriddenAt = prev.OverriddenAt
 	if prev.Escalated {
 		st.Escalated = true
