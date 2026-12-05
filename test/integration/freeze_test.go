@@ -828,6 +828,62 @@ func TestFreezeEvents_MarkRecoveredUnlessHeld(t *testing.T) {
 	}
 }
 
+// A freeze that arrives while the sweep's close is deciding waits for it, then opens its own row; and a row an unlocked
+// closer closed while the sweep was deciding is not reported as the sweep's close.
+func TestFreezeEvents_MarkRecoveredUnlessHeld_SerialisedAgainstWriters(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	asset, _ := c.NewClassicAsset("USDC", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN")
+	quote, _ := c.NewFiatAsset("USD")
+	sink := timescale.NewFreezeEventSink(store)
+	decision := anomaly.Decision{Action: anomaly.ActionFreeze, Class: anomaly.ClassStablecoin, Reason: "phase2:3_signal_AND"}
+	if err := sink.RecordFreeze(ctx, asset, quote, "0.874500000000", decision); err != nil {
+		t.Fatalf("RecordFreeze: %v", err)
+	}
+
+	recorded := make(chan error, 1)
+	closed, err := sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+		func(freeze.State) (bool, error) {
+			go func() { recorded <- sink.RecordFreeze(ctx, asset, quote, "0.874600000000", decision) }()
+			select {
+			case err := <-recorded:
+				t.Errorf("RecordFreeze finished (err=%v) while the close held the pair: it reused the row being closed", err)
+				recorded <- err
+			case <-time.After(500 * time.Millisecond):
+			}
+			return false, nil
+		})
+	if err != nil || !closed {
+		t.Fatalf("close = (closed=%v, err=%v), want (true, nil)", closed, err)
+	}
+	if err := <-recorded; err != nil {
+		t.Fatalf("RecordFreeze after the close: %v", err)
+	}
+	if n := countOpenFreezeRows(t, ctx, dsn, asset.String(), quote.String()); n != 1 {
+		t.Fatalf("%d open rows after a freeze that waited for the close, want its own new row", n)
+	}
+	rows, err := store.ListFreezeEvents(ctx, false, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("ListFreezeEvents = (%d rows, err=%v), want the closed row and the new one", len(rows), err)
+	}
+
+	// An operator close takes no pair lock: when it lands while the sweep is deciding, the sweep reports no open row.
+	closed, err = sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+		func(freeze.State) (bool, error) {
+			return false, sink.MarkRecovered(ctx, asset, quote, "operator:test")
+		})
+	if closed || !errors.Is(err, freeze.ErrNoOpenRow) {
+		t.Fatalf("close of a row an operator closed meanwhile = (closed=%v, err=%v), want (false, ErrNoOpenRow)", closed, err)
+	}
+}
+
 // TestFreezeLadder_DurableAcrossRedisLoss pins what only Postgres answers: 0119 applies to a freeze_events chunk compressed
 // before migrating (a fresh DB has none), SaveLadder/LoadLadder round-trip the exact ladder on the open row, LoadLadder
 // honours recovered_at IS NULL, and a pre-0119 row (NULL hold_until) reads as no durable ladder, not a zero one.

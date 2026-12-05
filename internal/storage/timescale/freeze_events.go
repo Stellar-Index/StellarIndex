@@ -560,7 +560,8 @@ func (s *FreezeEventSink) MarkRecovered(ctx context.Context, asset, quote canoni
 var _ freeze.UnheldRecoverer = (*FreezeEventSink)(nil)
 
 // MarkRecoveredUnlessHeld implements [freeze.UnheldRecoverer]: the read, held and the close run under the pair's advisory
-// lock, which every ladder write and RecordFreeze take, and the close names the row it read.
+// lock, which RecordFreeze and SaveWindowLadder take, and the close names the row it read. A row another closer (which
+// takes no lock) closed meanwhile reports no open row.
 func (s *FreezeEventSink) MarkRecoveredUnlessHeld(
 	ctx context.Context,
 	asset, quote canonical.Asset,
@@ -607,9 +608,18 @@ func (s *FreezeEventSink) MarkRecoveredUnlessHeld(
 		       released_by         = $6
 		 WHERE asset_id = $1 AND quote_id = $2 AND frozen_at = $3 AND recovered_at IS NULL
 	`
-	if _, err := tx.ExecContext(ctx, q,
-		asset.String(), quote.String(), row.frozenAt, s.clock().UTC(), int64(ledger), releasedBy); err != nil {
+	res, err := tx.ExecContext(ctx, q,
+		asset.String(), quote.String(), row.frozenAt, s.clock().UTC(), int64(ledger), releasedBy)
+	if err != nil {
 		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w", asset.String(), quote.String(), err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: rows affected: %w", asset.String(), quote.String(), err)
+	}
+	if n == 0 {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w (%w)",
+			asset.String(), quote.String(), freeze.ErrNoOpenRow, ErrNotFound)
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld: commit: %w", err)
