@@ -105,7 +105,9 @@ stellarindex-ops freeze-unfreeze -config /etc/stellarindex.toml \
   -write
 ```
 
-   Without `-write` it is a fail-closed dry run; `-reason` is required for a mutation. It audits a `freeze.unfreeze` row, writes a `freeze:override:<asset>:<quote>` tombstone (5 min TTL), and clears the marker. `-list` STATE: `live`, `rehydrated`, `GONE`, `err`. A still-anomalous pair re-freezes next bucket; within 2 h the re-freeze resumes the ladder (`stellarindex_anomaly_freeze_refired_after_override_total`).
+   Without `-write` it is a fail-closed dry run; `-reason` is required for a mutation. It audits a `freeze.unfreeze` row, writes a `freeze:override:<asset>:<quote>` tombstone (6 h TTL), and clears the marker. `-list` STATE: `live`, `rehydrated`, `GONE`, `err`. A still-anomalous pair re-freezes next bucket; within 2 h the re-freeze resumes the ladder (`stellarindex_anomaly_freeze_refired_after_override_total`).
+   `-all -reason "..." -write` lifts every open freeze (check `-list` first); each pair gets its own audit row, and a pair that fails does not stop the rest.
+   Three or more pairs lifted this way within an hour raise the operator-unfreeze-rate ticket; that is expected after a bulk lift.
 5. Verify `rate(stellarindex_anomaly_freeze_engaged_total[5m])` returns to 0, `stellarindex_anomaly_freeze_released_total` increments, the `freeze:<asset>:<quote>` marker is gone and `flags.frozen` clears.
 
 Escalate: capture per-bucket `confidence`, `z_score`, `source_count` for +/-1 h and raw trades from `/v1/observations`.

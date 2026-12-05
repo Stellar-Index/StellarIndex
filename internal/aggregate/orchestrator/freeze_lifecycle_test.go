@@ -1015,10 +1015,13 @@ func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		tombstone bool
-		want      string
+		// earlier writes the tombstone before the freeze fires: the record of an older unfreeze, still inside its TTL.
+		earlier bool
+		want    string
 	}{
 		{name: "freeze_unfreeze", tombstone: true, want: "operator"},
 		{name: "lapse", tombstone: false, want: "lapsed"},
+		{name: "lapse_after_an_earlier_unfreeze", earlier: true, want: "lapsed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWiredFreezeFixture(t)
@@ -1026,13 +1029,18 @@ func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
 			if !ok {
 				t.Fatal("setup: the wired fixture must use freeze.Writer")
 			}
+			ctx := context.Background()
+			if tc.earlier {
+				if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "an earlier freeze"); err != nil {
+					t.Fatalf("RecordOverride: %v", err)
+				}
+			}
 			f.feed(t, manipQuoteAmount, "soroswap")
 			f.advance(t, closedBucket)
 			if !f.state().Active() {
 				t.Fatal("setup: freeze did not fire")
 			}
 
-			ctx := context.Background()
 			if tc.tombstone {
 				if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
 					t.Fatalf("RecordOverride: %v", err)
