@@ -32,8 +32,8 @@ type Recoverer interface {
 }
 
 // UnheldRecoverer closes the pair's open row only when held reports false for the row's durable ladder (zero when it has
-// none), with the check and the close serialised against every other writer of that row; closed=false means held said
-// true. With no open row it returns an error wrapping [ErrNoOpenRow]. Optional: a [Recoverer] without it is closed on a
+// none), with the check and the close serialised against a freeze opening or reusing the row; closed=false means held
+// said true. A reusing freeze is caught by held re-reading the marker, so [Writer] must set the marker before its row writes. With no open row it returns an error wrapping [ErrNoOpenRow]. Optional: a [Recoverer] without it is closed on a
 // separate ladder read.
 type UnheldRecoverer interface {
 	MarkRecoveredUnlessHeld(ctx context.Context, asset, quote canonical.Asset, releasedBy string,
