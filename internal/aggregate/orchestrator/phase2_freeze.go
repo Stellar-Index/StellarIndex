@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -313,6 +314,8 @@ func (o *Orchestrator) engageFreeze(
 	out freeze.Outcome,
 ) {
 	o.freezeStates[stateKey] = out.State
+	// A window frozen again owns its marker and ladder: an older release must not be finished over them.
+	delete(o.pendingReleases, stateKey)
 
 	o.mu.Lock()
 	o.freezesEngaged++
@@ -516,6 +519,10 @@ func (o *Orchestrator) releaseFreeze(
 	if o.cfg.FreezeWriter == nil {
 		return
 	}
+	// An operator closes its own record and a lapse is the recovery sweep's to judge; only an automatic release is finished here.
+	if transition == freeze.TransitionReleased {
+		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window}
+	}
 
 	// The marker and durable ladder are keyed by (asset, quote) but windows run independently, and the marker's presence is the pair-wide `flags.frozen`, so it must stay set while ANY window is frozen.
 	// Clearing it when a short window releases would let the next tick read the absent marker as an operator override (loadFreezeState) and republish a still-anomalous VWAP with frozen=false, with no self-heal. Retire it only when the LAST frozen window releases.
@@ -585,6 +592,58 @@ func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.P
 		o.logger.Info("freeze marker kept — it still records a sibling window's freeze this process has not evaluated",
 			"pair", pair.String(), "released_window", window.String())
 	}
+}
+
+// pendingRelease is one automatic release whose durable record is still to be confirmed retired.
+type pendingRelease struct {
+	pair   canonical.Pair
+	window time.Duration
+}
+
+// pendingReleaseBudget bounds one tick's pass over the pending releases, so a store that hangs costs the tick this once.
+const pendingReleaseBudget = 2 * time.Second
+
+// finishPendingReleases retries each pending release's durable retire; the marker is never retried, since a marker left
+// by a failed clear cannot be told from one a frozen leg's target inherited, and it expires on its TTL. It runs at the
+// end of a tick on its own budget, detached from the tick's deadline. One entry's failure does not stop the rest: a
+// missing row is per pair, and against a store that hangs the shared budget ends the pass.
+func (o *Orchestrator) finishPendingReleases(ctx context.Context) {
+	if len(o.pendingReleases) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pendingReleaseBudget)
+	defer cancel()
+	keys := make([]string, 0, len(o.pendingReleases))
+	for k := range o.pendingReleases {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		if o.finishPendingRelease(ctx, key) {
+			delete(o.pendingReleases, key)
+		}
+	}
+}
+
+// finishPendingRelease works one pending release and reports whether it is finished (or no longer this release's to finish).
+func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) bool {
+	p := o.pendingReleases[key]
+	if o.freezeStates[key].Active() {
+		return true
+	}
+	if o.releaseFinisher == nil {
+		return true
+	}
+	pairHeld := o.siblingWindowFrozen(p.pair, p.window)
+	if err := o.releaseFinisher.FinishRelease(ctx, p.pair.Base, p.pair.Quote, p.window, pairHeld); err != nil {
+		o.logger.Warn("freeze release not yet durable — retried next tick",
+			"pair", p.pair.String(), "window", p.window.String(), "err", err)
+		return false
+	}
+	return true
 }
 
 // siblingWindowFrozen reports whether any window OTHER than `window` still holds a live freeze for `pair`, keeping the shared marker alive until the last releases.

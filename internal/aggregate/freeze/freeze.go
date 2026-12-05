@@ -766,6 +766,50 @@ func DurableLadderLive(st State, grace time.Duration, now time.Time) bool {
 	return LadderStillLive(st, grace, now)
 }
 
+// FinishRelease re-applies the durable half of window's automatic release and returns the store error the release path
+// only logs. It retires window's durable ladder; then, unless pairHeld (the caller still has another window of the pair
+// frozen), the marker is live or another durable ladder holds the pair, it retires the pair ladder and closes the open
+// freeze row. A row already closed is the end state, not an error. Idempotent.
+func (w *Writer) FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration, pairHeld bool) error {
+	if w.windowLadder != nil && windowLabel(window) != "" {
+		err := w.windowLadder.SaveWindowLadder(ctx, asset, quote, window, State{})
+		if errors.Is(err, ErrNoOpenRow) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("freeze: retire durable window ladder: %w", err)
+		}
+	}
+	if pairHeld {
+		return nil
+	}
+	held, err := w.durableSiblingHeld(ctx, asset, quote, window)
+	if err != nil || held {
+		return err
+	}
+	if _, ok, err := w.readMarker(ctx, cachekeys.Freeze(asset, quote)); err != nil || ok {
+		// A live marker is another window's freeze, or a new one: the row is theirs.
+		return err
+	}
+	if w.ladder != nil {
+		err := w.ladder.SaveLadder(ctx, asset, quote, State{})
+		if errors.Is(err, ErrNoOpenRow) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("freeze: retire durable ladder: %w", err)
+		}
+	}
+	closer, ok := w.sink.(Recoverer)
+	if !ok {
+		return nil
+	}
+	if err := closer.MarkRecovered(ctx, asset, quote, ReleasedBySystemRecovery); err != nil && !errors.Is(err, ErrNoOpenRow) {
+		return fmt.Errorf("freeze: close released row: %w", err)
+	}
+	return nil
+}
+
 // Clear deletes the marker and retires the durable ladder, so a restart before the recovery sweep cannot re-freeze a cleared pair; idempotent, store write best-effort.
 func (w *Writer) Clear(ctx context.Context, asset, quote canonical.Asset) error {
 	key := cachekeys.Freeze(asset, quote)

@@ -179,7 +179,7 @@ func (s *FreezeEventSink) SaveLadder(ctx context.Context, asset, quote canonical
 		return nil //nolint:nilerr // RowsAffected support is driver-dependent; the UPDATE itself succeeded
 	}
 	if n == 0 {
-		return ErrNotFound
+		return errNoOpenLadderRow
 	}
 	return nil
 }
@@ -386,7 +386,7 @@ func (s *FreezeEventSink) SaveWindowLadder(
 		return fmt.Errorf("timescale: SaveWindowLadder %s/%s: %w", asset.String(), quote.String(), err)
 	}
 	if !ok {
-		return ErrNotFound
+		return errNoOpenLadderRow
 	}
 	entries := row.entries()
 	if state.Active() {
@@ -509,6 +509,10 @@ func (s *FreezeEventSink) ListOpen(ctx context.Context) ([]freeze.OpenFreezePair
 	}
 	return out, nil
 }
+
+// errNoOpenLadderRow is a ladder write that found no open row: ErrNotFound to callers that count it, and
+// freeze.ErrNoOpenRow to a release being finished, for which a closed row is the end state.
+var errNoOpenLadderRow = fmt.Errorf("%w (%w)", ErrNotFound, freeze.ErrNoOpenRow)
 
 // MarkRecovered closes the currently-firing row for (asset, quote) for the recovery worker; releasedBy must be "operator:<actor>" or "system:<worker>", and no open row returns ErrNotFound.
 func (s *FreezeEventSink) MarkRecovered(ctx context.Context, asset, quote canonical.Asset, releasedBy string) error {

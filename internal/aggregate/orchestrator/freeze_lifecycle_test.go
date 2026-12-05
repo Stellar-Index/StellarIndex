@@ -46,6 +46,8 @@ type freezeFixture struct {
 	mr     *miniredis.Miniredis
 	pair   canonical.Pair
 	now    time.Time
+	// ladders is the durable ladder store behind a wired fixture's writer; nil otherwise.
+	ladders *sinkShapedLadderStore
 }
 
 // newFreezeFixture seeds the LKG in cache and in the prev-VWAP comparator
@@ -1056,6 +1058,9 @@ func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
 			if f.state().Active() {
 				t.Fatalf("setup: the missing marker did not release: %+v", f.state())
 			}
+			if n := len(f.orch.pendingReleases); n != 0 {
+				t.Errorf("pending releases after a %s release = %d, want 0: only an automatic release is finished by the aggregator", tc.want, n)
+			}
 			for _, m := range []string{"operator", "lapsed"} {
 				want := 0.0
 				if m == tc.want {
@@ -1265,8 +1270,9 @@ func coldSiblingDecision() anomaly.Decision {
 func newWiredFreezeFixture(t *testing.T) *freezeFixture {
 	t.Helper()
 	f := newFreezeFixture(t)
+	f.ladders = newSinkShapedLadderStore()
 	w, err := freeze.NewWriter(f.rdb, 0,
-		freeze.WithLadderStore(newSinkShapedLadderStore(), 0),
+		freeze.WithLadderStore(f.ladders, 0),
 		freeze.WithClock(func() time.Time { return f.now }))
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
