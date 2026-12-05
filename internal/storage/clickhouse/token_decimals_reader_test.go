@@ -225,6 +225,10 @@ func TestDecimalsFromInstanceEntry_ReadsVariantMeta(t *testing.T) {
 	if got, ok := decimalsFromInstanceEntry(mkVariantMetaEntry(t, "Meta", nil)); !ok || got != 8 {
 		t.Fatalf("Meta variant: decimals = %d, ok = %v; want 8, true", got, ok)
 	}
+	// The pair display path reads the same map for the name and symbol.
+	if m, ok := displayMetaFromInstanceEntry(mkVariantMetaEntry(t, "Meta", nil)); !ok || m.Symbol != "BTC" || m.Name != "Bitcoin" || m.Decimals != 8 {
+		t.Fatalf("Meta variant display = %+v, ok = %v; want BTC / Bitcoin / 8", m, ok)
+	}
 	if got, ok := decimalsFromInstanceEntry(mkVariantMetaEntry(t, "Other", nil)); ok {
 		t.Fatalf("an unlisted variant key declared a scale: %d", got)
 	}

@@ -205,7 +205,7 @@ single-element vector (`Vec[Symbol("Config")]`, Rust's derived encoding for a
 fieldless enum variant) rather than a bare symbol. Reading only the token-sdk
 spelling found nothing and reported "no metadata".
 
-So the scale is read on two axes. The **map** is `METADATA` or `Config`, each
+So the scale is read on two axes. The **map** is `METADATA`, `Config` or `Meta`, each
 under either key encoding. The **field** inside it is `decimal` — the
 soroban-token-sdk spelling — or `decimals`, which hand-written tokens use.
 Every combination is read, and blended never: a contract declaring two different
