@@ -94,10 +94,12 @@ const (
 
 var errOffTickFanoutFull = errors.New("off-tick webhook fan-out queue is full")
 
+// offTickJob is one queued fan-out, or, when run is set, one deferred hook.
 type offTickJob struct {
 	eventType platform.WebhookEventType
 	key       string
 	payload   []byte
+	run       func(ctx context.Context)
 }
 
 // offTickPublisher queues a fan-out for one worker goroutine, so the caller's tick neither waits on one INSERT per
@@ -133,6 +135,23 @@ func (p *offTickPublisher) PublishOnce(
 	}
 }
 
+// deferredFreezeHook runs hook on the off-tick worker. The freeze row is written inside the price refresh, and the hook
+// reads the pair's market substance from the same database before it publishes, so run in line it would hold the tick
+// for that read once per pair frozen in the bucket.
+func deferredFreezeHook(logger *slog.Logger, q *offTickPublisher, hook timescale.FreezeHook) timescale.FreezeHook {
+	return func(_ context.Context, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
+		job := offTickJob{run: func(ctx context.Context) { hook(ctx, asset, quote, frozenValue, decision) }}
+		select {
+		case q.jobs <- job:
+		default:
+			obs.CustomerWebhookFanoutFailuresTotal.WithLabelValues(
+				string(platform.WebhookEventAnomalyFreeze), obs.FanoutFailureQueueFull).Inc()
+			logger.Error("anomaly.freeze webhook lost: off-tick queue is full",
+				"asset", asset.String(), "quote", quote.String())
+		}
+	}
+}
+
 // run publishes queued fan-outs until ctx ends, then publishes what is already queued and closes done.
 func (p *offTickPublisher) run(ctx context.Context) {
 	defer close(p.done)
@@ -165,6 +184,12 @@ func (p *offTickPublisher) wait(d time.Duration) {
 // publish runs one fan-out on its own budget, and once more when subscribers were missed: the event key makes the
 // second pass enqueue only those.
 func (p *offTickPublisher) publish(ctx context.Context, j offTickJob) {
+	if j.run != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
+		defer cancel()
+		j.run(rctx)
+		return
+	}
 	var (
 		res customerwebhook.PublishResult
 		err error
