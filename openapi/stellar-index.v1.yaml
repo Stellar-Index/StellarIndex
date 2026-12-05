@@ -25466,6 +25466,23 @@ components:
                 page-severity first, capped at 16 entries). Empty when
                 no alerts are firing OR no Prometheus backend is wired.
               items: { $ref: "#/components/schemas/ActiveIncident" }
+            observation_count:
+              type: integer
+              description: |
+                Firing alerts that record a condition observed at a
+                third party (for example an oracle that stopped
+                publishing one feed), not a fault in this service.
+                They are in none of the counts above and not in
+                `active`. A page-severity alert is never an
+                observation.
+            observations:
+              type: array
+              description: |
+                The observations, deduplicated by alertname and capped
+                at 16. `severity` here is only ever `ticket` or
+                `informational`. An alertname that also fires as an
+                incident is listed under `active` only.
+              items: { $ref: "#/components/schemas/ActiveIncident" }
         incidents_status:
           type: string
           enum: [ok, degraded, unknown]
@@ -25476,9 +25493,13 @@ components:
             so a banner reading `active_count` via a `?? 0` chain would
             publish "0 active alerts" while alerting is blind. Read this
             field first:
-              - "ok":       query succeeded, no alerts firing.
-              - "degraded": query succeeded, one or more alerts firing
-                            (see the counts + `active` list).
+              - "ok":       query succeeded, no incident alerts firing.
+                            Observations of third parties may still
+                            be listed (`observation_count`); they do
+                            not degrade this field.
+              - "degraded": query succeeded, one or more incident
+                            alerts firing (see the counts + `active`
+                            list).
               - "unknown":  the alerts query FAILED, or no metrics
                             backend is wired — the counts are NOT
                             trustworthy; render "unknown", not "0 active".

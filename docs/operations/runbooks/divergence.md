@@ -107,7 +107,7 @@ Related: [`ingestion-events.md#stellarindex_oracle_stream_unmapped`](ingestion-e
 
 ## stellarindex_oracle_stale
 
-`for: 2m`, ticket. Expr (keep it bare; do not add `on()`/`ignoring()`):
+`for: 2m`, ticket, `scope: observation`: it routes as a ticket, and `/v1/status` reports it under `observation_count`, not `ticket_count`, because it records a third party's publication rhythm (our own ingest stalls have their own alerts in `ingestion.md`). Expr (keep it bare; do not add `on()`/`ignoring()`):
 
 ```promql
 (time() - stellarindex_oracle_last_update_unix)
