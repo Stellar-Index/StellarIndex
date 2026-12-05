@@ -533,15 +533,12 @@ func (o *Orchestrator) releaseFreeze(
 			if err := o.windowedFreeze.RetireWindowLadder(ctx, pair.Base, pair.Quote, window); err != nil {
 				o.logger.Warn("freeze ladder retire failed — this window's released ladder stays in the marker",
 					"pair", pair.String(), "window", window.String(), "err", err)
-				o.markReleaseUnmarked(stateKey)
 			}
 		}
 		return
 	}
 
-	if !o.clearReleasedMarker(ctx, pair, window) {
-		o.markReleaseUnmarked(stateKey)
-	}
+	o.clearReleasedMarker(ctx, pair, window)
 }
 
 // overrideMode labels a release detected as a missing marker: "operator" when freeze-unfreeze left its tombstone (or the writer cannot
@@ -567,49 +564,39 @@ func (o *Orchestrator) overrideMode(ctx context.Context, pair canonical.Pair) st
 // blind to windows under [Config.MinUSDVolume] or after a restart,
 // so a window-aware writer releases against the marker's own record ([WindowedFreezeMarker.ReleaseWindow]) and keeps a still-frozen
 // sibling's marker; others clear outright (an idempotent DEL after an operator override).
-// It reports whether the marker side landed.
-func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.Pair, window time.Duration) bool {
+func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.Pair, window time.Duration) {
 	if o.windowedFreeze == nil {
 		if err := o.cfg.FreezeWriter.Clear(ctx, pair.Base, pair.Quote); err != nil {
-			o.logger.Warn("freeze marker clear failed — flags.frozen stays set until it is retried or its TTL",
+			o.logger.Warn("freeze marker clear failed — flags.frozen stays set until its TTL",
 				"pair", pair.String(), "err", err)
-			return false
 		}
-		return true
+		return
 	}
 	kept, err := o.windowedFreeze.ReleaseWindow(ctx, pair.Base, pair.Quote, window)
 	if err != nil {
-		o.logger.Warn("freeze marker release failed — flags.frozen stays set until it is retried or its TTL",
+		o.logger.Warn("freeze marker release failed — flags.frozen stays set until its TTL",
 			"pair", pair.String(), "window", window.String(), "err", err)
-		return false
+		return
 	}
 	if kept {
 		o.logger.Info("freeze marker kept — it still records a sibling window's freeze this process has not evaluated",
 			"pair", pair.String(), "released_window", window.String())
 	}
-	return true
 }
 
-// pendingRelease is one automatic release still to be confirmed; unmarked means its marker write failed too.
+// pendingRelease is one automatic release whose durable record is still to be confirmed retired.
 type pendingRelease struct {
-	pair     canonical.Pair
-	window   time.Duration
-	unmarked bool
+	pair   canonical.Pair
+	window time.Duration
 }
 
 // pendingReleaseBudget bounds one tick's pass over the pending releases, so a store that hangs costs the tick this once.
 const pendingReleaseBudget = 2 * time.Second
 
-func (o *Orchestrator) markReleaseUnmarked(stateKey string) {
-	if p, ok := o.pendingReleases[stateKey]; ok {
-		p.unmarked = true
-		o.pendingReleases[stateKey] = p
-	}
-}
-
-// finishPendingReleases retries each pending release's marker write and durable retire. It runs at the end of a tick on
-// its own budget, detached from the tick's deadline. One entry's failure does not stop the rest: a missing row is per pair,
-// and against a store that hangs the shared budget ends the pass.
+// finishPendingReleases retries each pending release's durable retire; the marker is never retried, since a marker left
+// by a failed clear cannot be told from one a frozen leg's target inherited, and it expires on its TTL. It runs at the
+// end of a tick on its own budget, detached from the tick's deadline. One entry's failure does not stop the rest: a
+// missing row is per pair, and against a store that hangs the shared budget ends the pass.
 func (o *Orchestrator) finishPendingReleases(ctx context.Context) {
 	if len(o.pendingReleases) == 0 {
 		return
@@ -637,13 +624,6 @@ func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) boo
 	if o.freezeStates[key].Active() {
 		return true
 	}
-	if p.unmarked {
-		if !o.markerIsOursToClear(p.pair) || !o.retryReleaseMarker(ctx, p) {
-			return false
-		}
-		p.unmarked = false
-		o.pendingReleases[key] = p
-	}
 	if o.releaseFinisher == nil {
 		return true
 	}
@@ -654,31 +634,6 @@ func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) boo
 		return false
 	}
 	return true
-}
-
-// markerIsOursToClear reports whether a pending release may clear pair's marker now: only on a tick whose triangulation
-// pass completed without the pair inheriting a leg's freeze. On a cut tick the answer is unknown, so the retry waits.
-func (o *Orchestrator) markerIsOursToClear(pair canonical.Pair) bool {
-	if !o.triangulated {
-		return false
-	}
-	_, inherited := o.inheritedFreeze[pair.String()]
-	return !inherited
-}
-
-// retryReleaseMarker repeats the marker half of a release, by the same sibling rule releaseFreeze applied.
-func (o *Orchestrator) retryReleaseMarker(ctx context.Context, p pendingRelease) bool {
-	if o.siblingWindowFrozen(p.pair, p.window) {
-		if o.windowedFreeze == nil {
-			return true
-		}
-		if err := o.windowedFreeze.RetireWindowLadder(ctx, p.pair.Base, p.pair.Quote, p.window); err != nil {
-			o.logger.Warn("freeze ladder retire retry failed", "pair", p.pair.String(), "window", p.window.String(), "err", err)
-			return false
-		}
-		return true
-	}
-	return o.clearReleasedMarker(ctx, p.pair, p.window)
 }
 
 // siblingWindowFrozen reports whether any window OTHER than `window` still holds a live freeze for `pair`, keeping the shared marker alive until the last releases.

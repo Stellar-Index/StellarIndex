@@ -443,15 +443,10 @@ type Orchestrator struct {
 	// marker was written, so these keys skip that reading until a write lands. Lock-free as freezeStates.
 	markerUnwritten map[string]struct{}
 
-	// pendingReleases holds the automatic releases whose marker or durable record has not been confirmed retired; they
-	// are finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
+	// pendingReleases holds the automatic releases whose durable record has not been confirmed retired; they are
+	// finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
 	pendingReleases map[string]pendingRelease
 	releaseFinisher FreezeReleaseFinisher
-	// inheritedFreeze is the triangulation targets that inherited a leg's freeze in the last completed triangulation
-	// pass: their marker belongs to the leg's freeze, so a pending release must not clear it. triangulated is whether this
-	// tick's pass completed; until one does, the set says nothing about this tick.
-	inheritedFreeze map[string]struct{}
-	triangulated    bool
 
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
 	// In-memory only, so a restart falls back to the stricter upper gate; same invariant as prevVWAPs.
@@ -518,7 +513,6 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		freezeStates:      make(map[string]freeze.State, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		markerUnwritten:   make(map[string]struct{}),
 		pendingReleases:   make(map[string]pendingRelease),
-		inheritedFreeze:   make(map[string]struct{}),
 		bootstrapReleased: make(map[string]bool, len(cfg.Pairs)),
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		refreshOrder:      refreshOrder(cfg),
@@ -599,7 +593,6 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	tickCtx, cancel := context.WithTimeout(ctx, o.cfg.TickTimeout)
 	defer cancel()
 
-	o.triangulated = false
 	tickHadError, loopErr := o.refreshAllPairs(tickCtx, now)
 	if loopErr != nil && ctx.Err() != nil {
 		// The CALLER's context ended (shutdown): stop here; only the tick's own deadline finishes
@@ -612,10 +605,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	if tickCtx.Err() == nil {
 		// Triangulation runs AFTER the per-pair refresh so legs read fresh VWAPs; failures are logged and counted, never abort the tick.
 		// Skipped on a cut tick: a composite must not be routed over a partial edge set.
-		clear(o.inheritedFreeze)
 		o.triangulateAll(tickCtx)
-		// A pass the deadline cut may not have reached every target.
-		o.triangulated = tickCtx.Err() == nil
 
 		// Divergence refresh runs AFTER the per-pair VWAPs are cached so RefreshPair has a fresh price; best-effort per pair, never aborts the tick.
 		o.refreshDivergenceAll(tickCtx, now)

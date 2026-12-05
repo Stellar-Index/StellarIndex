@@ -152,10 +152,9 @@ func TestFinishPendingReleases_PassesAFrozenSibling(t *testing.T) {
 	}
 }
 
-// A target that inherited a leg's freeze owns its marker through the leg. A pending marker retry waits while the last
-// completed triangulation pass recorded the inheritance, and on any tick whose pass did not complete: a cut tick says
-// nothing about whether the leg is still frozen.
-func TestFinishPendingReleases_MarkerRetryWaitsForAnInheritedFreeze(t *testing.T) {
+// A marker still live when a release is pending may be a freeze the pair inherited from a frozen leg, so the pending
+// pass leaves it and the open row alone, and does not keep retrying against it.
+func TestFinishPendingReleases_LeavesALiveMarker(t *testing.T) {
 	f := newWiredFreezeFixture(t)
 	w, ok := f.orch.cfg.FreezeWriter.(*freeze.Writer)
 	if !ok {
@@ -165,46 +164,17 @@ func TestFinishPendingReleases_MarkerRetryWaitsForAnInheritedFreeze(t *testing.T
 	if err := w.Mark(ctx, f.pair.Base, f.pair.Quote, "0.1242", coldSiblingDecision()); err != nil {
 		t.Fatalf("Mark: %v", err)
 	}
-	f.orch.pendingReleases[f.stateKey()] = pendingRelease{pair: f.pair, window: freezeTestWindow, unmarked: true}
-	kept := func(when string) {
-		t.Helper()
-		f.orch.finishPendingReleases(ctx)
-		if _, present, _ := w.LoadState(ctx, f.pair.Base, f.pair.Quote); !present {
-			t.Fatalf("%s: the pending release cleared the inherited freeze's marker", when)
-		}
-		if len(f.orch.pendingReleases) != 1 {
-			t.Fatalf("%s: pending = %d, want the entry kept", when, len(f.orch.pendingReleases))
-		}
-	}
+	f.orch.pendingReleases[f.stateKey()] = pendingRelease{pair: f.pair, window: freezeTestWindow}
 
-	f.orch.triangulated = true
-	f.orch.inheritedFreeze[f.pair.String()] = struct{}{}
-	kept("pass completed, pair inherited")
-
-	// A cut tick, however long after: the pass did not run, so the set is not evidence the leg thawed.
-	f.now = f.now.Add(10 * f.orch.cfg.Interval)
-	f.orch.triangulated = false
-	clear(f.orch.inheritedFreeze)
-	kept("triangulation did not complete this tick")
-
-	f.orch.triangulated = true
 	f.orch.finishPendingReleases(ctx)
-	if _, present, _ := w.LoadState(ctx, f.pair.Base, f.pair.Quote); present {
-		t.Error("the stale marker was not cleared once a completed pass showed no inherited freeze")
-	}
-	if len(f.orch.pendingReleases) != 0 {
-		t.Errorf("pending = %d, want 0", len(f.orch.pendingReleases))
-	}
-}
 
-// A tick cut by its deadline leaves triangulated false, so pending marker retries wait for the next full tick.
-func TestTick_CutTickLeavesTriangulationUnconfirmed(t *testing.T) {
-	f := newWiredFreezeFixture(t)
-	f.orch.triangulated = true
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_ = f.orch.Tick(ctx)
-	if f.orch.triangulated {
-		t.Error("triangulated stayed true across a tick whose passes did not run")
+	if _, present, _ := w.LoadState(ctx, f.pair.Base, f.pair.Quote); !present {
+		t.Error("the pending release cleared a live marker")
+	}
+	if f.ladders.retired {
+		t.Error("the pending release retired the pair's durable ladder under a live marker")
+	}
+	if n := len(f.orch.pendingReleases); n != 0 {
+		t.Errorf("pending = %d, want 0: a live marker ends this release's claim on the row", n)
 	}
 }
