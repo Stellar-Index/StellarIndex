@@ -1519,7 +1519,7 @@ func TestClassifyTTLLiveness_SlimProjectionEndToEnd(t *testing.T) {
 }
 
 // TestClassifyTTLLiveness_ContractSizedKeySet: a key set at the storage-supply entry limit resolves in one
-// lookup (the hashes ride a query parameter, not the query text) with the same verdicts as small sets,
+// lookup (the hashes ride an external table, not the query text) with the same verdicts as small sets,
 // including key hashes ending in 0x00 (about 1 in 256, so present at this size).
 func TestClassifyTTLLiveness_ContractSizedKeySet(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
