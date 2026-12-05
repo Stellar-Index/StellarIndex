@@ -205,7 +205,6 @@ func (o *Orchestrator) stepFreezeLifecycle(
 	sig freeze.Signal,
 	decision anomaly.Decision,
 ) bool {
-	o.freezeStepped[stateKey] = struct{}{}
 	prev, overridden, err := o.loadFreezeState(ctx, pair, window, stateKey)
 	if err != nil {
 		// Unknown is not "never frozen": this may be the first bucket
@@ -232,44 +231,36 @@ func (o *Orchestrator) stepFreezeLifecycle(
 	return true
 }
 
-// unsteppedFreezeKeepAlive bounds the end-of-tick marker refresh; it runs after the tick's own deadline may have fired.
-const unsteppedFreezeKeepAlive = 5 * time.Second
+// undecidedFreezeStepBudget bounds the end-of-tick freeze pass; it runs after the tick's own deadline may have fired.
+const undecidedFreezeStepBudget = 5 * time.Second
 
-// keepUnsteppedFreezesAlive refreshes the marker and held value of every frozen window this tick did not evaluate (cut before
-// reaching it, or its fetch failed). A marker expires at the remaining hold plus a grace period and its absence reads as the
-// operator override, so without this a freeze nobody evaluated would publish its next bucket with no release check.
-// It only extends keys that still exist: a marker an operator deleted stays deleted.
-func (o *Orchestrator) keepUnsteppedFreezesAlive(ctx context.Context, now time.Time) {
-	if o.markerExtender == nil || ctx.Err() != nil {
+// stepUndecidedFreezes advances the freeze lifecycle of every window whose closed bucket this tick left undecided (cut before
+// reaching it, or its fetch failed) and whose hold has run out or whose state this process has not loaded yet. A marker expires
+// one grace period after its hold and its absence reads as the operator override, so without this a freeze nobody evaluated
+// would publish its next bucket with no release check. The step is the unscored one an empty bucket takes: it slides the hold in
+// the marker and the durable ladder, so a restart finds the freeze live, and it still honours an operator's removed marker.
+// A window inside its hold is left alone: its marker outlives the hold by construction and an unscored step would cost it
+// the release streak it has earned.
+func (o *Orchestrator) stepUndecidedFreezes(ctx context.Context, now time.Time) {
+	if ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, unsteppedFreezeKeepAlive)
+	ctx, cancel := context.WithTimeout(ctx, undecidedFreezeStepBudget)
 	defer cancel()
-	grace := o.cfg.Phase2Thresholds.Lifecycle.WithDefaults().MarkerGrace
+	bucketEnd := now.Truncate(closedBucket)
 	for _, pair := range o.cfg.Pairs {
-		var markerTTL time.Duration
-		unstepped := false
 		for _, window := range o.cfg.Windows {
 			stateKey := pair.String() + ":" + window.String()
-			st := o.freezeStates[stateKey]
-			if !st.Active() {
+			if prior, ok := o.decidedBuckets[stateKey]; ok && prior.end.Equal(bucketEnd) {
 				continue
 			}
-			ttl := max(st.HoldUntil.Sub(now), 0) + grace
-			// The marker is pair-wide: it must outlive the longest hold among the pair's frozen windows.
-			markerTTL = max(markerTTL, ttl)
-			if _, stepped := o.freezeStepped[stateKey]; stepped {
+			if st, cached := o.freezeStates[stateKey]; cached && (!st.Active() || now.Before(st.HoldUntil)) {
 				continue
 			}
-			unstepped = true
-			o.keepFrozenVWAPAlive(ctx, pair, window, ttl)
-		}
-		if !unstepped {
-			continue
-		}
-		if err := o.markerExtender.ExtendMarker(ctx, pair.Base, pair.Quote, markerTTL); err != nil {
-			o.logger.Warn("freeze marker keep-alive failed — an unevaluated freeze may lapse",
-				"pair", pair.String(), "err", err)
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = o.unpricedBucket(ctx, pair, window, now) //nolint:errcheck // unpricedBucket never returns an error
 		}
 	}
 }

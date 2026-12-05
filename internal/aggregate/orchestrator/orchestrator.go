@@ -88,12 +88,6 @@ type WindowedFreezeMarker interface {
 	ReleaseWindow(ctx context.Context, asset, quote canonical.Asset, window time.Duration) (kept bool, err error)
 }
 
-// FreezeMarkerExtender pushes out an existing marker's expiry without rewriting it; a marker that is gone stays gone, so an
-// operator's force-unfreeze is never undone. Optional like [WindowedFreezeMarker].
-type FreezeMarkerExtender interface {
-	ExtendMarker(ctx context.Context, asset, quote canonical.Asset, ttl time.Duration) error
-}
-
 // FreezeOverrideReader tells an operator's force-unfreeze (a tombstone written by `stellarindex-ops freeze-unfreeze`) from a marker that lapsed on its own; optional like [WindowedFreezeMarker].
 type FreezeOverrideReader interface {
 	OverrideRecorded(ctx context.Context, asset, quote canonical.Asset) (bool, error)
@@ -452,11 +446,6 @@ type Orchestrator struct {
 	windowedFreeze WindowedFreezeMarker
 	overrideReader FreezeOverrideReader
 	overrideAt     FreezeOverrideTimeReader
-	markerExtender FreezeMarkerExtender
-
-	// freezeStepped is the keys whose lifecycle ran this tick; [Orchestrator.keepUnsteppedFreezesAlive] covers the rest.
-	// Per-tick, lock-free as freezeStates.
-	freezeStepped map[string]struct{}
 
 	// clock is injectable so the freeze ladder, measured in tens of minutes, is testable without
 	// sleeping. Defaults to time.Now.
@@ -511,7 +500,6 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		lastWriteAt:       make(map[string]time.Time, len(cfg.Pairs)),
 		lastComposites:    make(map[string]compositeSample, len(cfg.Triangulations)*max(len(cfg.Windows), 1)),
 		freezeStates:      make(map[string]freeze.State, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
-		freezeStepped:     make(map[string]struct{}),
 		markerUnwritten:   make(map[string]struct{}),
 		bootstrapReleased: make(map[string]bool, len(cfg.Pairs)),
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
@@ -527,9 +515,6 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 	}
 	if reader, ok := cfg.FreezeWriter.(FreezeOverrideTimeReader); ok {
 		o.overrideAt = reader
-	}
-	if extender, ok := cfg.FreezeWriter.(FreezeMarkerExtender); ok {
-		o.markerExtender = extender
 	}
 	return o
 }
@@ -586,7 +571,6 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 	o.tickCompositeRefs = make(map[string]compositeReference)
 	o.heldDirect = make(map[string]heldDirect)
 	o.tickLiveTails = make(map[string][]timescale.TradeMinuteSum)
-	o.freezeStepped = make(map[string]struct{})
 	defer func() { o.tickLiveTails = nil }()
 
 	// Every store and cache call below runs on tickCtx so none outlives the wedge guard
@@ -612,7 +596,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 		o.refreshDivergenceAll(tickCtx, now)
 	}
 	o.flushHeldDirect(tickCtx)
-	o.keepUnsteppedFreezesAlive(ctx, now)
+	o.stepUndecidedFreezes(ctx, now)
 
 	// The tick's own deadline fired (caller's context still live): the tick is an error but still does end-of-tick accounting, so staleness gauges keep climbing for pairs the cut tick didn't reach.
 	timedOut := ctx.Err() == nil && tickCtx.Err() != nil
