@@ -17,9 +17,10 @@ const maxSaneTokenDecimals = 38
 // of its capitalisation). Never blended: see [decimalsFromInstanceEntry].
 var tokenDecimalsKeys = []string{"decimal", "decimals"}
 
-// tokenMetadataMapKeys are the instance-storage keys whose map may carry the scale, in preference order: `METADATA` (soroban-token-sdk)
-// and `Config` (private-credit deal tokens). Both are read and never blended: differing scales are refused by [decimalsFromInstance].
-var tokenMetadataMapKeys = []string{"METADATA", "Config"}
+// tokenMetadataMapKeys are the instance-storage keys whose map may carry the scale, in preference order: `METADATA` (soroban-token-sdk),
+// `Config` (private-credit deal tokens) and `Meta` (bridged tokens keyed by an enum variant). All are read and never blended: differing
+// scales are refused by [decimalsFromInstance].
+var tokenMetadataMapKeys = []string{"METADATA", "Config", "Meta"}
 
 // TokenDecimals resolves a token contract's decimals() from its instance METADATA map without executing WASM; found=false (nil error) when unavailable, and callers serve the scale as unknown, never a default.
 func (r *ExplorerReader) TokenDecimals(ctx context.Context, contractID string) (uint32, bool, error) {
