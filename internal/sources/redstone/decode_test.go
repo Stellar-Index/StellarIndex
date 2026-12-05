@@ -402,7 +402,7 @@ func TestDecode_RWAandQuoteCurrency(t *testing.T) {
 	}
 }
 
-// The registry must hold exactly the 33 known mainnet feeds (19 from ADR-0028,
+// The registry must hold exactly the 34 known mainnet feeds (19 from ADR-0028,
 // 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL, its /USD sibling and the share-price feed that succeeds it);
 // a drift means a feed changed without updating docs and this count.
 func TestFeedRegistry_Has34Feeds(t *testing.T) {
@@ -497,6 +497,29 @@ func TestKeptRawFeeds_DisjointFromRegistry(t *testing.T) {
 		}
 		if _, err := rawFeedEntry(feedID); err != nil {
 			t.Errorf("keptRawFeeds[%q] is unrepresentable as raw (it would be dropped, not kept): %v", feedID, err)
+		}
+	}
+}
+
+// An unregistered feed counts as unknown; a registered feed outside its ledgers and a kept-raw feed, in the same batch, do not.
+func TestDecode_UnknownFeedCountedBesideUncountedRawFeeds(t *testing.T) {
+	const kept = "KEPT_RAW_FOR_TEST"
+	keptRawFeeds[kept] = "test entry"
+	t.Cleanup(func() { delete(keptRawFeeds, kept) })
+	recorded := obs.SourceUnknownSymbolsTotal.WithLabelValues(SourceName)
+
+	before := testutil.ToFloat64(recorded)
+	updates := decodeBatchAt(t, earnUSDCFeedHandoverLedger,
+		[]string{"earnUSDC_PPS_FUNDAMENTAL/USD", kept, "NOTAFEED"}, []int64{1_02175554, 5_000_000, 9_000_000})
+	if got := testutil.ToFloat64(recorded) - before; got != 1 {
+		t.Errorf("unknown_symbols_total rose by %v, want 1 (only the unregistered NOTAFEED)", got)
+	}
+	if len(updates) != 3 {
+		t.Fatalf("%d updates, want 3", len(updates))
+	}
+	for i, u := range updates {
+		if u.Asset.IsMapped() {
+			t.Errorf("updates[%d] asset = %s, want a raw asset", i, u.Asset)
 		}
 	}
 }
