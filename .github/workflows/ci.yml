@@ -584,7 +584,7 @@ jobs:
   test:
     name: unit tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     needs: [preflight]
     # §B: pure Go work, gated on preflight's `go` class — with a
     # STEP-level `if:` on each work step (see the REQUIRED-CHECK NOTE on
@@ -612,15 +612,16 @@ jobs:
           done
           echo "::error::go mod download failed after 3 attempts"; exit 1
       - name: Test with race detector
-        # Go's default 10m per-binary timeout: api/v1 and canonical take up
-        # to 240 s here under race+coverage. The job's 20m cap backstops a hang.
+        # api/v1 and aggregate/orchestrator take 430 to 600 s here under
+        # race+coverage, so Go's default 10m per-binary timeout fails a slow
+        # runner. The job's 35m cap backstops a hang.
         # PRs test the packages the diff reaches; the full run tests ./...
         if: needs.preflight.outputs.go_pkgs != ''
         env:
           GO_PKGS: ${{ needs.preflight.outputs.go_pkgs }}
         run: |
           read -r -a pkgs <<<"$GO_PKGS"
-          go test -race -coverprofile=coverage.txt -covermode=atomic "${pkgs[@]}"
+          go test -race -timeout 20m -coverprofile=coverage.txt -covermode=atomic "${pkgs[@]}"
       - name: Compile integration-tagged tests (no Docker)
         # Catches build-tag breakage (an interface change that
         # doesn't update an `//go:build integration` test) without
