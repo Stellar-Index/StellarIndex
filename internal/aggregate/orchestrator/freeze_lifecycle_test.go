@@ -46,6 +46,8 @@ type freezeFixture struct {
 	mr     *miniredis.Miniredis
 	pair   canonical.Pair
 	now    time.Time
+	// ladders is the durable ladder store behind a wired fixture's writer; nil otherwise.
+	ladders *sinkShapedLadderStore
 }
 
 // newFreezeFixture seeds the LKG in cache and in the prev-VWAP comparator
@@ -1257,8 +1259,9 @@ func coldSiblingDecision() anomaly.Decision {
 func newWiredFreezeFixture(t *testing.T) *freezeFixture {
 	t.Helper()
 	f := newFreezeFixture(t)
+	f.ladders = newSinkShapedLadderStore()
 	w, err := freeze.NewWriter(f.rdb, 0,
-		freeze.WithLadderStore(newSinkShapedLadderStore(), 0),
+		freeze.WithLadderStore(f.ladders, 0),
 		freeze.WithClock(func() time.Time { return f.now }))
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

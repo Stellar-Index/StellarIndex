@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 type sinkShapedLadderStore struct {
 	windows map[time.Duration]freeze.State
 	retired bool
+	// failSaves makes every write fail, as an unreachable database does.
+	failSaves bool
 }
 
 func newSinkShapedLadderStore() *sinkShapedLadderStore {
@@ -46,6 +49,9 @@ func (s *sinkShapedLadderStore) summary() freeze.State {
 }
 
 func (s *sinkShapedLadderStore) SaveLadder(_ context.Context, _, _ canonical.Asset, st freeze.State) error {
+	if s.failSaves {
+		return errors.New("ladder store unreachable")
+	}
 	if !st.Active() { // NULL hold_until also NULLs window_ladders (SaveLadder's CASE)
 		s.windows = map[time.Duration]freeze.State{}
 		s.retired = true
@@ -59,6 +65,9 @@ func (s *sinkShapedLadderStore) LoadLadder(_ context.Context, _, _ canonical.Ass
 }
 
 func (s *sinkShapedLadderStore) SaveWindowLadder(_ context.Context, _, _ canonical.Asset, w time.Duration, st freeze.State) error {
+	if s.failSaves {
+		return errors.New("ladder store unreachable")
+	}
 	if st.Active() {
 		s.windows[w] = st
 	} else {

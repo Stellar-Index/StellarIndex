@@ -93,6 +93,12 @@ type FreezeOverrideReader interface {
 	OverrideRecorded(ctx context.Context, asset, quote canonical.Asset) (bool, error)
 }
 
+// FreezeReleaseFinisher re-applies the durable half of an automatic release: it retires the window's durable ladder and,
+// once nothing holds the pair, closes its open freeze row. Idempotent; optional like [FreezeOverrideReader].
+type FreezeReleaseFinisher interface {
+	FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error
+}
+
 // FreezeOverrideTimeReader dates the tombstone, so a key with no marker of its own can tell an override of this freeze from
 // an older one; optional like [FreezeOverrideReader].
 type FreezeOverrideTimeReader interface {
@@ -437,6 +443,11 @@ type Orchestrator struct {
 	// marker was written, so these keys skip that reading until a write lands. Lock-free as freezeStates.
 	markerUnwritten map[string]struct{}
 
+	// pendingReleases holds the automatic releases whose marker or durable record has not been confirmed retired; they
+	// are finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
+	pendingReleases map[string]pendingRelease
+	releaseFinisher FreezeReleaseFinisher
+
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
 	// In-memory only, so a restart falls back to the stricter upper gate; same invariant as prevVWAPs.
 	bootstrapReleased map[string]bool
@@ -501,6 +512,7 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		lastComposites:    make(map[string]compositeSample, len(cfg.Triangulations)*max(len(cfg.Windows), 1)),
 		freezeStates:      make(map[string]freeze.State, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		markerUnwritten:   make(map[string]struct{}),
+		pendingReleases:   make(map[string]pendingRelease),
 		bootstrapReleased: make(map[string]bool, len(cfg.Pairs)),
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		refreshOrder:      refreshOrder(cfg),
@@ -515,6 +527,9 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 	}
 	if reader, ok := cfg.FreezeWriter.(FreezeOverrideTimeReader); ok {
 		o.overrideAt = reader
+	}
+	if finisher, ok := cfg.FreezeWriter.(FreezeReleaseFinisher); ok {
+		o.releaseFinisher = finisher
 	}
 	return o
 }
@@ -596,6 +611,7 @@ func (o *Orchestrator) Tick(ctx context.Context) error {
 		o.refreshDivergenceAll(tickCtx, now)
 	}
 	o.flushHeldDirect(tickCtx)
+	o.finishPendingReleases(tickCtx)
 
 	// The tick's own deadline fired (caller's context still live): the tick is an error but still does end-of-tick accounting, so staleness gauges keep climbing for pairs the cut tick didn't reach.
 	timedOut := ctx.Err() == nil && tickCtx.Err() != nil

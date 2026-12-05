@@ -766,6 +766,41 @@ func DurableLadderLive(st State, grace time.Duration, now time.Time) bool {
 	return LadderStillLive(st, grace, now)
 }
 
+// FinishRelease re-applies the durable half of window's automatic release and returns the store error the release path
+// only logs: it retires window's durable ladder and, when neither the marker nor another durable ladder still holds the
+// pair, retires the pair ladder and closes the open freeze row. Idempotent.
+func (w *Writer) FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error {
+	if w.windowLadder != nil && windowLabel(window) != "" {
+		if err := w.windowLadder.SaveWindowLadder(ctx, asset, quote, window, State{}); err != nil {
+			return fmt.Errorf("freeze: retire durable window ladder: %w", err)
+		}
+	}
+	held, err := w.durableSiblingHeld(ctx, asset, quote, window)
+	if err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
+	if _, ok, err := w.readMarker(ctx, cachekeys.Freeze(asset, quote)); err != nil || ok {
+		// A live marker is another window's freeze, or a new one: the row is theirs.
+		return err
+	}
+	if w.ladder != nil {
+		if err := w.ladder.SaveLadder(ctx, asset, quote, State{}); err != nil {
+			return fmt.Errorf("freeze: retire durable ladder: %w", err)
+		}
+	}
+	closer, ok := w.sink.(Recoverer)
+	if !ok {
+		return nil
+	}
+	if err := closer.MarkRecovered(ctx, asset, quote, ReleasedBySystemRecovery); err != nil && !errors.Is(err, ErrNoOpenRow) {
+		return fmt.Errorf("freeze: close released row: %w", err)
+	}
+	return nil
+}
+
 // Clear deletes the marker and retires the durable ladder, so a restart before the recovery sweep cannot re-freeze a cleared pair; idempotent, store write best-effort.
 func (w *Writer) Clear(ctx context.Context, asset, quote canonical.Asset) error {
 	key := cachekeys.Freeze(asset, quote)

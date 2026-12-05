@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -313,6 +314,8 @@ func (o *Orchestrator) engageFreeze(
 	out freeze.Outcome,
 ) {
 	o.freezeStates[stateKey] = out.State
+	// A window frozen again owns its marker and ladder: an older release must not be finished over them.
+	delete(o.pendingReleases, stateKey)
 
 	o.mu.Lock()
 	o.freezesEngaged++
@@ -516,6 +519,10 @@ func (o *Orchestrator) releaseFreeze(
 	if o.cfg.FreezeWriter == nil {
 		return
 	}
+	// An operator closes its own record and a lapse is the recovery sweep's to judge; only an automatic release is finished here.
+	if transition == freeze.TransitionReleased {
+		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window}
+	}
 
 	// The marker and durable ladder are keyed by (asset, quote) but windows run independently, and the marker's presence is the pair-wide `flags.frozen`, so it must stay set while ANY window is frozen.
 	// Clearing it when a short window releases would let the next tick read the absent marker as an operator override (loadFreezeState) and republish a still-anomalous VWAP with frozen=false, with no self-heal. Retire it only when the LAST frozen window releases.
@@ -526,12 +533,15 @@ func (o *Orchestrator) releaseFreeze(
 			if err := o.windowedFreeze.RetireWindowLadder(ctx, pair.Base, pair.Quote, window); err != nil {
 				o.logger.Warn("freeze ladder retire failed — this window's released ladder stays in the marker",
 					"pair", pair.String(), "window", window.String(), "err", err)
+				o.markReleaseUnmarked(stateKey)
 			}
 		}
 		return
 	}
 
-	o.clearReleasedMarker(ctx, pair, window)
+	if !o.clearReleasedMarker(ctx, pair, window) {
+		o.markReleaseUnmarked(stateKey)
+	}
 }
 
 // overrideMode labels a release detected as a missing marker: "operator" when freeze-unfreeze left its tombstone (or the writer cannot
@@ -557,24 +567,96 @@ func (o *Orchestrator) overrideMode(ctx context.Context, pair canonical.Pair) st
 // blind to windows under [Config.MinUSDVolume] or after a restart,
 // so a window-aware writer releases against the marker's own record ([WindowedFreezeMarker.ReleaseWindow]) and keeps a still-frozen
 // sibling's marker; others clear outright (an idempotent DEL after an operator override).
-func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.Pair, window time.Duration) {
+// It reports whether the marker side landed.
+func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.Pair, window time.Duration) bool {
 	if o.windowedFreeze == nil {
 		if err := o.cfg.FreezeWriter.Clear(ctx, pair.Base, pair.Quote); err != nil {
-			o.logger.Warn("freeze marker clear failed — flags.frozen stays set until its TTL",
+			o.logger.Warn("freeze marker clear failed — flags.frozen stays set until it is retried or its TTL",
 				"pair", pair.String(), "err", err)
+			return false
 		}
-		return
+		return true
 	}
 	kept, err := o.windowedFreeze.ReleaseWindow(ctx, pair.Base, pair.Quote, window)
 	if err != nil {
-		o.logger.Warn("freeze marker release failed — flags.frozen stays set until its TTL",
+		o.logger.Warn("freeze marker release failed — flags.frozen stays set until it is retried or its TTL",
 			"pair", pair.String(), "window", window.String(), "err", err)
-		return
+		return false
 	}
 	if kept {
 		o.logger.Info("freeze marker kept — it still records a sibling window's freeze this process has not evaluated",
 			"pair", pair.String(), "released_window", window.String())
 	}
+	return true
+}
+
+// pendingRelease is one automatic release still to be confirmed; unmarked means its marker write failed too.
+type pendingRelease struct {
+	pair     canonical.Pair
+	window   time.Duration
+	unmarked bool
+}
+
+// pendingReleaseBudget bounds one tick's pass over the pending releases, so a store that hangs costs the tick this once.
+const pendingReleaseBudget = 2 * time.Second
+
+func (o *Orchestrator) markReleaseUnmarked(stateKey string) {
+	if p, ok := o.pendingReleases[stateKey]; ok {
+		p.unmarked = true
+		o.pendingReleases[stateKey] = p
+	}
+}
+
+// finishPendingReleases retries each pending release's marker write and durable retire. It runs at the end of a tick on
+// its own budget, detached from the tick's deadline, and stops at the first failure: the store that refused one will refuse the rest.
+func (o *Orchestrator) finishPendingReleases(ctx context.Context) {
+	if len(o.pendingReleases) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pendingReleaseBudget)
+	defer cancel()
+	keys := make([]string, 0, len(o.pendingReleases))
+	for k := range o.pendingReleases {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		p := o.pendingReleases[key]
+		if o.freezeStates[key].Active() {
+			delete(o.pendingReleases, key)
+			continue
+		}
+		if p.unmarked {
+			if !o.retryReleaseMarker(ctx, p) {
+				return
+			}
+			p.unmarked = false
+			o.pendingReleases[key] = p
+		}
+		if o.releaseFinisher != nil {
+			if err := o.releaseFinisher.FinishRelease(ctx, p.pair.Base, p.pair.Quote, p.window); err != nil {
+				o.logger.Warn("freeze release not yet durable — retried next tick",
+					"pair", p.pair.String(), "window", p.window.String(), "err", err)
+				return
+			}
+		}
+		delete(o.pendingReleases, key)
+	}
+}
+
+// retryReleaseMarker repeats the marker half of a release, by the same sibling rule releaseFreeze applied.
+func (o *Orchestrator) retryReleaseMarker(ctx context.Context, p pendingRelease) bool {
+	if o.siblingWindowFrozen(p.pair, p.window) {
+		if o.windowedFreeze == nil {
+			return true
+		}
+		if err := o.windowedFreeze.RetireWindowLadder(ctx, p.pair.Base, p.pair.Quote, p.window); err != nil {
+			o.logger.Warn("freeze ladder retire retry failed", "pair", p.pair.String(), "window", p.window.String(), "err", err)
+			return false
+		}
+		return true
+	}
+	return o.clearReleasedMarker(ctx, p.pair, p.window)
 }
 
 // siblingWindowFrozen reports whether any window OTHER than `window` still holds a live freeze for `pair`, keeping the shared marker alive until the last releases.
