@@ -383,6 +383,10 @@ func FreezeOverride(asset, quote canonical.Asset) FreezeKey {
 // FreezeTTL is the SILENCE GRACE added to a marker's remaining hold (how long flags.frozen keeps serving after the aggregator stops writing), not the freeze duration, which lives in freeze.State.
 const FreezeTTL = 5 * time.Minute
 
+// FreezeOverrideTTL is how long the operator-override record lives: long enough for an aggregator that was stalled or
+// restarting when the operator acted to still find it.
+const FreezeOverrideTTL = 6 * time.Hour
+
 // ─── API-key records ──────────────────────────────────────────────
 //
 // Wire shape: `apikey:<sha256-hex>`; value is JSON `{identifier, tier, scopes, expires_at?,
