@@ -29,9 +29,6 @@ func FreezeUnfreeze(args []string) error {
 	reasonFlag := fs.String("reason", "", "why this freeze is being lifted (required for a mutation; recorded in audit_log)")
 	actorFlag := fs.String("actor", "", "who is lifting it; recorded in audit_log. Defaults to the OS user.")
 	all := fs.Bool("all", false, "lift every currently-open freeze (see -list first) instead of one -asset/-quote pair")
-	redisOnly := fs.Bool("redis-only", false,
-		"lift one pair without Postgres, for when the database is down: writes the override record and clears the Redis marker only; "+
-			"no audit_log row and the freeze_events row stays open, so run the normal command once the database is back")
 	gate := opsutil.RegisterWriteGate(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -39,11 +36,8 @@ func FreezeUnfreeze(args []string) error {
 	if *cfgPath == "" {
 		return errors.New("-config is required")
 	}
-	if *all && (*assetFlag != "" || *quoteFlag != "" || *list || *redisOnly) {
-		return errors.New("-all takes no -asset/-quote and cannot be combined with -list or -redis-only")
-	}
-	if *redisOnly && *list {
-		return errors.New("-redis-only cannot list: the open freezes are read from Postgres")
+	if *all && (*assetFlag != "" || *quoteFlag != "" || *list) {
+		return errors.New("-all takes no -asset/-quote and cannot be combined with -list")
 	}
 	reason, actor, err := resolveUnfreezeMutationInputs(*list, *all, *assetFlag, *quoteFlag, *reasonFlag, *actorFlag)
 	if err != nil {
@@ -64,22 +58,6 @@ func FreezeUnfreeze(args []string) error {
 
 	ctx, cancel := opsutil.SignalContext()
 	defer cancel()
-
-	if *redisOnly {
-		asset, quote, perr := parseUnfreezePair(*assetFlag, *quoteFlag)
-		if perr != nil {
-			return perr
-		}
-		// No ladder store: nothing durable is read or written on this path.
-		writer, werr := freeze.NewWriter(rdb, time.Minute)
-		if werr != nil {
-			return fmt.Errorf("freeze writer: %w", werr)
-		}
-		gate.Banner()
-		return unfreezePairRedisOnly(ctx, writer, unfreezeRequest{
-			asset: asset, quote: quote, actor: actor, reason: reason, dryRun: gate.DryRun(),
-		})
-	}
 
 	store, err := timescale.Open(ctx, cfg.Storage.PostgresDSN)
 	if err != nil {
@@ -289,40 +267,20 @@ func unfreezeAll(
 		return nil
 	}
 	var failed []error
+	attempted := 0
 	for _, p := range open {
 		if ctx.Err() != nil {
-			failed = append(failed, fmt.Errorf("stopped before %s/%s: %w", p.Asset, p.Quote, ctx.Err()))
+			failed = append(failed, fmt.Errorf("stopped before %s/%s, %d of %d not attempted: %w",
+				p.Asset, p.Quote, len(open)-attempted, len(open), ctx.Err()))
 			break
 		}
+		attempted++
 		one := req
 		one.asset, one.quote = p.Asset, p.Quote
 		if err := unfreezePair(ctx, audit, recoverer, clearer, one); err != nil {
 			failed = append(failed, err)
 		}
 	}
-	fmt.Printf("freeze-unfreeze: %d open freezes, %d failed\n", len(open), len(failed))
+	fmt.Printf("freeze-unfreeze: %d open freezes, %d attempted, %d failed\n", len(open), attempted, len(failed))
 	return errors.Join(failed...)
-}
-
-// unfreezePairRedisOnly is the database-down path: the override record, then the marker. The record carries who and why
-// in place of the audit_log row, and the freeze_events row stays open, so a restarted aggregator can re-hold the pair from it.
-func unfreezePairRedisOnly(ctx context.Context, clearer freezeClearer, req unfreezeRequest) error {
-	asset, quote := req.asset, req.quote
-	target := asset.String() + "/" + quote.String()
-	if req.dryRun {
-		fmt.Printf("freeze-unfreeze: DRY RUN — would record the override and clear the Redis marker for %s (actor: %s, reason: %s)\n",
-			target, req.actor, req.reason)
-		return nil
-	}
-	fmt.Fprintf(os.Stderr, "freeze-unfreeze: REDIS ONLY — lifting freeze on %s — actor: %s, reason: %s\n", target, req.actor, req.reason)
-	if err := clearer.RecordOverride(ctx, asset, quote, req.actor, req.reason); err != nil {
-		return fmt.Errorf("record the override for %s (NOTHING was changed on the serving path): %w", target, err)
-	}
-	if err := clearer.Clear(ctx, asset, quote); err != nil {
-		return fmt.Errorf("clear redis freeze marker for %s (NOTHING was changed on the serving path): %w", target, err)
-	}
-	fmt.Printf("freeze-unfreeze: redis marker cleared for %s — the serving path is unfrozen\n", target)
-	fmt.Fprintf(os.Stderr, "freeze-unfreeze: no audit_log row was written and the freeze_events row for %s is still open; "+
-		"run freeze-unfreeze without -redis-only once Postgres is back, or an aggregator restart can re-hold the pair\n", target)
-	return nil
 }

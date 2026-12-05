@@ -658,39 +658,7 @@ func TestUnfreezeAll_DryRunTouchesNothing(t *testing.T) {
 	}
 }
 
-// The database-down path records who and why in the override record, then clears the marker; a failed clear says nothing changed.
-func TestUnfreezePairRedisOnly_RecordsTheOverrideThenClears(t *testing.T) {
-	asset, quote := testPair(t)
-	clearer := &recordingClearer{}
-	if err := unfreezePairRedisOnly(context.Background(), clearer,
-		unfreezeRequest{asset: asset, quote: quote, actor: "oncall", reason: "database down, feed verified"}); err != nil {
-		t.Fatalf("unfreezePairRedisOnly: %v", err)
-	}
-	want := asset.String() + "/" + quote.String()
-	if len(clearer.overrides) != 1 || clearer.overrides[0] != want+" oncall: database down, feed verified" {
-		t.Errorf("override records = %v, want one carrying the actor and reason", clearer.overrides)
-	}
-	if len(clearer.calls) != 1 || clearer.calls[0] != want {
-		t.Errorf("marker clears = %v, want [%s]", clearer.calls, want)
-	}
-
-	failing := &recordingClearer{err: errors.New("redis: connection refused")}
-	err := unfreezePairRedisOnly(context.Background(), failing, unfreezeRequest{asset: asset, quote: quote, actor: "oncall", reason: "why"})
-	if err == nil || !strings.Contains(err.Error(), "NOTHING was changed on the serving path") {
-		t.Errorf("err = %v, want a failure saying the serving path is unchanged", err)
-	}
-
-	dry := &recordingClearer{}
-	if err := unfreezePairRedisOnly(context.Background(), dry,
-		unfreezeRequest{asset: asset, quote: quote, actor: "oncall", reason: "why", dryRun: true}); err != nil {
-		t.Fatalf("dry run: %v", err)
-	}
-	if len(dry.calls)+len(dry.overrides) != 0 {
-		t.Error("a dry run wrote something")
-	}
-}
-
-func TestFreezeUnfreeze_BulkAndRedisOnlyFlagRules(t *testing.T) {
+func TestFreezeUnfreeze_BulkFlagRules(t *testing.T) {
 	const usdc = "USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
 	for _, tc := range []struct {
 		name string
@@ -699,10 +667,7 @@ func TestFreezeUnfreeze_BulkAndRedisOnlyFlagRules(t *testing.T) {
 	}{
 		{"all with a pair", []string{"-all", "-asset", "native", "-quote", usdc, "-reason", "why"}, "-all takes no -asset/-quote"},
 		{"all with list", []string{"-all", "-list"}, "-all takes no -asset/-quote"},
-		{"all with redis-only", []string{"-all", "-redis-only", "-reason", "why"}, "-all takes no -asset/-quote"},
 		{"all without a reason", []string{"-all"}, "-reason is required"},
-		{"redis-only list", []string{"-redis-only", "-list"}, "-redis-only cannot list"},
-		{"redis-only without a pair", []string{"-redis-only", "-reason", "why"}, "-asset and -quote are required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := FreezeUnfreeze(append([]string{"-config", "/nonexistent/stellarindex.toml"}, tc.args...))
@@ -710,5 +675,22 @@ func TestFreezeUnfreeze_BulkAndRedisOnlyFlagRules(t *testing.T) {
 				t.Errorf("err = %v, want it to contain %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A cancelled bulk run reports how many pairs it never reached.
+func TestUnfreezeAll_CancelReportsThePairsNotAttempted(t *testing.T) {
+	asset, quote := testPair(t)
+	open := []freeze.OpenFreezePair{{Asset: asset, Quote: quote}, {Asset: quote, Quote: asset}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	clearer := &recordingClearer{}
+	err := unfreezeAll(ctx, &recordingAudit{}, fixedLister{open: open}, &recordingRecoverer{}, clearer,
+		unfreezeRequest{actor: "oncall", reason: "why"})
+	if err == nil || !strings.Contains(err.Error(), "2 of 2 not attempted") {
+		t.Fatalf("err = %v, want it to say 2 of 2 were not attempted", err)
+	}
+	if len(clearer.calls) != 0 {
+		t.Errorf("clears after cancel = %v, want none", clearer.calls)
 	}
 }
