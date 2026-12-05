@@ -231,6 +231,8 @@ type ladderQuerier interface {
 
 // openLadderRow is the durable ladder on a pair's open freeze_events row: the 0119 pair-level columns plus the 0163 per-window map.
 type openLadderRow struct {
+	// frozenAt is the row's key beside the pair, as stored.
+	frozenAt time.Time
 	// pair is the 0119 pair-level ladder; pair.Active() is false when
 	// hold_until IS NULL, i.e. no ladder has been recorded or it has been
 	// retired. hold_until is the switch the whole record is honoured on.
@@ -269,6 +271,7 @@ func loadOpenLadderRow(ctx context.Context, q ladderQuerier, asset, quote canoni
 	if err != nil {
 		return openLadderRow{}, false, err
 	}
+	row.frozenAt = firedAt
 	if holdUntil.Valid {
 		row.pair.FiredAt = firedAt.UTC()
 		row.pair.HoldUntil = holdUntil.Time.UTC()
@@ -551,6 +554,67 @@ func (s *FreezeEventSink) MarkRecovered(ctx context.Context, asset, quote canoni
 		return fmt.Errorf("timescale: MarkRecovered %s/%s: %w (%w)", asset.String(), quote.String(), freeze.ErrNoOpenRow, ErrNotFound)
 	}
 	return nil
+}
+
+// The sweep finds the conditional close by type assertion, so signature drift would silently fall back to the unserialised one.
+var _ freeze.UnheldRecoverer = (*FreezeEventSink)(nil)
+
+// MarkRecoveredUnlessHeld implements [freeze.UnheldRecoverer]: the read, held and the close run under the pair's advisory
+// lock, which every ladder write and RecordFreeze take, and the close names the row it read.
+func (s *FreezeEventSink) MarkRecoveredUnlessHeld(
+	ctx context.Context,
+	asset, quote canonical.Asset,
+	releasedBy string,
+	held func(ladder freeze.State) (bool, error),
+) (bool, error) {
+	if !validReleasedBy(releasedBy) {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: released_by %q must be \"operator:<actor>\" or \"system:<worker>\"",
+			asset.String(), quote.String(), releasedBy)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld: begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // safe no-op after COMMIT
+
+	pairKey := pairAdvisoryLockKey(asset.String(), quote.String())
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, pairKey); err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld: advisory lock: %w", err)
+	}
+	row, ok, err := loadOpenLadderRow(ctx, tx, asset, quote)
+	if err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w", asset.String(), quote.String(), err)
+	}
+	if !ok {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w (%w)",
+			asset.String(), quote.String(), freeze.ErrNoOpenRow, ErrNotFound)
+	}
+	isHeld, err := held(summariseLadders(row.entries()))
+	if err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w", asset.String(), quote.String(), err)
+	}
+	if isHeld {
+		return false, nil
+	}
+	var ledger uint32
+	if s.getLedger != nil {
+		ledger = s.getLedger.LatestLedger()
+	}
+	const q = `
+		UPDATE freeze_events
+		   SET recovered_at        = $4,
+		       recovered_at_ledger = NULLIF($5::bigint, 0),
+		       released_by         = $6
+		 WHERE asset_id = $1 AND quote_id = $2 AND frozen_at = $3 AND recovered_at IS NULL
+	`
+	if _, err := tx.ExecContext(ctx, q,
+		asset.String(), quote.String(), row.frozenAt, s.clock().UTC(), int64(ledger), releasedBy); err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w", asset.String(), quote.String(), err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld: commit: %w", err)
+	}
+	return true, nil
 }
 
 func validReleasedBy(v string) bool {

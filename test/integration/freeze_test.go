@@ -751,6 +751,83 @@ func TestFreezeEvents_ReleaseWithUnknownLedgerClosesTheRow(t *testing.T) {
 	}
 }
 
+// The sweep's conditional close against real rows: held sees the fold of the row's ladders and a held or undecided row
+// stays open with its ladder; an unheld row closes as a system recovery; a closed row reports both sentinels.
+func TestFreezeEvents_MarkRecoveredUnlessHeld(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	asset, _ := c.NewClassicAsset("USDC", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN")
+	quote, _ := c.NewFiatAsset("USD")
+	sink := timescale.NewFreezeEventSink(store)
+
+	if err := sink.RecordFreeze(ctx, asset, quote, "0.874500000000", anomaly.Decision{
+		Action: anomaly.ActionFreeze, Class: anomaly.ClassStablecoin, Reason: "phase2:3_signal_AND",
+	}); err != nil {
+		t.Fatalf("RecordFreeze: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	short := freeze.State{FiredAt: now.Add(-time.Hour), HoldUntil: now.Add(10 * time.Minute)}
+	long := freeze.State{FiredAt: now.Add(-2 * time.Hour), HoldUntil: now.Add(40 * time.Minute), ExtensionsUsed: 2, Escalated: true}
+	if err := sink.SaveWindowLadder(ctx, asset, quote, 5*time.Minute, short); err != nil {
+		t.Fatalf("SaveWindowLadder short: %v", err)
+	}
+	if err := sink.SaveWindowLadder(ctx, asset, quote, time.Hour, long); err != nil {
+		t.Fatalf("SaveWindowLadder long: %v", err)
+	}
+
+	var seen freeze.State
+	closed, err := sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+		func(st freeze.State) (bool, error) { seen = st; return true, nil })
+	if err != nil || closed {
+		t.Fatalf("held close = (closed=%v, err=%v), want (false, nil)", closed, err)
+	}
+	if !seen.HoldUntil.Equal(long.HoldUntil) || !seen.Escalated || seen.ExtensionsUsed != 2 {
+		t.Errorf("held saw %+v, want the fold of both windows (furthest hold, escalated, rung 2)", seen)
+	}
+	undecided := errors.New("marker unreadable")
+	if closed, err := sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+		func(freeze.State) (bool, error) { return false, undecided }); !errors.Is(err, undecided) || closed {
+		t.Fatalf("undecided close = (closed=%v, err=%v), want (false, the held error)", closed, err)
+	}
+	if n := countOpenFreezeRows(t, ctx, dsn, asset.String(), quote.String()); n != 1 {
+		t.Fatalf("%d open rows after a held and an undecided close, want 1", n)
+	}
+	if got, _, ok, lerr := sink.LoadWindowLadders(ctx, asset, quote); lerr != nil || !ok || len(got) != 2 {
+		t.Fatalf("ladders after a held close = (%v, ok=%v, err=%v), want both windows kept", got, ok, lerr)
+	}
+
+	closed, err = sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+		func(freeze.State) (bool, error) { return false, nil })
+	if err != nil || !closed {
+		t.Fatalf("unheld close = (closed=%v, err=%v), want (true, nil)", closed, err)
+	}
+	if n := countOpenFreezeRows(t, ctx, dsn, asset.String(), quote.String()); n != 0 {
+		t.Fatalf("%d open rows after the unheld close, want 0", n)
+	}
+	rows, err := store.ListFreezeEvents(ctx, false, 10)
+	if err != nil || len(rows) != 1 || rows[0].RecoveredAt == nil {
+		t.Fatalf("ListFreezeEvents = (%d rows, err=%v), want the one row with recovered_at set", len(rows), err)
+	}
+
+	called := false
+	_, err = sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+		func(freeze.State) (bool, error) { called = true; return false, nil })
+	if !errors.Is(err, freeze.ErrNoOpenRow) || !errors.Is(err, timescale.ErrNotFound) || called {
+		t.Fatalf("close with no open row = (err=%v, held called=%v), want both sentinels and held not asked", err, called)
+	}
+	if _, err := sink.MarkRecoveredUnlessHeld(ctx, asset, quote, "nobody",
+		func(freeze.State) (bool, error) { return false, nil }); err == nil {
+		t.Error("a released_by with no operator: or system: prefix was accepted")
+	}
+}
+
 // TestFreezeLadder_DurableAcrossRedisLoss pins what only Postgres answers: 0119 applies to a freeze_events chunk compressed
 // before migrating (a fresh DB has none), SaveLadder/LoadLadder round-trip the exact ladder on the open row, LoadLadder
 // honours recovered_at IS NULL, and a pre-0119 row (NULL hold_until) reads as no durable ladder, not a zero one.
