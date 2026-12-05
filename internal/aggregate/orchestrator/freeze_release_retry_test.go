@@ -1,10 +1,13 @@
 package orchestrator
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/freeze"
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
 // An automatic release whose durable retire fails is finished on a later tick: the durable ladder a restart would
@@ -95,5 +98,88 @@ func TestFreezeLifecycle_RefreezeDropsThePendingRelease(t *testing.T) {
 	}
 	if frozen, _, _ := f.orch.cfg.FreezeWriter.LoadState(t.Context(), f.pair.Base, f.pair.Quote); !frozen.Active() {
 		t.Error("the new freeze's marker was cleared by the older release")
+	}
+}
+
+// scriptedFinisher fails FinishRelease for the listed windows and records what it was asked.
+type scriptedFinisher struct {
+	failFor  map[time.Duration]bool
+	calls    []time.Duration
+	pairHeld []bool
+}
+
+func (s *scriptedFinisher) FinishRelease(_ context.Context, _, _ canonical.Asset, window time.Duration, pairHeld bool) error {
+	s.calls = append(s.calls, window)
+	s.pairHeld = append(s.pairHeld, pairHeld)
+	if s.failFor[window] {
+		return errors.New("postgres: connection reset")
+	}
+	return nil
+}
+
+// One release that cannot be finished does not hold back the others in the same pass.
+func TestFinishPendingReleases_OneFailureDoesNotBlockTheRest(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	fin := &scriptedFinisher{failFor: map[time.Duration]bool{time.Minute: true}}
+	f.orch.releaseFinisher = fin
+	// Sorted by key, the failing 1m entry comes before the 5m and 1h ones.
+	for _, w := range []time.Duration{time.Minute, 5 * time.Minute, time.Hour} {
+		f.orch.pendingReleases[f.pair.String()+":"+w.String()] = pendingRelease{pair: f.pair, window: w}
+	}
+	f.orch.finishPendingReleases(context.Background())
+	if len(fin.calls) != 3 {
+		t.Fatalf("FinishRelease calls = %v, want all three windows tried", fin.calls)
+	}
+	if len(f.orch.pendingReleases) != 1 {
+		t.Fatalf("pending after the pass = %d, want only the failing entry", len(f.orch.pendingReleases))
+	}
+	if _, still := f.orch.pendingReleases[f.pair.String()+":"+time.Minute.String()]; !still {
+		t.Error("the failing entry was dropped; it must be retried next tick")
+	}
+}
+
+// A sibling window still frozen in this process is passed to the finisher, which must then leave the pair's row alone.
+func TestFinishPendingReleases_PassesAFrozenSibling(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	f.orch.cfg.Windows = []time.Duration{freezeTestWindow, 24 * time.Hour}
+	fin := &scriptedFinisher{}
+	f.orch.releaseFinisher = fin
+	f.orch.freezeStates[f.pair.String()+":"+(24*time.Hour).String()] = freeze.State{FiredAt: f.now, HoldUntil: f.now.Add(time.Hour)}
+	f.orch.pendingReleases[f.stateKey()] = pendingRelease{pair: f.pair, window: freezeTestWindow}
+	f.orch.finishPendingReleases(context.Background())
+	if len(fin.pairHeld) != 1 || !fin.pairHeld[0] {
+		t.Errorf("pairHeld passed = %v, want [true]", fin.pairHeld)
+	}
+}
+
+// A target that has just inherited a leg's freeze owns its marker through the leg: a pending marker retry waits.
+func TestFinishPendingReleases_MarkerRetryWaitsForAnInheritedFreeze(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	w, ok := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	if !ok {
+		t.Fatal("setup: the wired fixture must use freeze.Writer")
+	}
+	ctx := context.Background()
+	if err := w.Mark(ctx, f.pair.Base, f.pair.Quote, "0.1242", coldSiblingDecision()); err != nil {
+		t.Fatalf("Mark: %v", err)
+	}
+	f.orch.inheritedFreezeAt[f.pair.String()] = f.now
+	f.orch.pendingReleases[f.stateKey()] = pendingRelease{pair: f.pair, window: freezeTestWindow, unmarked: true}
+
+	f.orch.finishPendingReleases(ctx)
+	if _, present, _ := w.LoadState(ctx, f.pair.Base, f.pair.Quote); !present {
+		t.Fatal("the pending release cleared a marker the inherited freeze had just written")
+	}
+	if len(f.orch.pendingReleases) != 1 {
+		t.Fatalf("pending = %d, want the entry kept until the inherited freeze ends", len(f.orch.pendingReleases))
+	}
+
+	f.now = f.now.Add(3 * f.orch.cfg.Interval)
+	f.orch.finishPendingReleases(ctx)
+	if _, present, _ := w.LoadState(ctx, f.pair.Base, f.pair.Quote); present {
+		t.Error("the stale marker was not cleared once the inherited freeze was over")
+	}
+	if len(f.orch.pendingReleases) != 0 {
+		t.Errorf("pending = %d, want 0", len(f.orch.pendingReleases))
 	}
 }

@@ -96,7 +96,7 @@ type FreezeOverrideReader interface {
 // FreezeReleaseFinisher re-applies the durable half of an automatic release: it retires the window's durable ladder and,
 // once nothing holds the pair, closes its open freeze row. Idempotent; optional like [FreezeOverrideReader].
 type FreezeReleaseFinisher interface {
-	FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error
+	FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration, pairHeld bool) error
 }
 
 // FreezeOverrideTimeReader dates the tombstone, so a key with no marker of its own can tell an override of this freeze from
@@ -447,6 +447,9 @@ type Orchestrator struct {
 	// are finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
 	pendingReleases map[string]pendingRelease
 	releaseFinisher FreezeReleaseFinisher
+	// inheritedFreezeAt is when each triangulation target last inherited a leg's freeze: its marker then belongs to the
+	// leg's freeze, so a pending release must not clear it.
+	inheritedFreezeAt map[string]time.Time
 
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
 	// In-memory only, so a restart falls back to the stricter upper gate; same invariant as prevVWAPs.
@@ -513,6 +516,7 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		freezeStates:      make(map[string]freeze.State, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		markerUnwritten:   make(map[string]struct{}),
 		pendingReleases:   make(map[string]pendingRelease),
+		inheritedFreezeAt: make(map[string]time.Time),
 		bootstrapReleased: make(map[string]bool, len(cfg.Pairs)),
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		refreshOrder:      refreshOrder(cfg),

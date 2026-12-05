@@ -608,7 +608,8 @@ func (o *Orchestrator) markReleaseUnmarked(stateKey string) {
 }
 
 // finishPendingReleases retries each pending release's marker write and durable retire. It runs at the end of a tick on
-// its own budget, detached from the tick's deadline, and stops at the first failure: the store that refused one will refuse the rest.
+// its own budget, detached from the tick's deadline. One entry's failure does not stop the rest: a missing row is per pair,
+// and against a store that hangs the shared budget ends the pass.
 func (o *Orchestrator) finishPendingReleases(ctx context.Context) {
 	if len(o.pendingReleases) == 0 {
 		return
@@ -621,27 +622,44 @@ func (o *Orchestrator) finishPendingReleases(ctx context.Context) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		p := o.pendingReleases[key]
-		if o.freezeStates[key].Active() {
+		if ctx.Err() != nil {
+			return
+		}
+		if o.finishPendingRelease(ctx, key) {
 			delete(o.pendingReleases, key)
-			continue
 		}
-		if p.unmarked {
-			if !o.retryReleaseMarker(ctx, p) {
-				return
-			}
-			p.unmarked = false
-			o.pendingReleases[key] = p
-		}
-		if o.releaseFinisher != nil {
-			if err := o.releaseFinisher.FinishRelease(ctx, p.pair.Base, p.pair.Quote, p.window); err != nil {
-				o.logger.Warn("freeze release not yet durable — retried next tick",
-					"pair", p.pair.String(), "window", p.window.String(), "err", err)
-				return
-			}
-		}
-		delete(o.pendingReleases, key)
 	}
+}
+
+// finishPendingRelease works one pending release and reports whether it is finished (or no longer this release's to finish).
+func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) bool {
+	p := o.pendingReleases[key]
+	if o.freezeStates[key].Active() {
+		return true
+	}
+	if p.unmarked {
+		if o.inheritsLegFreeze(p.pair) || !o.retryReleaseMarker(ctx, p) {
+			return false
+		}
+		p.unmarked = false
+		o.pendingReleases[key] = p
+	}
+	if o.releaseFinisher == nil {
+		return true
+	}
+	pairHeld := o.siblingWindowFrozen(p.pair, p.window)
+	if err := o.releaseFinisher.FinishRelease(ctx, p.pair.Base, p.pair.Quote, p.window, pairHeld); err != nil {
+		o.logger.Warn("freeze release not yet durable — retried next tick",
+			"pair", p.pair.String(), "window", p.window.String(), "err", err)
+		return false
+	}
+	return true
+}
+
+// inheritsLegFreeze reports whether pair inherited a leg's freeze within the last two ticks.
+func (o *Orchestrator) inheritsLegFreeze(pair canonical.Pair) bool {
+	at, ok := o.inheritedFreezeAt[pair.String()]
+	return ok && o.clock().Sub(at) < 2*o.cfg.Interval
 }
 
 // retryReleaseMarker repeats the marker half of a release, by the same sibling rule releaseFreeze applied.

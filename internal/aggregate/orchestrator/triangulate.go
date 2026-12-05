@@ -690,6 +690,7 @@ func (o *Orchestrator) inheritLegFreeze(
 	// The target's own direct value, if it priced this tick, is what
 	// serves under the inherited flag and what the freeze row records.
 	o.settleDirect(ctx, chain.Target, window, false)
+	o.inheritedFreezeAt[chain.Target.String()] = o.clock()
 
 	o.mu.Lock()
 	o.freezesEngaged++
