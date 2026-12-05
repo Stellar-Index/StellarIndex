@@ -202,6 +202,7 @@ func (r *Recovery) tick(ctx context.Context) {
 			case rowMarkedAgain:
 				stillFiring++
 				continue
+			case rowClosed:
 			}
 			recovered++
 			obs.AnomalyFreezeRecoveredTotal.Inc()

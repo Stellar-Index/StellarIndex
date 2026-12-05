@@ -142,7 +142,7 @@ ssh root@136.243.90.96 "journalctl -u stellarindex-aggregator --since -1h | grep
 
 P3 (ticket). Expr: `stellarindex_anomaly_freeze_active > 0 and on() (sum(rate(stellarindex_anomaly_freeze_recovery_sweeps_total{outcome!="ok"}[15m])) > 0)`, `for: 2h`. Resolved freezes still show "firing" in `freeze_events` and the explorer `/anomalies` timeline; the API is unaffected (`flags.frozen` follows the Redis marker).
 
-The recovery worker (`internal/aggregate/freeze/recovery.go`) sweeps every 60 s, lists open `freeze_events` rows and closes a row only when its Redis marker is gone and the durable ladder no longer holds. A real stall: `stellarindex_anomaly_freeze_engaged_total` climbs, `stellarindex_anomaly_freeze_recovered_total` is flat, sweeps report non-`ok`, open rows pile up. Aggregator WARN lines (`component=freeze-recovery`): `list open freezes`, `MarkRecovered failed`, `Redis Get failed during recovery sweep`.
+The recovery worker (`internal/aggregate/freeze/recovery.go`) sweeps every 60 s, lists open `freeze_events` rows and closes a row only when its Redis marker is gone and the durable ladder no longer holds. A real stall: `stellarindex_anomaly_freeze_engaged_total` climbs, `stellarindex_anomaly_freeze_recovered_total` is flat, sweeps report non-`ok`, open rows pile up. Aggregator WARN lines (`component=freeze-recovery`): `list open freezes`, `freeze row left open` (its `err` names the cause: the durable ladder or the marker could not be read, the close timed out, or the write failed), `Redis Get failed during recovery sweep`.
 
 ### Check
 
