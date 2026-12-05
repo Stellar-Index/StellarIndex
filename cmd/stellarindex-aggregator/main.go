@@ -77,6 +77,13 @@ const (
 	baselineRefreshConcurrency = 4
 )
 
+// Bound on the freeze writer's durable calls: a healthy call takes milliseconds, and the cooldown spans one tick interval so
+// a stalled store is probed about once per tick.
+const (
+	freezeDurableCallTimeout = 2 * time.Second
+	freezeDurableCooldown    = 30 * time.Second
+)
+
 func main() {
 	var (
 		cfgPath     = flag.String("config", "", "Path to TOML config file (required)")
@@ -303,6 +310,9 @@ func run(cfgPath string, dryRun bool) error {
 			// as an operator force-unfreeze, so a Redis flush would release every held pair. Same
 			// sink object: the ladder columns hang off the freeze_events row RecordFreeze opens.
 			freeze.WithLadderStore(sink, 0), // 0 → freeze.DefaultLadderGrace
+			// The writer runs inside the price tick against the database the tick reads trades from: a hanging
+			// store must cost the tick one bounded call, not its whole deadline once per frozen pair.
+			freeze.WithDurableCallBound(freezeDurableCallTimeout, freezeDurableCooldown),
 		}
 		w, err := freeze.NewWriter(rdb, 0, opts...) // 0 → cachekeys.FreezeTTL default
 		if err != nil {

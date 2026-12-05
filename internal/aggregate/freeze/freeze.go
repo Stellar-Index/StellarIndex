@@ -123,6 +123,8 @@ type Writer struct {
 	clock func() time.Time
 	// logger receives every durable write that did not land; nil is slog.Default(). See [WithLogger].
 	logger *slog.Logger
+	// durable bounds every durable-store call; nil leaves them on the caller's context. See [WithDurableCallBound].
+	durable *durableBound
 }
 
 // sinkRetryDelay is the pause before the one retry of a failed durable freeze-event write.
@@ -306,15 +308,19 @@ func (w *Writer) markHold(
 // recordFreeze writes the durable freeze-event row, retrying once after [sinkRetryDelay] unless ctx ends first; a second
 // failure is counted on op=record_freeze and logged at error.
 func (w *Writer) recordFreeze(ctx context.Context, asset, quote canonical.Asset, frozenValue string, decision anomaly.Decision) {
-	err := w.sink.RecordFreeze(ctx, asset, quote, frozenValue, decision)
+	record := func(ctx context.Context) error { return w.sink.RecordFreeze(ctx, asset, quote, frozenValue, decision) }
+	err := w.bounded(ctx, record)
 	if err == nil {
 		return
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(sinkRetryDelay):
-		if err = w.sink.RecordFreeze(ctx, asset, quote, frozenValue, decision); err == nil {
-			return
+	// No pause and no retry while the bound is skipping the store: the retry would be skipped too.
+	if !w.durableSkipping() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(sinkRetryDelay):
+			if err = w.bounded(ctx, record); err == nil {
+				return
+			}
 		}
 	}
 	obs.AnomalyFreezeLadderWriteFailuresTotal.WithLabelValues("record_freeze").Inc()
@@ -331,18 +337,42 @@ func (w *Writer) saveWindowLadder(
 	state State,
 	op string,
 ) {
-	if err := w.windowLadder.SaveWindowLadder(ctx, asset, quote, window, state); err != nil {
+	if err := w.bounded(ctx, func(ctx context.Context) error {
+		return w.windowLadder.SaveWindowLadder(ctx, asset, quote, window, state)
+	}); err != nil {
 		obs.AnomalyFreezeLadderWriteFailuresTotal.WithLabelValues(op).Inc()
 		w.log().Error("freeze: durable window ladder did not land",
 			"asset", asset.String(), "quote", quote.String(), "window", window.String(), "op", op, "err", err)
 	}
 }
 
+// loadWindowLadders is the bounded [WindowLadderStore.LoadWindowLadders].
+func (w *Writer) loadWindowLadders(
+	ctx context.Context, asset, quote canonical.Asset,
+) (ladders map[time.Duration]State, unowned State, ok bool, err error) {
+	err = w.bounded(ctx, func(ctx context.Context) error {
+		var lerr error
+		ladders, unowned, ok, lerr = w.windowLadder.LoadWindowLadders(ctx, asset, quote)
+		return lerr
+	})
+	return ladders, unowned, ok, err
+}
+
+// loadLadder is the bounded [LadderStore.LoadLadder].
+func (w *Writer) loadLadder(ctx context.Context, asset, quote canonical.Asset) (st State, ok bool, err error) {
+	err = w.bounded(ctx, func(ctx context.Context) error {
+		var lerr error
+		st, ok, lerr = w.ladder.LoadLadder(ctx, asset, quote)
+		return lerr
+	})
+	return st, ok, err
+}
+
 // saveLadder mirrors a state to the durable store: best-effort but counted and logged, since a missing ladder is
 // otherwise found only when a flush needs it (e.g. binary ahead of migration 0119).
 // `op` (mark_hold | clear) tells recording failures from retiring ones.
 func (w *Writer) saveLadder(ctx context.Context, asset, quote canonical.Asset, state State, op string) {
-	if err := w.ladder.SaveLadder(ctx, asset, quote, state); err != nil {
+	if err := w.bounded(ctx, func(ctx context.Context) error { return w.ladder.SaveLadder(ctx, asset, quote, state) }); err != nil {
 		obs.AnomalyFreezeLadderWriteFailuresTotal.WithLabelValues(op).Inc()
 		w.log().Error("freeze: durable ladder did not land",
 			"asset", asset.String(), "quote", quote.String(), "op", op, "err", err)
@@ -423,7 +453,9 @@ func (w *Writer) closeReleasedRow(ctx context.Context, asset, quote canonical.As
 	if !ok {
 		return
 	}
-	err := closer.MarkRecovered(ctx, asset, quote, ReleasedBySystemRecovery)
+	err := w.bounded(ctx, func(ctx context.Context) error {
+		return closer.MarkRecovered(ctx, asset, quote, ReleasedBySystemRecovery)
+	})
 	if errors.Is(err, ErrNoOpenRow) {
 		w.log().Debug("freeze: released freeze row already closed", "asset", asset.String(), "quote", quote.String())
 		return
@@ -441,7 +473,7 @@ func (w *Writer) durableSiblingHeld(ctx context.Context, asset, quote canonical.
 	if w.windowLadder == nil {
 		return false, nil
 	}
-	stored, unowned, ok, err := w.windowLadder.LoadWindowLadders(ctx, asset, quote)
+	stored, unowned, ok, err := w.loadWindowLadders(ctx, asset, quote)
 	if err != nil {
 		return false, fmt.Errorf("freeze: load durable ladders %s/%s: %w", asset.String(), quote.String(), err)
 	}
@@ -566,7 +598,7 @@ func (w *Writer) liveDurableLadder(ctx context.Context, asset, quote canonical.A
 	if w.ladder == nil {
 		return State{}
 	}
-	st, ok, err := w.ladder.LoadLadder(ctx, asset, quote)
+	st, ok, err := w.loadLadder(ctx, asset, quote)
 	if err != nil {
 		w.logDurableReadFailure(asset, quote, err)
 		return State{}
@@ -592,7 +624,7 @@ func (w *Writer) liveDurableLadders(ctx context.Context, asset, quote canonical.
 	if w.windowLadder == nil {
 		return ladders, w.liveDurableLadder(ctx, asset, quote)
 	}
-	stored, unowned, ok, err := w.windowLadder.LoadWindowLadders(ctx, asset, quote)
+	stored, unowned, ok, err := w.loadWindowLadders(ctx, asset, quote)
 	if err != nil {
 		w.logDurableReadFailure(asset, quote, err)
 		return ladders, State{}
@@ -701,7 +733,7 @@ func (w *Writer) loadDurableLadder(ctx context.Context, asset, quote canonical.A
 	if w.ladder == nil {
 		return State{}, false, nil
 	}
-	st, ok, err := w.ladder.LoadLadder(ctx, asset, quote)
+	st, ok, err := w.loadLadder(ctx, asset, quote)
 	if err != nil {
 		return State{}, false, fmt.Errorf("freeze: load durable ladder: %w", err)
 	}
@@ -724,7 +756,7 @@ func (w *Writer) loadDurableWindowLadder(
 	asset, quote canonical.Asset,
 	window time.Duration,
 ) (State, bool, error) {
-	stored, unowned, ok, err := w.windowLadder.LoadWindowLadders(ctx, asset, quote)
+	stored, unowned, ok, err := w.loadWindowLadders(ctx, asset, quote)
 	if err != nil {
 		return State{}, false, fmt.Errorf("freeze: load durable window ladders: %w", err)
 	}
