@@ -151,8 +151,8 @@ const ttlHashesTable = "ttl_key_hashes"
 // ttlHashesKey carries the hashes beside the external table, which a test double cannot read back from the driver's context.
 type ttlHashesKey struct{}
 
-// withTTLHashes attaches hashes as the ttlHashesTable external table.
-func withTTLHashes(ctx context.Context, hashes []string) (context.Context, error) {
+// ttlHashesExternalTable is hashes as the one-column table ttlLivenessQuery reads.
+func ttlHashesExternalTable(hashes []string) (*ext.Table, error) {
 	tbl, err := ext.NewTable(ttlHashesTable, ext.Column("h", "String"))
 	if err != nil {
 		return nil, fmt.Errorf("build %s external table: %w", ttlHashesTable, err)
@@ -161,6 +161,15 @@ func withTTLHashes(ctx context.Context, hashes []string) (context.Context, error
 		if err := tbl.Append(h); err != nil {
 			return nil, fmt.Errorf("append %s row: %w", ttlHashesTable, err)
 		}
+	}
+	return tbl, nil
+}
+
+// withTTLHashes attaches hashes as the ttlHashesTable external table.
+func withTTLHashes(ctx context.Context, hashes []string) (context.Context, error) {
+	tbl, err := ttlHashesExternalTable(hashes)
+	if err != nil {
+		return nil, err
 	}
 	return clickhouse.Context(context.WithValue(ctx, ttlHashesKey{}, hashes), clickhouse.WithExternalTable(tbl)), nil
 }

@@ -153,6 +153,38 @@ func TestTTLLivenessQueryIsSlimLookup(t *testing.T) {
 	}
 }
 
+// The fakes read the hashes from the context, not the table the server receives, so this pins the table itself: the name and
+// column the query reads, and every hash in order.
+func TestTTLHashesExternalTableCarriesEveryHash(t *testing.T) {
+	hashes := make([]string, 0, 3_000)
+	for i := range 3_000 {
+		h, err := TTLKeyHash(base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("ext-table-%d", i))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes = append(hashes, h)
+	}
+	tbl, err := ttlHashesExternalTable(hashes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tbl.Name() != "ttl_key_hashes" || tbl.Structure() != "h String" {
+		t.Fatalf("table %q (%s), want ttl_key_hashes (h String)", tbl.Name(), tbl.Structure())
+	}
+	if !strings.Contains(ttlLivenessQuery, "unhex(h), 32) FROM "+tbl.Name()+")") {
+		t.Errorf("query does not read column h of %s:\n%s", tbl.Name(), ttlLivenessQuery)
+	}
+	block := tbl.Block()
+	if len(block.Columns) != 1 || block.Rows() != len(hashes) {
+		t.Fatalf("%d column(s) and %d row(s), want 1 and %d", len(block.Columns), block.Rows(), len(hashes))
+	}
+	for i, want := range hashes {
+		if got := block.Columns[0].Row(i, false); got != want {
+			t.Fatalf("row %d = %v, want %s", i, got, want)
+		}
+	}
+}
+
 // ttlCountingConn serves ttl_live_until lookups from a map and counts the round trips.
 type ttlCountingConn struct {
 	driver.Conn
