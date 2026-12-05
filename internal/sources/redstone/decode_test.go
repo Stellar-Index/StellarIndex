@@ -186,7 +186,17 @@ func batchEvent(t *testing.T, feedIDs []string, prices []int64, pkgTs, wrTs uint
 // decodeBatch decodes a one-package batch and fails the test on error.
 func decodeBatch(t *testing.T, feedIDs []string, prices []int64) []canonical.OracleUpdate {
 	t.Helper()
-	updates, err := decodeWritePrices(batchEvent(t, feedIDs, prices, 1, 2), time.Now())
+	return decodeBatchAt(t, 0, feedIDs, prices)
+}
+
+// decodeBatchAt decodes a batch closed at ledger (0 keeps the fixture's own).
+func decodeBatchAt(t *testing.T, ledger uint32, feedIDs []string, prices []int64) []canonical.OracleUpdate {
+	t.Helper()
+	ev := batchEvent(t, feedIDs, prices, 1, 2)
+	if ledger != 0 {
+		ev.Ledger = ledger
+	}
+	updates, err := decodeWritePrices(ev, time.Now())
 	if err != nil {
 		t.Fatalf("decodeWritePrices: %v", err)
 	}
@@ -393,11 +403,11 @@ func TestDecode_RWAandQuoteCurrency(t *testing.T) {
 }
 
 // The registry must hold exactly the 33 known mainnet feeds (19 from ADR-0028,
-// 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL and its /USD sibling);
+// 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL, its /USD sibling and the share-price feed that succeeds it);
 // a drift means a feed changed without updating docs and this count.
-func TestFeedRegistry_Has33Feeds(t *testing.T) {
-	if len(feedRegistry) != 33 {
-		t.Errorf("feedRegistry has %d feeds, want 33 — update BOTH this and the doc comment in feeds.go", len(feedRegistry))
+func TestFeedRegistry_Has34Feeds(t *testing.T) {
+	if len(feedRegistry) != 34 {
+		t.Errorf("feedRegistry has %d feeds, want 34 — update BOTH this and the doc comment in feeds.go", len(feedRegistry))
 	}
 	for feedID, entry := range feedRegistry {
 		if err := entry.Base.Validate(); err != nil {
@@ -413,13 +423,65 @@ func TestFeedRegistry_Has33Feeds(t *testing.T) {
 // a shared pair would interleave two quantities into one series (e.g.
 // SolvBTC_FUNDAMENTAL NAV ratio ~1.003 vs SolvBTC_FUNDAMENTAL/USD ~65,430).
 func TestFeedRegistry_UniquePairs(t *testing.T) {
-	seen := make(map[string]string, len(feedRegistry))
+	seen := make(map[string][]string, len(feedRegistry))
 	for feedID, entry := range feedRegistry {
 		pair := entry.Base.String() + "|" + entry.Quote.String()
-		if prev, dup := seen[pair]; dup {
-			t.Errorf("feeds %q and %q both map to pair %s — same-batch double-write into one series", prev, feedID, pair)
+		for _, prev := range seen[pair] {
+			p := feedRegistry[prev]
+			// Two mappings share a ledger unless one ends before the other starts.
+			if !(p.UntilLedger != 0 && p.UntilLedger < entry.FromLedger) && !(entry.UntilLedger != 0 && entry.UntilLedger < p.FromLedger) {
+				t.Errorf("feeds %q and %q both map to pair %s at one ledger — same-batch double-write into one series", prev, feedID, pair)
+			}
 		}
-		seen[pair] = feedID
+		seen[pair] = append(seen[pair], feedID)
+	}
+}
+
+// The earnUSDC dollar series passes from the retired feed to the share-price feed at one ledger: each is mapped on its own side
+// of it and raw on the other, uncounted (a registered feed outside its ledgers is not a mapping gap), so one batch carrying
+// both never writes two rows to the series.
+func TestDecode_EarnUSDCDollarFeedHandover(t *testing.T) {
+	const retired, pps = "earnUSDC_FUNDAMENTAL/USD", "earnUSDC_PPS_FUNDAMENTAL/USD"
+	vault := mustSoroban(earnUSDCVaultContract)
+	recorded := obs.SourceUnknownSymbolsTotal.WithLabelValues(SourceName)
+	for _, tc := range []struct {
+		ledger uint32
+		mapped string
+	}{
+		{earnUSDCFeedHandoverLedger - 1, retired},
+		{earnUSDCFeedHandoverLedger, retired},
+		{earnUSDCFeedHandoverLedger + 1, pps},
+		{earnUSDCFeedHandoverLedger + 100_000, pps},
+	} {
+		before := testutil.ToFloat64(recorded)
+		updates := decodeBatchAt(t, tc.ledger, []string{retired, pps}, []int64{1_02219819, 1_02175554})
+		if got := testutil.ToFloat64(recorded) - before; got != 0 {
+			t.Errorf("ledger %d: unknown_symbols_total rose by %v, want 0", tc.ledger, got)
+		}
+		if len(updates) != 2 {
+			t.Fatalf("ledger %d: %d updates, want 2", tc.ledger, len(updates))
+		}
+		onVault := 0
+		for i, feed := range []string{retired, pps} {
+			u := updates[i]
+			if !u.Quote.Equal(quoteUSD) {
+				t.Errorf("ledger %d: %s quote = %s, want fiat:USD", tc.ledger, feed, u.Quote)
+			}
+			if feed == tc.mapped {
+				if !u.Asset.Equal(vault) {
+					t.Errorf("ledger %d: %s asset = %s, want the vault", tc.ledger, feed, u.Asset)
+				}
+				onVault++
+				continue
+			}
+			raw, _ := canonical.NewOracleRawAsset(feed)
+			if !u.Asset.Equal(raw) || u.Asset.IsMapped() {
+				t.Errorf("ledger %d: %s asset = %s, want %s (unmapped)", tc.ledger, feed, u.Asset, raw)
+			}
+		}
+		if onVault != 1 {
+			t.Errorf("ledger %d: %d rows on the vault's dollar series, want 1", tc.ledger, onVault)
+		}
 	}
 }
 
@@ -436,42 +498,6 @@ func TestKeptRawFeeds_DisjointFromRegistry(t *testing.T) {
 		if _, err := rawFeedEntry(feedID); err != nil {
 			t.Errorf("keptRawFeeds[%q] is unrepresentable as raw (it would be dropped, not kept): %v", feedID, err)
 		}
-	}
-}
-
-// A kept-raw feed writes the same raw row as any unregistered feed but is not a mapping gap, so the unknown counter stays put;
-// an unlisted unknown feed in the same batch still counts.
-func TestDecode_KeptRawFeed_RecordedRawButNotCountedUnknown(t *testing.T) {
-	const pps = "earnUSDC_PPS_FUNDAMENTAL/USD"
-	recorded := obs.SourceUnknownSymbolsTotal.WithLabelValues(SourceName)
-
-	before := testutil.ToFloat64(recorded)
-	updates := decodeBatch(t, []string{"BTC", pps}, []int64{oneBTCAt8, 1_02120604})
-	if got := testutil.ToFloat64(recorded) - before; got != 0 {
-		t.Errorf("unknown_symbols_total rose by %v for kept-raw %q, want 0", got, pps)
-	}
-	if len(updates) != 2 {
-		t.Fatalf("expected 2 updates (BTC + raw PPS), got %d", len(updates))
-	}
-	wantBase, _ := canonical.NewOracleRawAsset(pps)
-	u := updates[1]
-	if !u.Asset.Equal(wantBase) || u.Asset.IsMapped() {
-		t.Errorf("Asset = %s, want %s (unmapped)", u.Asset, wantBase)
-	}
-	if !u.Quote.Equal(quoteUSD) {
-		t.Errorf("Quote = %s, want fiat:USD", u.Quote)
-	}
-	if u.Price.BigInt().Cmp(big.NewInt(1_02120604)) != 0 || u.PublishedPrice != nil {
-		t.Errorf("Price = %s PublishedPrice = %v, want 102120604 verbatim and no published override", u.Price, u.PublishedPrice)
-	}
-	if u.OpIndex != 1 {
-		t.Errorf("OpIndex = %d, want 1 (its own vector slot)", u.OpIndex)
-	}
-
-	before = testutil.ToFloat64(recorded)
-	decodeBatch(t, []string{pps, "NOTAFEED"}, []int64{1_02120604, 9_000_000})
-	if got := testutil.ToFloat64(recorded) - before; got != 1 {
-		t.Errorf("unknown_symbols_total rose by %v, want 1 (only the unlisted NOTAFEED)", got)
 	}
 }
 

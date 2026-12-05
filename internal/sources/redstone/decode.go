@@ -91,7 +91,7 @@ func decodeWritePrices(e *events.Event, closedAt time.Time) ([]canonical.OracleU
 
 	out := make([]canonical.OracleUpdate, 0, len(prices))
 	for i, pd := range prices {
-		entry, err := resolveFeedEntry(attributed[i])
+		entry, err := resolveFeedEntry(attributed[i], e.Ledger)
 		if err != nil {
 			// Off-registry AND unrepresentable as raw: drop THIS SLOT, not the event. feed_ids are arbitrary
 			// ScString, so this is reachable, and one event batches every updated feed, so refusing it would take
@@ -158,15 +158,16 @@ func orientedPrice(entry feedEntry, raw canonical.Amount) (price canonical.Amoun
 // resolveFeedEntry returns feedID's registry entry, else its raw:<feed_id> entry. Capture-totality:
 // skipping unregistered feeds lost ~5,600 events after the ledger-63624934 relayer expansion until a
 // replay; a raw row lands now and is promoted in place by a later registry entry. Misses are counted unless kept raw by design.
-func resolveFeedEntry(feedID string) (feedEntry, error) {
-	if entry, ok := lookupFeed(feedID); ok {
+func resolveFeedEntry(feedID string, ledger uint32) (feedEntry, error) {
+	entry, ok, registered := lookupFeed(feedID, ledger)
+	if ok {
 		return entry, nil
 	}
 	entry, err := rawFeedEntry(feedID)
 	if err != nil {
 		return feedEntry{}, err
 	}
-	if _, kept := keptRawFeeds[feedID]; !kept {
+	if _, kept := keptRawFeeds[feedID]; !kept && !registered {
 		obs.SourceUnknownSymbolsTotal.WithLabelValues("redstone").Inc()
 	}
 	return entry, nil

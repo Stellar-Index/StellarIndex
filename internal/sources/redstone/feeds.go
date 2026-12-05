@@ -15,6 +15,15 @@ type feedEntry struct {
 	// Invert marks feeds published units-per-USD (MXNe): the decoder reciprocates exactly so the row
 	// reads "<Base> in USD", keeping the lossy on-chain integer as PublishedPrice. Orientation only.
 	Invert bool
+
+	// FromLedger / UntilLedger bound the ledgers the mapping holds for, inclusive; 0 is unbounded. Outside them the feed is
+	// recorded raw, so two feeds can price one pair in turn without ever sharing a ledger.
+	FromLedger, UntilLedger uint32
+}
+
+// covers reports whether the mapping holds at ledger.
+func (e feedEntry) covers(ledger uint32) bool {
+	return ledger >= e.FromLedger && (e.UntilLedger == 0 || ledger <= e.UntilLedger)
 }
 
 // quoteUSD / quoteEUR are the registry's quote currencies: USD unless the feed_id carries a `/<QUOTE>`
@@ -38,8 +47,11 @@ var (
 // upshift's constant so the price and the decoded activity cannot drift onto different asset ids.
 const earnUSDCVaultContract = upshift.MainnetVaultEarnUSDC
 
-// feedRegistry maps each EXACT on-chain feed_id() to its canonical (base, quote): the 33 RedStone Stellar mainnet feeds, no two sharing a
-// pair (one batch would interleave two quantities into one series). The quote is per-feed, so a ticker allow-list like
+// earnUSDCFeedHandoverLedger is the last ledger earnUSDC_FUNDAMENTAL/USD was written at.
+const earnUSDCFeedHandoverLedger = 65767677
+
+// feedRegistry maps each EXACT on-chain feed_id() to its canonical (base, quote): the 34 RedStone Stellar mainnet feeds, no two sharing a
+// pair at one ledger (one batch would interleave two quantities into one series). The quote is per-feed, so a ticker allow-list like
 // canonical.IsKnownCrypto would drop 5 feeds.
 var feedRegistry = map[string]feedEntry{
 	// Crypto / stablecoin feeds.
@@ -54,9 +66,12 @@ var feedRegistry = map[string]feedEntry{
 
 	// earnUSDC — an Upshift vault share, keyed on the vault contract, NOT USDC: collapsing a
 	// yield-bearing claim into USDC is the asset-identity error class.
-	// The bare feed is NAV in the USDC reserve; the `/USD` sibling is the same NAV in dollars.
-	"earnUSDC_FUNDAMENTAL":     {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSDC},
-	"earnUSDC_FUNDAMENTAL/USD": {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSD},
+	// The bare feed is NAV in the USDC reserve; the `/USD` sibling is the same NAV in dollars. Both stopped at
+	// earnUSDCFeedHandoverLedger; the share-price feed, published beside them at 3-4 bps lower, carries
+	// the dollar series from the next ledger and is raw before it, so the two never blend.
+	"earnUSDC_FUNDAMENTAL":         {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSDC},
+	"earnUSDC_FUNDAMENTAL/USD":     {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSD, UntilLedger: earnUSDCFeedHandoverLedger},
+	"earnUSDC_PPS_FUNDAMENTAL/USD": {Base: mustSoroban(earnUSDCVaultContract), Quote: quoteUSD, FromLedger: earnUSDCFeedHandoverLedger + 1},
 	// MXNe is published units-per-USD; Invert reciprocates it to MXNe-in-USD.
 	"MXNe": {Base: mustCrypto("MXNe"), Quote: quoteUSD, Invert: true},
 
@@ -105,14 +120,13 @@ var feedRegistry = map[string]feedEntry{
 
 // keptRawFeeds are known feed_ids deliberately recorded as raw:<feed_id> (exact match), each with
 // why it cannot be mapped. They are not a mapping gap, so they skip SourceUnknownSymbolsTotal.
-var keptRawFeeds = map[string]string{
-	"earnUSDC_PPS_FUNDAMENTAL/USD": "second earnUSDC share-price feed; oracle_updates has no feed dimension, so mapping it onto the vault would blend it with earnUSDC_FUNDAMENTAL/USD",
-}
+var keptRawFeeds = map[string]string{}
 
-// lookupFeed resolves a feed_id to its registry entry; ok is false off-registry (then recorded raw).
-func lookupFeed(feedID string) (entry feedEntry, ok bool) {
-	entry, ok = feedRegistry[feedID]
-	return entry, ok
+// lookupFeed resolves a feed_id to its registry entry at ledger; ok is false off-registry or outside the entry's ledgers (then
+// recorded raw), and registered says which.
+func lookupFeed(feedID string, ledger uint32) (entry feedEntry, ok, registered bool) {
+	entry, registered = feedRegistry[feedID]
+	return entry, registered && entry.covers(ledger), registered
 }
 
 // reciprocalAtScale returns 1/value for a fixed-point Amount at the same scale, in exact big.Int

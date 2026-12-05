@@ -6,14 +6,14 @@ status: current
 
 # RedStone — contract & event verification
 
-> **For the RedStone team:** this is the Adapter contract and the 33-feed
+> **For the RedStone team:** this is the Adapter contract and the 34-feed
 > registry Stellar Index ingests. Please confirm the Adapter address and
 > tell us if new feeds have been added since our 2026-07-24 capture (a
 > feed we don't have in the registry is skipped, not mis-attributed —
 > see Q3).
 >
 > - **Enumeration method:** single Adapter contract (pinned by ID) + an
->   in-code registry of the 33 mainnet `feed_id` strings (19 captured
+>   in-code registry of the 34 mainnet `feed_id` strings (19 captured
 >   2026-05-22, 11 from the 2026-07-24 relayer expansion, then USDT0,
 >   `earnUSDC_FUNDAMENTAL` and its `/USD` sibling), each mapped
 >   to a canonical `(base, quote)` pair.
@@ -105,7 +105,7 @@ destructuring.
 
 ## Feed registry (ADR-0028)
 
-`feeds.go` holds all 33 mainnet feeds keyed on the **exact** on-chain
+`feeds.go` holds all 34 mainnet feeds keyed on the **exact** on-chain
 `feed_id()` string (19 captured 2026-05-22, 11 more from the
 2026-07-24 relayer expansion — see below — then USDT0,
 `earnUSDC_FUNDAMENTAL` and its `/USD` sibling). The feed_id is not always
@@ -145,30 +145,30 @@ suffixes. Two correctness consequences:
   fails if an id is in both maps. The raw row is visible on
   `/v1/oracle/streams?include_unmapped=true`.
 
-### `earnUSDC_PPS_FUNDAMENTAL/USD` (kept raw)
+### `earnUSDC_PPS_FUNDAMENTAL/USD` (mapped from ledger 65767678)
 
 Published since 2026-10-30, about twice a day, at 8 decimals. Its
-value is the earnUSDC vault share price in the same range as the
-mapped `earnUSDC_FUNDAMENTAL/USD`, but not equal to it: 1.02120604 on
-2026-11-26 09:52Z against 1.02170661 (`/USD`) and 1.02188183 (USDC)
-at 14:20Z. A gap that size is far more than a few hours of vault
-yield.
+value is the earnUSDC vault share price, a steady 3 to 4 bps below
+`earnUSDC_FUNDAMENTAL/USD` at the same instants (1.02175554 against
+1.02219819 at ledger 65767677). What "PPS" means to RedStone, and how
+it differs from `_FUNDAMENTAL`, is not documented anywhere we have.
 
-What "PPS" means to RedStone, and how it differs from
-`_FUNDAMENTAL`, is not documented anywhere we have; treat it as
-unknown. Mapping it onto the vault contract would need a quote no
-earnUSDC feed already uses, and both `crypto:USDC` and `fiat:USD` are
-taken. `oracle_updates` and every reader key a stream on
-`(source, asset, quote)` with no feed dimension, so a shared pair
-would interleave the two series: the served latest would flip
-between them and the daily `last_price` would be whichever came last.
-`TestFeedRegistry_UniquePairs` refuses that. A separate crypto code
-would key the vault share on a ticker instead of its contract.
+RedStone stopped writing `earnUSDC_FUNDAMENTAL` and
+`earnUSDC_FUNDAMENTAL/USD` after ledger 65767677 (2026-12-01
+11:28:10Z) and kept this feed, so it now carries the vault's
+`fiat:USD` series. `oracle_updates` and every reader key a stream on
+`(source, asset, quote)` with no feed dimension, so two feeds on one
+pair at one ledger would interleave. The registry therefore bounds
+each mapping by ledger (`FromLedger` / `UntilLedger` on the entry):
+the retired `/USD` feed is mapped up to 65767677 and raw after it,
+this feed is raw up to 65767677 and mapped after it. The served
+series steps down by those 3 to 4 bps at the handover. A feed outside
+its ledgers writes a `raw:<feed_id>` row and does not count on the
+unknown-symbols counter. `TestFeedRegistry_UniquePairs` allows a
+shared pair only when the ledger ranges are disjoint.
 
-So it stays raw. The real fix is a feed dimension on
-`oracle_updates` and its readers; with that, it can map to the vault
-as its own stream, and a re-derive promotes the raw rows in place
-(the PK does not include `asset`).
+The vault's `crypto:USDC` series (`earnUSDC_FUNDAMENTAL`) has no
+successor and ends at ledger 65767677.
 
 ### 2026-07-24 relayer expansion (ledger 63624934)
 

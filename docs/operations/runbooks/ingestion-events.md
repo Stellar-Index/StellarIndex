@@ -108,7 +108,7 @@ Steps, in order. Acknowledge last: mapping creates a new, mapped registry row an
    | `redstone` | the feed_id map in `internal/sources/redstone/feeds.go` |
    | `chainlink-stellar` | the feed map in `internal/sources/chainlink_stellar/feeds.go` |
 
-   No honest mapping (no Stellar asset, as for `raw:USPC`, or a feed that would share a `(base, quote)` pair because `oracle_updates` has no feed dimension): leave it raw. For RedStone add the exact feed_id with a one-line reason to `keptRawFeeds` in `internal/sources/redstone/feeds.go` ([redstone.md](../../protocols/redstone.md#earnusdc_pps_fundamentalusd-kept-raw)); for any source write the reason on the ticket. Skip to step 5.
+   No honest mapping (no Stellar asset, as for `raw:USPC`, or a feed that would share a `(base, quote)` pair because `oracle_updates` has no feed dimension): leave it raw. For RedStone add the exact feed_id with a one-line reason to `keptRawFeeds` in `internal/sources/redstone/feeds.go`; for any source write the reason on the ticket. Skip to step 5.
 
 4. Re-derive the recorded history so it moves to the mapped identity: the oracle writer's `ON CONFLICT ... DO UPDATE ... WHERE oracle_updates.derive_generation <= EXCLUDED.derive_generation` (`internal/storage/timescale/oracle.go`) lets a re-derive rewrite `raw:X` to `crypto:X` on the same PK. All oracle sources are PROJECTED except `band` (see the [replay decision rule](../../architecture/ingest-pipeline.md#the-replay-decision-rule)). Run bulk forms under `run-heavy-job.sh` on r1:
 

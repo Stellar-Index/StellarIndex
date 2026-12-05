@@ -167,7 +167,7 @@ func FuzzDecodeWritePricesSingle(f *testing.F) {
 			t.Fatalf("%s row emitted with non-positive price %s (raw %s)", feed, u.Price, raw)
 		}
 		want := raw
-		if entry, ok := lookupFeed(feed); ok && entry.Invert {
+		if entry, ok, _ := lookupFeed(feed, 0); ok && entry.Invert {
 			want = refReciprocal(raw, DefaultDecimals)
 		}
 		if u.Price.BigInt().Cmp(want) != 0 {
