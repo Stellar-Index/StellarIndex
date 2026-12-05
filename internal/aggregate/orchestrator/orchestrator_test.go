@@ -612,6 +612,18 @@ type recordingFreezeMarker struct {
 	present bool
 	state   freeze.State
 	err     error
+	// overriddenAt is the operator tombstone's time; zero means none was written.
+	overriddenAt time.Time
+}
+
+func (r *recordingFreezeMarker) OverrideRecordedAt(context.Context, canonical.Asset, canonical.Asset) (time.Time, bool, error) {
+	return r.overriddenAt, !r.overriddenAt.IsZero(), nil
+}
+
+// operatorUnfreeze is freeze-unfreeze as the aggregator sees it: a tombstone dated at, then no marker.
+func (r *recordingFreezeMarker) operatorUnfreeze(at time.Time) {
+	r.overriddenAt = at
+	r.present = false
 }
 
 type recordedMark struct {

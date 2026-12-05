@@ -233,7 +233,7 @@ func (o *Orchestrator) stepFreezeLifecycle(
 
 // loadFreezeState returns the working lifecycle state for a (pair, window) plus whether the operator force-unfroze it out of band (two
 // cheap Redis reads). A cold key re-hydrates THIS window's ladder from the marker,
-// else every deploy restarts the 2-hour escalation clock; an absent marker is the operator override (window-AGNOSTIC read, pair-scoped
+// else every deploy restarts the 2-hour escalation clock; an absent marker with a newer tombstone is the operator override (window-AGNOSTIC read, pair-scoped
 // marker). A cold-key read error caches nothing; the caller must withhold the bucket.
 func (o *Orchestrator) loadFreezeState(
 	ctx context.Context,
@@ -273,14 +273,11 @@ func (o *Orchestrator) loadFreezeState(
 	if present || readErr != nil {
 		return st, false, nil //nolint:nilerr // an unread marker keeps the freeze; it is not this bucket's failure
 	}
-	if _, unwritten := o.markerUnwritten[stateKey]; unwritten {
-		return st, o.overriddenSince(ctx, pair, st.FiredAt), nil
-	}
-	return st, true, nil
+	return st, o.overriddenSince(ctx, pair, st.FiredAt), nil
 }
 
-// overriddenSince reports an operator tombstone written after firedAt. A key whose own marker write failed cannot read
-// an absent marker as the override, so only a tombstone newer than its freeze releases it.
+// overriddenSince reports an operator tombstone written after firedAt. A marker also goes missing when its write failed or
+// when the key went unevaluated past its TTL, so absence alone releases nothing: the freeze holds and the next hold re-writes it.
 func (o *Orchestrator) overriddenSince(ctx context.Context, pair canonical.Pair, firedAt time.Time) bool {
 	if o.overrideAt == nil {
 		return false
@@ -346,14 +343,12 @@ func (o *Orchestrator) engageFreeze(
 	// Record the ladder against the window that owns it: the marker is pair-scoped (its presence is the pair-wide flags.frozen) but the lifecycle in it is this window's alone, and a cold sibling would otherwise adopt it ([WindowedFreezeMarker]).
 	if err := o.markHoldForWindow(ctx, pair, window,
 		frozenValue, decision, out.State, out.MarkerTTL); err != nil {
-		o.markerUnwritten[stateKey] = struct{}{}
 		o.logger.Warn("freeze marker write failed",
 			"pair", pair.String(), "window", window, "err", err)
 		// Soft-fail: the API won't see flags.frozen. The writer counts op=marker_set, which
 		// stellarindex_anomaly_freeze_ladder_write_failures alerts on. Don't fail the tick.
 		return
 	}
-	delete(o.markerUnwritten, stateKey)
 }
 
 // reseedValueWithCoverageLua sets KEYS[1] to ARGV[1] only if absent and, only
@@ -498,7 +493,6 @@ func (o *Orchestrator) releaseFreeze(
 	}
 
 	mode := "auto"
-	delete(o.markerUnwritten, stateKey)
 	o.freezeStates[stateKey] = freeze.State{}
 	if transition == freeze.TransitionOverridden {
 		mode = o.overrideMode(ctx, pair)

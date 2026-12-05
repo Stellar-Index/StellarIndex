@@ -540,7 +540,7 @@ func TestFreezeLifecycle_MarkerTTLCoversTheHold(t *testing.T) {
 	}
 }
 
-// ADR-0019 operator override: deleting the marker force-unfreezes. The
+// ADR-0019 operator override: freeze-unfreeze writes its tombstone and deletes the marker. The
 // orchestrator must notice, or its in-memory ladder re-writes the marker.
 func TestFreezeLifecycle_OperatorOverrideReleases(t *testing.T) {
 	f := newFreezeFixture(t)
@@ -553,7 +553,7 @@ func TestFreezeLifecycle_OperatorOverrideReleases(t *testing.T) {
 	}
 
 	// Operator clears the marker out of band, mid-hold.
-	f.marker.present = false
+	f.marker.operatorUnfreeze(f.now.Add(time.Second))
 
 	f.tick(t, closedBucket)
 	if f.state().Active() {
@@ -850,7 +850,7 @@ func TestFreezeLifecycle_OperatorOverrideReleasesAllWindows(t *testing.T) {
 	}
 
 	// Operator deletes the marker out of band.
-	marker.present = false
+	marker.operatorUnfreeze(orch.freezeStates[shortKey].FiredAt.Add(time.Second))
 
 	feed(manipQuoteAmount, manipQuoteAmount)
 	tick(closedBucket)
@@ -985,7 +985,7 @@ func TestFreezeLifecycle_RefireAfterOverrideReturnsEscalated(t *testing.T) {
 	beforeRefire := testutil.ToFloat64(obs.AnomalyFreezeRefiredAfterOverrideTotal)
 
 	// Override: the marker goes; the next bucket publishes, as asked.
-	f.marker.present = false
+	f.marker.operatorUnfreeze(f.now.Add(time.Second))
 	f.feed(t, manipQuoteAmount, "soroswap")
 	f.tick(t, closedBucket)
 	if f.state().Active() {
@@ -1007,16 +1007,15 @@ func TestFreezeLifecycle_RefireAfterOverrideReturnsEscalated(t *testing.T) {
 	}
 }
 
-// TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse pins that a live freeze whose marker and ladder are gone is
-// not counted as mode=operator; freeze-unfreeze's tombstone separates a manual unfreeze from a lapse.
-func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
+// A marker that lapses with no tombstone (the key went unevaluated past its TTL) is not a release: the freeze holds, the held
+// value keeps serving and the marker is written again. Only freeze-unfreeze's tombstone releases, counted as mode=operator.
+func TestFreezeLifecycle_LapsedMarkerHoldsOperatorTombstoneReleases(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		tombstone bool
-		want      string
 	}{
-		{name: "freeze_unfreeze", tombstone: true, want: "operator"},
-		{name: "lapse", tombstone: false, want: "lapsed"},
+		{name: "freeze_unfreeze", tombstone: true},
+		{name: "lapse", tombstone: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWiredFreezeFixture(t)
@@ -1032,6 +1031,7 @@ func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
 
 			ctx := context.Background()
 			if tc.tombstone {
+				f.now = f.now.Add(time.Second)
 				if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
 					t.Fatalf("RecordOverride: %v", err)
 				}
@@ -1045,17 +1045,31 @@ func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
 			}
 
 			f.advance(t, closedBucket)
-			if f.state().Active() {
-				t.Fatalf("setup: the missing marker did not release: %+v", f.state())
-			}
+			released := map[string]float64{}
 			for _, m := range []string{"operator", "lapsed"} {
-				want := 0.0
-				if m == tc.want {
-					want = 1
+				released[m] = testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues(m)) - before[m]
+			}
+			_, present, err := w.LoadState(ctx, f.pair.Base, f.pair.Quote)
+			if err != nil {
+				t.Fatalf("LoadState: %v", err)
+			}
+			if tc.tombstone {
+				if f.state().Active() || released["operator"] != 1 || released["lapsed"] != 0 {
+					t.Fatalf("operator release: active=%v released=%v, want released once as operator", f.state().Active(), released)
 				}
-				if got := testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues(m)) - before[m]; got != want {
-					t.Errorf("AnomalyFreezeReleasedTotal{%s} delta = %v, want %v", m, got, want)
-				}
+				return
+			}
+			if !f.state().Active() {
+				t.Fatal("a lapsed marker released the freeze with no release check")
+			}
+			if got := f.served(t); got != lkgFormatted {
+				t.Errorf("served %q after the marker lapsed, want the held value %q", got, lkgFormatted)
+			}
+			if !present {
+				t.Error("the lapsed marker was not written again")
+			}
+			if released["operator"] != 0 || released["lapsed"] != 0 {
+				t.Errorf("released = %v, want none", released)
 			}
 		})
 	}
@@ -1161,6 +1175,15 @@ func TestFreezeLifecycle_OperatorOverrideStillSticksWithADurableRecord(t *testin
 	o.freezeStates[f.key(f.long)] = escalated
 	o.freezeStates[f.key(f.short)] = recovering
 
+	recorder, ok := o.cfg.FreezeWriter.(interface {
+		RecordOverride(ctx context.Context, asset, quote canonical.Asset, actor, reason string) error
+	})
+	if !ok {
+		t.Fatal("setup: the production writer must record overrides")
+	}
+	if err := recorder.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
+		t.Fatalf("RecordOverride: %v", err)
+	}
 	if err := o.cfg.FreezeWriter.Clear(ctx, f.pair.Base, f.pair.Quote); err != nil {
 		t.Fatalf("operator Clear: %v", err)
 	}
@@ -1390,8 +1413,7 @@ func TestFreezeLifecycle_FailedMarkerWriteIsNotAnOverride(t *testing.T) {
 		t.Fatal("the marker write was not tried again")
 	}
 
-	// With the marker written, its removal is the operator override again.
-	f.marker.present = false
+	f.marker.operatorUnfreeze(f.now.Add(time.Second))
 	f.tick(t, closedBucket)
 	if f.state().Active() {
 		t.Error("an operator override after the marker landed did not release the freeze")
