@@ -473,6 +473,14 @@ func (o *Orchestrator) logFreezeTransition(
 			"extensions_used", out.State.ExtensionsUsed,
 			"unscored_slides", out.State.UnscoredSlides,
 			"max_unscored_slides", o.cfg.Phase2Thresholds.Lifecycle.WithDefaults().MaxExtensions)
+	case freeze.TransitionHeldLapsed:
+		o.logger.Warn("freeze hold slid — its expiry went unevaluated",
+			"pair", pair.String(),
+			"window", window.String(),
+			"hold_until", out.State.HoldUntil,
+			"extensions_used", out.State.ExtensionsUsed,
+			"lapsed_slides", out.State.LapsedSlides,
+			"max_lapsed_slides", o.cfg.Phase2Thresholds.Lifecycle.WithDefaults().MaxExtensions)
 	case freeze.TransitionHeld, freeze.TransitionNone,
 		freeze.TransitionReleased, freeze.TransitionOverridden:
 		// Held is the steady state of a live freeze — logging it every

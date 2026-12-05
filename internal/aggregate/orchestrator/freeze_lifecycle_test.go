@@ -1442,3 +1442,36 @@ func TestFreezeLifecycle_OperatorOverrideReachesAKeyWithNoMarker(t *testing.T) {
 		t.Error("an operator override written after the freeze fired did not release it")
 	}
 }
+
+// A tick that stalls across a hold's expiry, but returns while the marker still lives, costs the freeze no rung: the
+// first evaluation after the gap slides the hold, keeps the pair frozen and the marker set. The next expiry, noticed on
+// time, is judged normally.
+func TestFreezeLifecycle_StallAcrossTheExpiryCostsNoRung(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	fired := f.state()
+	if !fired.Active() {
+		t.Fatal("setup: freeze did not fire")
+	}
+
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, fired.HoldUntil.Sub(f.now)+3*time.Minute)
+	slid := f.state()
+	if !slid.Active() || slid.ExtensionsUsed != 0 || slid.UnscoredSlides != 0 || slid.Escalated || slid.LapsedSlides != 1 {
+		t.Fatalf("after a stall 3m past the expiry: %+v, want frozen with one lapsed slide and no rung", slid)
+	}
+	if !slid.HoldUntil.After(fired.HoldUntil) {
+		t.Fatalf("hold did not slide: %v -> %v", fired.HoldUntil, slid.HoldUntil)
+	}
+	if !f.mr.Exists(cachekeys.Freeze(f.pair.Base, f.pair.Quote).String()) {
+		t.Fatal("the marker is gone after the slide")
+	}
+
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, slid.HoldUntil.Sub(f.now)+time.Minute)
+	judged := f.state()
+	if !judged.Active() || judged.LapsedSlides != 1 || judged.ExtensionsUsed+judged.UnscoredSlides != 1 {
+		t.Fatalf("after an expiry noticed on time: %+v, want it judged (one rung or one unscored slide)", judged)
+	}
+}

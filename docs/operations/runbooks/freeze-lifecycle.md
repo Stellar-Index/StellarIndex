@@ -63,6 +63,8 @@ P1 page. `increase(stellarindex_anomaly_freeze_escalated_total[15m]) > 0`, `for:
 
 **Likely false positives** Sparse Phase-2 baseline (30-day persisted row) or a thin pair whose buckets are empty or under the volume floor: the bucket is unscorable, so it cannot be freeze-eligible or earn an unfreeze streak, and a straddling freeze slides (`freeze hold slid — bucket could not be scored`) until it escalates with `unscored_slides=4`. Tell which from `stellarindex_aggregator_confidence_compute_total` (`baseline_missing` / `baseline_stale`) versus empty windows. A frozen pair is scorable from its second priced bucket after a restart. A real stablecoin depeg looks like an anomaly (ADR-0026): the freeze is correct; `divergence_checked=false` means the check was blind.
 
+**Stalled ticks** A hold whose expiry is noticed more than 2 minutes late (the tick was stalled) slides without consuming an extension or an unscored slide (`freeze hold slid — its expiry went unevaluated`, `lapsed_slides` on the journal line), at most 4 times per freeze; after that a late expiry is judged like any other. A stall alone never escalates a freeze.
+
 **Escalate** Capture `freeze_events` history over 24 h, `divergence_observations`, adjacent `stellarindex_aggregator_class_drop_spike` / `stellarindex_aggregator_outlier_storm` (`aggregator.yml`) and the journal. See `aggregator.md#stellarindex_aggregator_outlier_storm`, `anomaly.md#stellarindex_anomaly_freeze_engaged`.
 
 ## stellarindex_anomaly_freeze_extension_rate

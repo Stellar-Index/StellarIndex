@@ -1,6 +1,7 @@
 package freeze_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -515,5 +516,127 @@ func TestPolicy_RefireAfterOverrideResumesTheLadder(t *testing.T) {
 	want := freeze.State{FiredAt: late, HoldUntil: late.Add(freeze.DefaultUncorroboratedInitialHold)}
 	if out.Transition != freeze.TransitionFired || out.State != want {
 		t.Errorf("re-fire after the memory: %q %+v, want a fresh %+v", out.Transition, out.State, want)
+	}
+}
+
+// lapsedFreeze is an uncorroborated freeze whose first hold ran out `late` before now, with a healthy streak of one.
+func lapsedFreeze(p freeze.Policy, late time.Duration) (freeze.State, time.Time) {
+	st := p.Evaluate(freeze.State{}, firing(t0)).State
+	st.UnfreezeStreak = 1
+	return st, st.HoldUntil.Add(late)
+}
+
+// An expiry noticed within two minutes is an ordinary expiry: it is judged on its bucket, as before.
+func TestPolicy_ExpiryNoticedOnTimeIsJudged(t *testing.T) {
+	p := freeze.Policy{}
+	st, now := lapsedFreeze(p, 2*time.Minute)
+	out := p.Evaluate(st, middling(now))
+	if out.Transition != freeze.TransitionExtended || out.State.ExtensionsUsed != 1 || out.State.LapsedSlides != 0 {
+		t.Fatalf("expiry noticed 2m late: %q ext=%d lapsed=%d, want extended ext=1 lapsed=0",
+			out.Transition, out.State.ExtensionsUsed, out.State.LapsedSlides)
+	}
+}
+
+// A stall that outlasts the hold costs no rung and no unscored slide, however long it ran and whatever the first bucket
+// after it says; it slides once, not once per missed extension.
+func TestPolicy_LapsedExpirySlidesWithoutClimbing(t *testing.T) {
+	p := freeze.Policy{}
+	for _, late := range []time.Duration{2*time.Minute + time.Second, 20 * time.Minute, 3 * time.Hour} {
+		for name, sig := range map[string]func(time.Time) freeze.Signal{
+			"scored unhealthy": middling,
+			"unscored":         func(at time.Time) freeze.Signal { s := middling(at); s.Scored = false; return s },
+			"still firing":     firing,
+		} {
+			st, now := lapsedFreeze(p, late)
+			out := p.Evaluate(st, sig(now))
+			if out.Transition != freeze.TransitionHeldLapsed || !out.Frozen {
+				t.Fatalf("%s late, %s: %q frozen=%v, want held_lapsed and frozen", late, name, out.Transition, out.Frozen)
+			}
+			got := out.State
+			if got.ExtensionsUsed != 0 || got.UnscoredSlides != 0 || got.Escalated || got.LapsedSlides != 1 {
+				t.Fatalf("%s late, %s: %+v, want only one lapsed slide", late, name, got)
+			}
+			if !got.HoldUntil.Equal(now.Add(freeze.DefaultExtension)) {
+				t.Fatalf("%s late, %s: hold until %v, want now+extension", late, name, got.HoldUntil)
+			}
+		}
+	}
+}
+
+// The gap itself never resets the streak: a healthy bucket after the stall still counts toward the release, and the
+// release fires as soon as the streak is earned, lapse or not.
+func TestPolicy_LapseKeepsTheStreakAndStillReleases(t *testing.T) {
+	p := freeze.Policy{}
+	st, now := lapsedFreeze(p, 20*time.Minute)
+	out := p.Evaluate(st, healthy(now))
+	if out.Transition != freeze.TransitionReleased {
+		t.Fatalf("healthy bucket completing the streak after a 20m stall: %q, want released", out.Transition)
+	}
+
+	st.UnfreezeStreak = 0
+	out = p.Evaluate(st, healthy(now))
+	if out.Transition != freeze.TransitionHeldLapsed || out.State.UnfreezeStreak != 1 {
+		t.Fatalf("first healthy bucket after a stall: %q streak=%d, want held_lapsed streak=1", out.Transition, out.State.UnfreezeStreak)
+	}
+	out = p.Evaluate(out.State, healthy(now.Add(time.Minute)))
+	if out.Transition != freeze.TransitionReleased {
+		t.Fatalf("second healthy bucket: %q, want released", out.Transition)
+	}
+}
+
+// Lapses alone never escalate, but they are bounded: once the budget is spent a late expiry is judged on its bucket, so
+// a pair whose every expiry is missed still climbs the ladder and reaches an operator.
+func TestPolicy_LapsedSlidesAreBoundedAndNeverEscalate(t *testing.T) {
+	p := freeze.Policy{}
+	st, now := lapsedFreeze(p, 30*time.Minute)
+	for i := 1; i <= freeze.DefaultMaxExtensions; i++ {
+		out := p.Evaluate(st, middling(now))
+		if out.Transition != freeze.TransitionHeldLapsed || out.State.Escalated || out.State.ExtensionsUsed != 0 {
+			t.Fatalf("lapse %d: %q %+v, want held_lapsed with no rung", i, out.Transition, out.State)
+		}
+		st = out.State
+		now = st.HoldUntil.Add(30 * time.Minute)
+	}
+	for i := 1; i <= freeze.DefaultMaxExtensions; i++ {
+		out := p.Evaluate(st, middling(now))
+		if out.Transition != freeze.TransitionExtended || out.State.ExtensionsUsed != i {
+			t.Fatalf("late expiry %d after the lapse budget: %q ext=%d, want extended ext=%d", i, out.Transition, out.State.ExtensionsUsed, i)
+		}
+		st = out.State
+		now = st.HoldUntil.Add(30 * time.Minute)
+	}
+	if out := p.Evaluate(st, middling(now)); out.Transition != freeze.TransitionEscalated {
+		t.Fatalf("expiry with ladder and lapse budget both spent: %q, want escalated", out.Transition)
+	}
+}
+
+// An override remembers the lapse budget with the rest of the ladder, and a freeze that resumes it does not get a fresh one.
+func TestPolicy_OverrideCarriesLapsedSlides(t *testing.T) {
+	p := freeze.Policy{}
+	st, now := lapsedFreeze(p, 30*time.Minute)
+	st = p.Evaluate(st, middling(now)).State
+	resumed := p.Evaluate(st.Overridden(now), firing(now.Add(time.Minute))).State
+	if resumed.LapsedSlides != 1 {
+		t.Fatalf("resumed ladder LapsedSlides = %d, want 1", resumed.LapsedSlides)
+	}
+}
+
+// A state written by this binary reads back whole, and one written before the field existed reads as an unspent budget.
+func TestState_LapsedSlidesJSON(t *testing.T) {
+	in := freeze.State{FiredAt: t0, HoldUntil: t0.Add(time.Hour), LapsedSlides: 3}
+	body, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var out freeze.State
+	if err := json.Unmarshal(body, &out); err != nil || out != in {
+		t.Fatalf("round trip = (%+v, %v), want %+v", out, err, in)
+	}
+	var old freeze.State
+	if err := json.Unmarshal([]byte(`{"fired_at":"2026-09-01T00:00:00Z","hold_until":"2026-09-01T01:00:00Z","unscored_slides":2}`), &old); err != nil {
+		t.Fatalf("decode a state without the field: %v", err)
+	}
+	if old.LapsedSlides != 0 || old.UnscoredSlides != 2 {
+		t.Fatalf("state without the field = %+v, want LapsedSlides 0 and the rest kept", old)
 	}
 }

@@ -163,7 +163,14 @@ func FuzzPolicyEvaluate(f *testing.F) {
 			t.Fatal("escalation is sticky until an operator clears it")
 		}
 		expired := !now.Before(prev.HoldUntil)
+		// An expiry noticed more than two minutes late slides on its own budget before anything else judges it.
+		lapsed := now.Sub(prev.HoldUntil) > 2*time.Minute && prev.LapsedSlides < p.MaxExtensions
 		switch out.Transition {
+		case freeze.TransitionHeldLapsed:
+			if !lapsed || prev.Escalated || st.Escalated || st.LapsedSlides != prev.LapsedSlides+1 ||
+				st.ExtensionsUsed != prev.ExtensionsUsed || st.UnscoredSlides != prev.UnscoredSlides {
+				t.Fatalf("held_lapsed: lapsed=%v %+v -> %+v", lapsed, prev, st)
+			}
 		case freeze.TransitionHeld:
 			if !prev.Escalated && (expired || st.HoldUntil != prev.HoldUntil) {
 				t.Fatalf("held outside the hold or moved it: %+v -> %+v", prev, st)
@@ -172,13 +179,13 @@ func FuzzPolicyEvaluate(f *testing.F) {
 				t.Fatal("a hold consumed an extension")
 			}
 		case freeze.TransitionHeldUnscored:
-			if !expired || scored || prev.Escalated || st.ExtensionsUsed != prev.ExtensionsUsed ||
+			if !expired || lapsed || scored || prev.Escalated || st.ExtensionsUsed != prev.ExtensionsUsed ||
 				prev.UnscoredSlides >= p.MaxExtensions || st.UnscoredSlides != prev.UnscoredSlides+1 {
 				t.Fatalf("held_unscored: expired=%v scored=%v ext %d->%d slides %d->%d max %d", expired, scored,
 					prev.ExtensionsUsed, st.ExtensionsUsed, prev.UnscoredSlides, st.UnscoredSlides, p.MaxExtensions)
 			}
 		case freeze.TransitionExtended:
-			if !expired || !scored || prev.Escalated || st.ExtensionsUsed != prev.ExtensionsUsed+1 ||
+			if !expired || lapsed || !scored || prev.Escalated || st.ExtensionsUsed != prev.ExtensionsUsed+1 ||
 				prev.ExtensionsUsed >= p.MaxExtensions {
 				t.Fatalf("extended: expired=%v scored=%v ext %d->%d max %d", expired, scored, prev.ExtensionsUsed, st.ExtensionsUsed, p.MaxExtensions)
 			}
@@ -187,7 +194,7 @@ func FuzzPolicyEvaluate(f *testing.F) {
 			if !scored {
 				spent = prev.UnscoredSlides >= p.MaxExtensions
 			}
-			if !expired || prev.Escalated || !st.Escalated || !spent {
+			if !expired || lapsed || prev.Escalated || !st.Escalated || !spent {
 				t.Fatalf("escalated: expired=%v scored=%v ext %d slides %d max %d", expired, scored,
 					prev.ExtensionsUsed, prev.UnscoredSlides, p.MaxExtensions)
 			}
@@ -247,6 +254,9 @@ func FuzzPolicyLadder(f *testing.F) {
 				n := out.State
 				if n.ExtensionsUsed > p.MaxExtensions {
 					t.Fatalf("step %d: %d extensions > max %d", i, n.ExtensionsUsed, p.MaxExtensions)
+				}
+				if n.LapsedSlides > p.MaxExtensions {
+					t.Fatalf("step %d: %d lapsed slides > max %d", i, n.LapsedSlides, p.MaxExtensions)
 				}
 				if n.UnscoredSlides > p.MaxExtensions {
 					t.Fatalf("step %d: %d unscored slides > max %d", i, n.UnscoredSlides, p.MaxExtensions)
