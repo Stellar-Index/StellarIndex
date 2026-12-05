@@ -14090,7 +14090,12 @@ export interface components {
                  *     observation.
                  */
                 observation_count?: number;
-                /** @description The observations, deduplicated by alertname and capped at 16. */
+                /**
+                 * @description The observations, deduplicated by alertname and capped
+                 *     at 16. `severity` here is only ever `ticket` or
+                 *     `informational`. An alertname that also fires as an
+                 *     incident is listed under `active` only.
+                 */
                 observations?: components["schemas"]["ActiveIncident"][];
             };
             /**
@@ -14100,9 +14105,13 @@ export interface components {
              *     so a banner reading `active_count` via a `?? 0` chain would
              *     publish "0 active alerts" while alerting is blind. Read this
              *     field first:
-             *       - "ok":       query succeeded, no alerts firing.
-             *       - "degraded": query succeeded, one or more alerts firing
-             *                     (see the counts + `active` list).
+             *       - "ok":       query succeeded, no incident alerts firing.
+             *                     Observations of third parties may still
+             *                     be listed (`observation_count`); they do
+             *                     not degrade this field.
+             *       - "degraded": query succeeded, one or more incident
+             *                     alerts firing (see the counts + `active`
+             *                     list).
              *       - "unknown":  the alerts query FAILED, or no metrics
              *                     backend is wired — the counts are NOT
              *                     trustworthy; render "unknown", not "0 active".

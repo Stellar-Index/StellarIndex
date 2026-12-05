@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -725,6 +726,15 @@ func TestStatus_TicketIncidentsDoNotMoveOverall(t *testing.T) {
 			want: "ok",
 		},
 		{
+			name: "only observations firing",
+			incidents: StatusIncidents{
+				ObservationCount: 2,
+				Observations:     []ActiveIncident{{Name: "stellarindex_oracle_stale", Severity: "ticket"}},
+			},
+			want:                "ok",
+			wantIncidentsStatus: "ok",
+		},
+		{
 			// Control: the severity that DOES escalate still does.
 			name: "a page alongside the tickets",
 			incidents: StatusIncidents{
@@ -1190,5 +1200,49 @@ func TestPrometheusStatusBackend_ObservationsLeaveTheIncidentCounts(t *testing.T
 		if a.Name == "feed_quiet" || a.Name == "note" {
 			t.Errorf("observation %q listed as an incident", a.Name)
 		}
+	}
+}
+
+// TestPrometheusStatusBackend_ObservationSharingANameWithAnIncident pins that an alertname firing both as an observation and as an
+// incident is counted from the incident series, whichever Prometheus returns first.
+func TestPrometheusStatusBackend_ObservationSharingANameWithAnIncident(t *testing.T) {
+	const obs = `{"metric":{"alertname":"mixed","alertstate":"firing","severity":"ticket","scope":"observation"},"value":[1730000000,"1"]}`
+	const page = `{"metric":{"alertname":"mixed","alertstate":"firing","severity":"page"},"value":[1730000000,"1"]}`
+	for _, order := range []string{obs + "," + page, page + "," + obs} {
+		body := `{"status":"success","data":{"resultType":"vector","result":[` + order + `]}}`
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		got, err := (&PrometheusStatusBackend{URL: ts.URL}).Incidents(context.Background())
+		ts.Close()
+		if err != nil {
+			t.Fatalf("Incidents: %v", err)
+		}
+		if got.PageCount != 1 || got.ObservationCount != 0 || len(got.Active) != 1 || got.Active[0].Severity != "page" {
+			t.Errorf("page=%d observations=%d active=%+v, want the page alone", got.PageCount, got.ObservationCount, got.Active)
+		}
+	}
+}
+
+// TestPrometheusStatusBackend_ObservationListIsCapped pins the 16-entry cap on the list while the count keeps the true total.
+func TestPrometheusStatusBackend_ObservationListIsCapped(t *testing.T) {
+	var rows []string
+	for i := 0; i < 20; i++ {
+		rows = append(rows, `{"metric":{"alertname":"quiet_`+strconv.Itoa(i)+
+			`","alertstate":"firing","severity":"ticket","scope":"observation"},"value":[1730000000,"1"]}`)
+	}
+	body := `{"status":"success","data":{"resultType":"vector","result":[` + strings.Join(rows, ",") + `]}}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+	got, err := (&PrometheusStatusBackend{URL: ts.URL}).Incidents(context.Background())
+	if err != nil {
+		t.Fatalf("Incidents: %v", err)
+	}
+	if got.ObservationCount != 20 || len(got.Observations) != 16 || got.ActiveCount != 0 {
+		t.Errorf("count=%d listed=%d active=%d, want 20/16/0", got.ObservationCount, len(got.Observations), got.ActiveCount)
 	}
 }

@@ -83,7 +83,8 @@ const (
 	incidentsStatusUnknown  = "unknown"
 )
 
-// incidentsStatusFor classifies the incidents trust state from the query outcome; a query error is "unknown", never an all-clear
+// incidentsStatusFor classifies the incidents trust state from the query outcome; a query error is "unknown", never an all-clear.
+// Observations do not degrade it: they are not incidents of this service
 // ([StatusResponse.IncidentsStatus]).
 func incidentsStatusFor(inc StatusIncidents, err error) string {
 	switch {
@@ -347,17 +348,24 @@ func (p *PrometheusStatusBackend) Incidents(ctx context.Context) (StatusIncident
 	}
 
 	const maxActive = 16
+	// An alertname is an observation only when EVERY firing series of it is one, so a page (or any incident) sharing the name is
+	// counted from its own series and cannot be folded into the observation.
+	incident := make(map[string]bool, len(res))
+	for _, sample := range res {
+		if name, _ := sample.Labels["alertname"].(string); !isObservation(sample) {
+			incident[name] = true
+		}
+	}
 	seen := make(map[string]bool, len(res))
 	for _, sample := range res {
 		name, _ := sample.Labels["alertname"].(string)
 		severity, _ := sample.Labels["severity"].(string)
-		if name == "" || seen[name] {
+		if name == "" || seen[name] || (incident[name] && isObservation(sample)) {
 			continue
 		}
 		seen[name] = true
 
-		// A page is never an observation, whatever its rule says: scope cannot take a page off the incident counts.
-		if scope, _ := sample.Labels["scope"].(string); scope == "observation" && (severity == "ticket" || severity == "informational") {
+		if !incident[name] {
 			out.ObservationCount++
 			if len(out.Observations) < maxActive {
 				runbookURL, _ := sample.Labels["runbook_url"].(string)
@@ -396,6 +404,14 @@ func (p *PrometheusStatusBackend) Incidents(ctx context.Context) (StatusIncident
 
 	out.ActiveCount = out.PageCount + out.TicketCount + out.InformationalCount
 	return out, nil
+}
+
+// isObservation reports a series whose rule carries scope="observation" at ticket or informational severity. A page is never an
+// observation, whatever its rule says: scope cannot take a page off the incident counts.
+func isObservation(sample promSample) bool {
+	scope, _ := sample.Labels["scope"].(string)
+	severity, _ := sample.Labels["severity"].(string)
+	return scope == "observation" && (severity == "ticket" || severity == "informational")
 }
 
 func severityRank(s string) int {
