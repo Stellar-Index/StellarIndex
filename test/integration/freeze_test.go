@@ -252,8 +252,14 @@ func TestFreezeWindowLadders_Migration0163(t *testing.T) {
 		!errors.Is(err, timescale.ErrNotFound) {
 		t.Fatalf("second MarkRecovered = %v, want both freeze.ErrNoOpenRow and timescale.ErrNotFound", err)
 	}
-	if err := sink.SaveWindowLadder(ctx, asset, quote, long, extended); !errors.Is(err, timescale.ErrNotFound) {
-		t.Fatalf("SaveWindowLadder against a closed row = %v, want ErrNotFound", err)
+	// The aggregator's release retry ends on freeze's sentinel, so the ladder writes must carry it too.
+	if err := sink.SaveWindowLadder(ctx, asset, quote, long, extended); !errors.Is(err, freeze.ErrNoOpenRow) ||
+		!errors.Is(err, timescale.ErrNotFound) {
+		t.Fatalf("SaveWindowLadder against a closed row = %v, want both freeze.ErrNoOpenRow and timescale.ErrNotFound", err)
+	}
+	if err := sink.SaveLadder(ctx, asset, quote, freeze.State{}); !errors.Is(err, freeze.ErrNoOpenRow) ||
+		!errors.Is(err, timescale.ErrNotFound) {
+		t.Fatalf("SaveLadder against a closed row = %v, want both freeze.ErrNoOpenRow and timescale.ErrNotFound", err)
 	}
 
 	// RecordFreeze still opens exactly one row for the next event.
@@ -789,8 +795,8 @@ func TestFreezeLadder_DurableAcrossRedisLoss(t *testing.T) {
 	// made that whole failure mode invisible.
 	if err := sink.SaveLadder(ctx, asset, quote, freeze.State{
 		FiredAt: time.Now().UTC(), HoldUntil: time.Now().UTC().Add(time.Hour),
-	}); !errors.Is(err, timescale.ErrNotFound) {
-		t.Fatalf("SaveLadder with no open row = %v, want ErrNotFound", err)
+	}); !errors.Is(err, timescale.ErrNotFound) || !errors.Is(err, freeze.ErrNoOpenRow) {
+		t.Fatalf("SaveLadder with no open row = %v, want both timescale.ErrNotFound and freeze.ErrNoOpenRow", err)
 	}
 	if _, ok, lerr := sink.LoadLadder(ctx, asset, quote); lerr != nil || ok {
 		t.Fatalf("LoadLadder before any freeze = (ok=%v, err=%v), want (false, nil)", ok, lerr)
