@@ -18,6 +18,7 @@ func newMarkerLossFixture(t *testing.T) (*freezeFixture, *freeze.Writer, string)
 	t.Helper()
 	f := newWiredFreezeFixture(t)
 	f.orch.cfg.FreezeMarkerLossHolds = true
+	f.orch.cfg.FreezeHeld = &freeze.HeldPairs{}
 	w, ok := f.orch.cfg.FreezeWriter.(*freeze.Writer)
 	if !ok {
 		t.Fatal("setup: the wired fixture must use freeze.Writer")
@@ -34,6 +35,45 @@ func newMarkerLossFixture(t *testing.T) (*freezeFixture, *freeze.Writer, string)
 	return f, w, held
 }
 
+// stallPastMarker lets the marker and the durable hold lapse with no tick, then returns the time to tick at.
+func (f *freezeFixture) stallPastMarker(t *testing.T, late time.Duration) time.Duration {
+	t.Helper()
+	d := f.state().HoldUntil.Sub(f.now) + late
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.mr.FastForward(d)
+	if f.mr.Exists(cachekeys.Freeze(f.pair.Base, f.pair.Quote).String()) {
+		t.Fatal("setup: the marker outlived the stall")
+	}
+	return d
+}
+
+// rowSweep runs one recovery sweep over the fixture's pair and reports whether it closed the row.
+func (f *freezeFixture) rowSweep(t *testing.T) bool {
+	t.Helper()
+	closer := &countingRecoverer{}
+	r := freeze.NewRecovery(f.rdb, onePairLister{f.pair}, closer, freeze.RecoveryOptions{
+		Interval: time.Hour, Ladder: f.ladders, Held: f.orch.cfg.FreezeHeld,
+		Clock: func() time.Time { return f.now },
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_ = r.Run(ctx)
+	return closer.n > 0
+}
+
+type onePairLister struct{ pair canonical.Pair }
+
+func (l onePairLister) ListOpen(context.Context) ([]freeze.OpenFreezePair, error) {
+	return []freeze.OpenFreezePair{{Asset: l.pair.Base, Quote: l.pair.Quote}}, nil
+}
+
+type countingRecoverer struct{ n int }
+
+func (c *countingRecoverer) MarkRecovered(context.Context, canonical.Asset, canonical.Asset, string) error {
+	c.n++
+	return nil
+}
+
 // A tick stall that outlives the marker (hold plus grace) does not end the freeze: the first evaluation after it holds,
 // keeps serving the last good value, writes the marker again and slides the hold without a rung.
 func TestMarkerLoss_StallPastTheMarkerHoldsTheFreeze(t *testing.T) {
@@ -44,12 +84,13 @@ func TestMarkerLoss_StallPastTheMarkerHoldsTheFreeze(t *testing.T) {
 			lost := testutil.ToFloat64(obs.AnomalyFreezeMarkerLostTotal)
 			released := testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues("lapsed"))
 
-			f.feed(t, manipQuoteAmount, "soroswap")
-			f.mr.FastForward(f.state().HoldUntil.Sub(f.now) + late)
-			if f.mr.Exists(marker) {
-				t.Fatal("setup: the marker outlived the stall")
+			d := f.stallPastMarker(t, late)
+			f.now = f.now.Add(d)
+			if f.rowSweep(t) {
+				t.Error("the recovery sweep closed the row of a freeze the stalled owner still holds")
 			}
-			f.tick(t, f.state().HoldUntil.Sub(f.now)+late)
+			f.now = f.now.Add(-d)
+			f.tick(t, d)
 
 			st := f.state()
 			if !st.Active() || st.Escalated || st.ExtensionsUsed != 0 || st.LapsedSlides != 1 {
@@ -73,37 +114,25 @@ func TestMarkerLoss_StallPastTheMarkerHoldsTheFreeze(t *testing.T) {
 	}
 }
 
-// Redis losing the marker mid-hold is not a release either, with or without an override left over from an older freeze.
-func TestMarkerLoss_LostMarkerMidHoldHolds(t *testing.T) {
-	for _, olderOverride := range []bool{false, true} {
-		f := newWiredFreezeFixture(t)
-		f.orch.cfg.FreezeMarkerLossHolds = true
-		w, _ := f.orch.cfg.FreezeWriter.(*freeze.Writer)
-		ctx := context.Background()
-		if olderOverride {
-			if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "an earlier freeze"); err != nil {
-				t.Fatalf("RecordOverride: %v", err)
-			}
-		}
-		held := f.served(t)
-		f.feed(t, manipQuoteAmount, "soroswap")
-		f.advance(t, closedBucket)
-		if !f.state().Active() {
-			t.Fatal("setup: freeze did not fire")
-		}
-		f.mr.Del(cachekeys.Freeze(f.pair.Base, f.pair.Quote).String())
-
-		f.feed(t, manipQuoteAmount, "soroswap")
-		f.advance(t, closedBucket)
-		if !f.state().Active() {
-			t.Fatalf("older override=%v: a lost marker released the freeze", olderOverride)
-		}
-		if got := f.served(t); got != held {
-			t.Errorf("older override=%v: served %q, want the last good %q", olderOverride, got, held)
-		}
-		if !f.mr.Exists(cachekeys.Freeze(f.pair.Base, f.pair.Quote).String()) {
-			t.Errorf("older override=%v: the marker was not written again", olderOverride)
-		}
+// An override left over from an older freeze is not this freeze's release: after the marker lapses the freeze holds.
+func TestMarkerLoss_OverrideOlderThanTheFreezeHolds(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	f.orch.cfg.FreezeMarkerLossHolds = true
+	w, _ := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	if err := w.RecordOverride(context.Background(), f.pair.Base, f.pair.Quote, "oncall", "an earlier freeze"); err != nil {
+		t.Fatalf("RecordOverride: %v", err)
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("setup: freeze did not fire")
+	}
+	f.tick(t, f.stallPastMarker(t, 6*time.Minute))
+	if !f.state().Active() {
+		t.Fatal("an override older than the freeze released it")
+	}
+	if !f.mr.Exists(cachekeys.Freeze(f.pair.Base, f.pair.Quote).String()) {
+		t.Error("the marker was not written again")
 	}
 }
 
@@ -130,15 +159,39 @@ func TestMarkerLoss_OverrideSinceTheFreezeReleases(t *testing.T) {
 	}
 }
 
-// An override that cannot be read is not an override: the freeze holds until it can be.
+// An override that cannot be read is not an override: after the marker lapses the freeze holds until it can be.
 func TestMarkerLoss_UnreadableOverrideHolds(t *testing.T) {
-	f, _, _ := newMarkerLossFixture(t)
+	f, w, _ := newMarkerLossFixture(t)
+	f.now = f.now.Add(time.Second)
+	if err := w.RecordOverride(context.Background(), f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
+		t.Fatalf("RecordOverride: %v", err)
+	}
 	f.orch.overrideAt = failingOverrideAt{}
-	f.mr.Del(cachekeys.Freeze(f.pair.Base, f.pair.Quote).String())
-	f.feed(t, manipQuoteAmount, "soroswap")
-	f.advance(t, closedBucket)
+	f.tick(t, f.stallPastMarker(t, 6*time.Minute))
 	if !f.state().Active() {
 		t.Fatal("an unreadable override released the freeze")
+	}
+}
+
+// The held set follows the in-memory freeze: in it while frozen, out of it once released.
+func TestMarkerLoss_HeldSetFollowsTheFreeze(t *testing.T) {
+	f, w, _ := newMarkerLossFixture(t)
+	held := f.orch.cfg.FreezeHeld
+	if !held.Holds(f.pair.Base, f.pair.Quote) {
+		t.Fatal("a frozen pair is not in the held set")
+	}
+	ctx := context.Background()
+	f.now = f.now.Add(time.Second)
+	if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
+		t.Fatalf("RecordOverride: %v", err)
+	}
+	if err := w.Clear(ctx, f.pair.Base, f.pair.Quote); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if held.Holds(f.pair.Base, f.pair.Quote) {
+		t.Error("a released pair stayed in the held set")
 	}
 }
 

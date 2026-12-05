@@ -607,3 +607,54 @@ func TestRecovery_LadderGraceBoundaryOnInjectedClock(t *testing.T) {
 		})
 	}
 }
+
+// A pair the lifecycle owner still holds keeps its row with no marker and a lapsed ladder, on both close paths; once
+// the owner lets go, the same row closes.
+func TestRecovery_KeepsARowTheOwnerStillHolds(t *testing.T) {
+	now := time.Now().UTC()
+	lapsed := freeze.State{FiredAt: now.Add(-3 * time.Hour), HoldUntil: now.Add(-time.Hour)}
+	asset, quote := nativeUSD(t)
+	for _, conditional := range []bool{false, true} {
+		for _, ownerHolds := range []bool{true, false} {
+			_, rdb := newRedis(t)
+			held := &freeze.HeldPairs{}
+			if ownerHolds {
+				held.Replace([]canonical.Pair{{Base: asset, Quote: quote}})
+			}
+			ladder := &ladderStub{state: lapsed}
+			plain := &ladderCloser{ladder: ladder}
+			cond := &unheldCloser{ladder: lapsed, open: true}
+			var closer freeze.Recoverer = plain
+			if conditional {
+				closer = cond
+			}
+			sweepPairOnce(t, rdb, closer, freeze.RecoveryOptions{Ladder: ladder, Held: held})
+
+			closed := plain.callCount() > 0
+			if conditional {
+				closed = !cond.isOpen()
+			}
+			if closed == ownerHolds {
+				t.Errorf("conditional=%v owner holds=%v: row closed = %v", conditional, ownerHolds, closed)
+			}
+		}
+	}
+}
+
+func TestHeldPairs_NilHoldsNothingAndReplaceIsExact(t *testing.T) {
+	asset, quote := nativeUSD(t)
+	var none *freeze.HeldPairs
+	none.Replace([]canonical.Pair{{Base: asset, Quote: quote}})
+	if none.Holds(asset, quote) {
+		t.Error("the nil set holds a pair")
+	}
+	held := &freeze.HeldPairs{}
+	held.Replace([]canonical.Pair{{Base: asset, Quote: quote}})
+	if !held.Holds(asset, quote) || held.Holds(quote, asset) {
+		t.Error("Replace did not hold exactly the given pair")
+	}
+	held.Replace(nil)
+	if held.Holds(asset, quote) {
+		t.Error("Replace(nil) kept a pair")
+	}
+}

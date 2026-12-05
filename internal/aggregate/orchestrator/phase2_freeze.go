@@ -206,6 +206,7 @@ func (o *Orchestrator) stepFreezeLifecycle(
 	sig freeze.Signal,
 	decision anomaly.Decision,
 ) bool {
+	o.freezePairs[stateKey] = pair
 	prev, overridden, err := o.loadFreezeState(ctx, pair, window, stateKey)
 	if err != nil {
 		// Unknown is not "never frozen": this may be the first bucket
