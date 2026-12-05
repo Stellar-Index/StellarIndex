@@ -1428,3 +1428,86 @@ func TestFreezeLifecycle_OperatorOverrideReachesAKeyWithNoMarker(t *testing.T) {
 		t.Error("an operator override written after the freeze fired did not release it")
 	}
 }
+
+// stall runs ticks one minute apart for d while every fetch fails, so no tick evaluates the frozen window.
+func (f *freezeFixture) stall(t *testing.T, d time.Duration) {
+	t.Helper()
+	f.store.returnErr = errors.New("timescale: statement timeout")
+	for elapsed := time.Duration(0); elapsed < d; elapsed += time.Minute {
+		f.mr.FastForward(time.Minute)
+		f.now = f.now.Add(time.Minute)
+		_ = f.orch.Tick(context.Background())
+	}
+	f.store.returnErr = nil
+}
+
+// A frozen window no tick evaluates for longer than its hold plus the marker grace must stay frozen: the marker and the
+// held value are kept alive, and the next bucket still faces the release check instead of publishing as an override.
+func TestFreezeLifecycle_UnevaluatedFreezeOutlivesItsMarkerTTL(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	w, ok := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	if !ok {
+		t.Fatal("setup: the wired fixture must use freeze.Writer")
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("setup: freeze did not fire")
+	}
+	releasedBefore := testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues("lapsed"))
+
+	f.stall(t, freeze.DefaultUncorroboratedInitialHold+3*cachekeys.FreezeTTL)
+
+	ctx := context.Background()
+	if _, present, err := w.LoadState(ctx, f.pair.Base, f.pair.Quote); err != nil || !present {
+		t.Fatalf("marker after the stall: present=%v err=%v, want it kept alive", present, err)
+	}
+	if got := f.served(t); got != lkgFormatted {
+		t.Fatalf("served %q during the stall, want the held value %q", got, lkgFormatted)
+	}
+
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("the first bucket after the stall released the freeze with no release check")
+	}
+	if got := f.served(t); got != lkgFormatted {
+		t.Errorf("served %q after the stall, want the held value %q", got, lkgFormatted)
+	}
+	if got := testutil.ToFloat64(obs.AnomalyFreezeReleasedTotal.WithLabelValues("lapsed")) - releasedBefore; got != 0 {
+		t.Errorf("lapsed releases = %v, want 0", got)
+	}
+}
+
+// The keep-alive must not undo an operator: a marker freeze-unfreeze deleted during a stall stays deleted, and the next
+// evaluated bucket releases the window.
+func TestFreezeLifecycle_KeepAliveLeavesAnOperatorUnfreezeAlone(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	w, ok := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	if !ok {
+		t.Fatal("setup: the wired fixture must use freeze.Writer")
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("setup: freeze did not fire")
+	}
+
+	ctx := context.Background()
+	if err := w.RecordOverride(ctx, f.pair.Base, f.pair.Quote, "oncall", "verified by hand"); err != nil {
+		t.Fatalf("RecordOverride: %v", err)
+	}
+	if err := w.Clear(ctx, f.pair.Base, f.pair.Quote); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	f.stall(t, 3*cachekeys.FreezeTTL)
+	if _, present, err := w.LoadState(ctx, f.pair.Base, f.pair.Quote); err != nil || present {
+		t.Fatalf("marker after the operator cleared it: present=%v err=%v, want it left absent", present, err)
+	}
+
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if f.state().Active() {
+		t.Error("the operator's unfreeze did not release the window once it was evaluated")
+	}
+}

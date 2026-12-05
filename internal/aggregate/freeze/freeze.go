@@ -74,6 +74,7 @@ type RedisCache interface {
 	SetArgs(ctx context.Context, key string, value any, a redis.SetArgs) *redis.StatusCmd
 	Get(ctx context.Context, key string) *redis.StringCmd
 	Del(ctx context.Context, keys ...string) *redis.IntCmd
+	PExpire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd
 }
 
 // EventSink is the optional durable mirror behind /v1/anomalies (nil = Redis only); production wires `timescale.FreezeEventSink`.
@@ -774,6 +775,15 @@ func (w *Writer) Clear(ctx context.Context, asset, quote canonical.Asset) error 
 	}
 	if w.ladder != nil {
 		w.saveLadder(ctx, asset, quote, State{}, "clear")
+	}
+	return nil
+}
+
+// ExtendMarker pushes the marker's expiry out to ttl from now. A marker that does not exist is left absent.
+func (w *Writer) ExtendMarker(ctx context.Context, asset, quote canonical.Asset, ttl time.Duration) error {
+	key := cachekeys.Freeze(asset, quote)
+	if err := w.cache.PExpire(ctx, key.String(), ttl).Err(); err != nil {
+		return fmt.Errorf("freeze: cache pexpire %s: %w", key, err)
 	}
 	return nil
 }

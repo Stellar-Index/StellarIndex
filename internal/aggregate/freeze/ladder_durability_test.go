@@ -1004,3 +1004,31 @@ func TestWriter_PreWindowDurableRowStillRehydratesEveryWindow(t *testing.T) {
 		}
 	}
 }
+
+// ExtendMarker moves an existing marker's expiry and never creates one: an absent marker is how an operator's release reads.
+func TestWriter_ExtendMarkerNeverCreatesAMarker(t *testing.T) {
+	mr, rdb := newRedis(t)
+	w, _ := freeze.NewWriter(rdb, 0)
+	l, _ := freeze.NewLooker(rdb)
+	ctx := context.Background()
+	asset, quote := nativeUSD(t)
+
+	if err := w.ExtendMarker(ctx, asset, quote, time.Hour); err != nil {
+		t.Fatalf("ExtendMarker on an absent marker: %v", err)
+	}
+	if frozen, _ := l.FrozenForPair(ctx, asset, quote); frozen {
+		t.Fatal("ExtendMarker created a marker")
+	}
+
+	if err := w.MarkHold(ctx, asset, quote, "", anomaly.Decision{Action: anomaly.ActionFreeze},
+		freeze.State{FiredAt: time.Now().UTC()}, time.Minute); err != nil {
+		t.Fatalf("MarkHold: %v", err)
+	}
+	if err := w.ExtendMarker(ctx, asset, quote, time.Hour); err != nil {
+		t.Fatalf("ExtendMarker: %v", err)
+	}
+	mr.FastForward(30 * time.Minute)
+	if frozen, _ := l.FrozenForPair(ctx, asset, quote); !frozen {
+		t.Fatal("the extended marker expired on its original TTL")
+	}
+}
