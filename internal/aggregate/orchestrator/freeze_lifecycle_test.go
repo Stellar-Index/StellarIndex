@@ -1050,6 +1050,9 @@ func TestFreezeLifecycle_ReleaseModeTellsOperatorFromLapse(t *testing.T) {
 			if f.state().Active() {
 				t.Fatalf("setup: the missing marker did not release: %+v", f.state())
 			}
+			if n := len(f.orch.pendingReleases); n != 0 {
+				t.Errorf("pending releases after a %s release = %d, want 0: only an automatic release is finished by the aggregator", tc.want, n)
+			}
 			for _, m := range []string{"operator", "lapsed"} {
 				want := 0.0
 				if m == tc.want {

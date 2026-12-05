@@ -638,7 +638,7 @@ func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) boo
 		return true
 	}
 	if p.unmarked {
-		if o.inheritsLegFreeze(p.pair) || !o.retryReleaseMarker(ctx, p) {
+		if !o.markerIsOursToClear(p.pair) || !o.retryReleaseMarker(ctx, p) {
 			return false
 		}
 		p.unmarked = false
@@ -656,10 +656,14 @@ func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) boo
 	return true
 }
 
-// inheritsLegFreeze reports whether pair inherited a leg's freeze within the last two ticks.
-func (o *Orchestrator) inheritsLegFreeze(pair canonical.Pair) bool {
-	at, ok := o.inheritedFreezeAt[pair.String()]
-	return ok && o.clock().Sub(at) < 2*o.cfg.Interval
+// markerIsOursToClear reports whether a pending release may clear pair's marker now: only on a tick whose triangulation
+// pass completed without the pair inheriting a leg's freeze. On a cut tick the answer is unknown, so the retry waits.
+func (o *Orchestrator) markerIsOursToClear(pair canonical.Pair) bool {
+	if !o.triangulated {
+		return false
+	}
+	_, inherited := o.inheritedFreeze[pair.String()]
+	return !inherited
 }
 
 // retryReleaseMarker repeats the marker half of a release, by the same sibling rule releaseFreeze applied.
