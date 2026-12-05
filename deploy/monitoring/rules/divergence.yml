@@ -150,6 +150,8 @@ groups:
           severity: ticket
           team: stellarindex
           component: divergence
+          # A third party's publication rhythm: the public status counts it as an observation, not a ticket.
+          scope: observation
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale
           summary: "Oracle {{ $labels.source }} stale for {{ $labels.asset }}"

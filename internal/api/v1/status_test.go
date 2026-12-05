@@ -1146,3 +1146,49 @@ func TestPrometheusStatusBackend_LatencyIgnoresNaNQuantiles(t *testing.T) {
 		t.Errorf("status %d, body %q: want a 200 with a JSON body", rec.Code, rec.Body.String())
 	}
 }
+
+// TestPrometheusStatusBackend_ObservationsLeaveTheIncidentCounts pins that scope="observation" moves a ticket or informational alert
+// out of the incident counts, and that it cannot do the same to a page.
+func TestPrometheusStatusBackend_ObservationsLeaveTheIncidentCounts(t *testing.T) {
+	const body = `{
+		"status":"success",
+		"data":{
+			"resultType":"vector",
+			"result":[
+				{"metric":{"alertname":"feed_quiet","alertstate":"firing","severity":"ticket","scope":"observation","runbook_url":"https://example.test/r"},"value":[1730000000,"1"]},
+				{"metric":{"alertname":"feed_quiet","alertstate":"firing","severity":"ticket","scope":"observation","asset":"b"},"value":[1730000000,"1"]},
+				{"metric":{"alertname":"note","alertstate":"firing","severity":"informational","scope":"observation"},"value":[1730000000,"1"]},
+				{"metric":{"alertname":"paged","alertstate":"firing","severity":"page","scope":"observation"},"value":[1730000000,"1"]},
+				{"metric":{"alertname":"odd","alertstate":"firing","severity":"sev9","scope":"observation"},"value":[1730000000,"1"]},
+				{"metric":{"alertname":"ours","alertstate":"firing","severity":"ticket","scope":"other"},"value":[1730000000,"1"]}
+			]
+		}
+	}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+
+	got, err := (&PrometheusStatusBackend{URL: ts.URL}).Incidents(context.Background())
+	if err != nil {
+		t.Fatalf("Incidents: %v", err)
+	}
+	if got.ObservationCount != 2 || len(got.Observations) != 2 {
+		t.Fatalf("observations = %d (%d listed), want 2: %+v", got.ObservationCount, len(got.Observations), got.Observations)
+	}
+	if got.Observations[0].Name != "feed_quiet" || got.Observations[0].RunbookURL != "https://example.test/r" {
+		t.Errorf("first observation = %+v", got.Observations[0])
+	}
+	if got.PageCount != 1 || got.TicketCount != 1 || got.InformationalCount != 0 || got.ActiveCount != 2 {
+		t.Errorf("counts page=%d ticket=%d info=%d active=%d, want 1/1/0/2", got.PageCount, got.TicketCount, got.InformationalCount, got.ActiveCount)
+	}
+	if len(got.Active) != 3 {
+		t.Errorf("Active = %+v, want paged, ours and odd", got.Active)
+	}
+	for _, a := range got.Active {
+		if a.Name == "feed_quiet" || a.Name == "note" {
+			t.Errorf("observation %q listed as an incident", a.Name)
+		}
+	}
+}

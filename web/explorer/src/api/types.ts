@@ -14081,6 +14081,17 @@ export interface components {
                  *     no alerts are firing OR no Prometheus backend is wired.
                  */
                 active?: components["schemas"]["ActiveIncident"][];
+                /**
+                 * @description Firing alerts that record a condition observed at a
+                 *     third party (for example an oracle that stopped
+                 *     publishing one feed), not a fault in this service.
+                 *     They are in none of the counts above and not in
+                 *     `active`. A page-severity alert is never an
+                 *     observation.
+                 */
+                observation_count?: number;
+                /** @description The observations, deduplicated by alertname and capped at 16. */
+                observations?: components["schemas"]["ActiveIncident"][];
             };
             /**
              * @description Explicit tri-state trust signal for the `incidents` block.

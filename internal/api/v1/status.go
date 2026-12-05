@@ -168,6 +168,13 @@ type StatusIncidents struct {
 	TicketCount        int `json:"ticket_count"`
 	InformationalCount int `json:"informational_count"`
 
+	// ObservationCount counts firing alerts whose rule carries scope="observation": a condition observed at a third party (an oracle
+	// that stopped publishing a feed), not a fault in this service. They are left out of every count above and of Active.
+	ObservationCount int `json:"observation_count"`
+
+	// Observations lists them, capped at 16 like Active.
+	Observations []ActiveIncident `json:"observations,omitempty"`
+
 	// Active is the deduplicated, page-severity-first list of firing alerts, capped
 	// server-side at 16 because this is a customer-facing summary, not an operator view.
 	// Empty when nothing fires or no Prometheus backend is wired.
@@ -348,6 +355,16 @@ func (p *PrometheusStatusBackend) Incidents(ctx context.Context) (StatusIncident
 			continue
 		}
 		seen[name] = true
+
+		// A page is never an observation, whatever its rule says: scope cannot take a page off the incident counts.
+		if scope, _ := sample.Labels["scope"].(string); scope == "observation" && (severity == "ticket" || severity == "informational") {
+			out.ObservationCount++
+			if len(out.Observations) < maxActive {
+				runbookURL, _ := sample.Labels["runbook_url"].(string)
+				out.Observations = append(out.Observations, ActiveIncident{Name: name, Severity: severity, RunbookURL: runbookURL})
+			}
+			continue
+		}
 
 		// Only the three documented severities are published verbatim; an alert can set severity
 		// freely, so anything else is normalized to "unknown" before reaching the public JSON.

@@ -25466,6 +25466,19 @@ components:
                 page-severity first, capped at 16 entries). Empty when
                 no alerts are firing OR no Prometheus backend is wired.
               items: { $ref: "#/components/schemas/ActiveIncident" }
+            observation_count:
+              type: integer
+              description: |
+                Firing alerts that record a condition observed at a
+                third party (for example an oracle that stopped
+                publishing one feed), not a fault in this service.
+                They are in none of the counts above and not in
+                `active`. A page-severity alert is never an
+                observation.
+            observations:
+              type: array
+              description: The observations, deduplicated by alertname and capped at 16.
+              items: { $ref: "#/components/schemas/ActiveIncident" }
         incidents_status:
           type: string
           enum: [ok, degraded, unknown]

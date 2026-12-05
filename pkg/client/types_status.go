@@ -71,6 +71,9 @@ type StatusIncidents struct {
 	TicketCount        int              `json:"ticket_count"`
 	InformationalCount int              `json:"informational_count"`
 	Active             []ActiveIncident `json:"active,omitempty"`
+	// ObservationCount and Observations are conditions observed at a third party; they are in none of the counts above.
+	ObservationCount int              `json:"observation_count"`
+	Observations     []ActiveIncident `json:"observations,omitempty"`
 }
 
 // ActiveIncident is the customer-facing summary of one currently-firing alert in [StatusIncidents.Active]; internal labels are deliberately excluded.

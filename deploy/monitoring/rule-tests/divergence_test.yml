@@ -147,6 +147,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: divergence
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale
               summary: "Oracle reflector-dex stale for XLM"
@@ -203,6 +204,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: divergence
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale
               summary: "Oracle reflector-dex stale for XLM"
@@ -255,6 +257,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: divergence
+              scope: observation
             exp_annotations:
               runbook_url: "https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale"
               summary: "Oracle reflector-dex stale for XLM"
@@ -273,6 +276,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: divergence
+              scope: observation
             exp_annotations:
               runbook_url: "https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale"
               summary: "Oracle reflector-dex stale for XLM"
@@ -322,6 +326,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: divergence
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale
               summary: "Oracle reflector-cex stale for crypto:XLM"
@@ -391,6 +396,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: divergence
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/divergence.md#stellarindex_oracle_stale
               summary: "Oracle reflector-cex stale for crypto:DAI"
