@@ -717,6 +717,16 @@ func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadE
 	return hadError, nil
 }
 
+// EvaluatesFreeze reports whether this orchestrator runs the freeze lifecycle for (asset, quote) on window.
+func (o *Orchestrator) EvaluatesFreeze(asset, quote canonical.Asset, window time.Duration) bool {
+	if !slices.Contains(o.cfg.Windows, window) {
+		return false
+	}
+	return slices.ContainsFunc(o.refreshOrder, func(p canonical.Pair) bool {
+		return p.Base.String() == asset.String() && p.Quote.String() == quote.String()
+	})
+}
+
 // heldPairs lists the pair of every key with an active freeze; a pair frozen on two windows appears twice.
 func (o *Orchestrator) heldPairs() []canonical.Pair {
 	var held []canonical.Pair

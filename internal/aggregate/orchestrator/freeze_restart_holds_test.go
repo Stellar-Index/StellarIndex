@@ -232,3 +232,29 @@ func (failingReleaseRecorder) RecordRelease(context.Context, canonical.Asset, ca
 func (failingReleaseRecorder) ReleaseRecordedAt(context.Context, canonical.Asset, canonical.Asset, time.Duration) (time.Time, bool, error) {
 	return time.Time{}, false, context.DeadlineExceeded
 }
+
+// A configured window with no trades after the restart still runs its lifecycle: an empty bucket rehydrates the
+// unreleased freeze, so only a window or pair the orchestrator does not run can leave a ladder unevaluated.
+func TestRestartHolds_EmptyBucketStillRehydrates(t *testing.T) {
+	f, _, _ := newMarkerLossFixture(t)
+	d := f.stallPastMarker(t, 6*time.Minute)
+	f.restartHolding(t, freeze.DefaultUnreleasedHorizon)
+	f.feed(t, manipQuoteAmount)
+	f.tick(t, d)
+	if !f.state().Active() {
+		t.Fatalf("an empty bucket left the restarted window's freeze unevaluated: %+v", f.state())
+	}
+}
+
+func TestEvaluatesFreeze(t *testing.T) {
+	f := newFreezeFixture(t)
+	if !f.orch.EvaluatesFreeze(f.pair.Base, f.pair.Quote, freezeTestWindow) {
+		t.Error("the configured pair and window read as unevaluated")
+	}
+	if f.orch.EvaluatesFreeze(f.pair.Base, f.pair.Quote, 7*time.Hour) {
+		t.Error("a window that is not configured reads as evaluated")
+	}
+	if f.orch.EvaluatesFreeze(f.pair.Quote, f.pair.Base, freezeTestWindow) {
+		t.Error("a pair that is not configured reads as evaluated")
+	}
+}

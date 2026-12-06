@@ -276,6 +276,7 @@ func run(cfgPath string, dryRun bool) error {
 	var freezeRecovery *freeze.Recovery
 	// Shared only under marker_loss_holds: with it off, a marker that expires ends the freeze and the sweep closes its row.
 	var freezeHeld *freeze.HeldPairs
+	var freezeSink *timescale.FreezeEventSink
 	if cfg.Anomaly.Phase2.MarkerLossHolds {
 		freezeHeld = &freeze.HeldPairs{}
 	}
@@ -305,6 +306,7 @@ func run(cfgPath string, dryRun bool) error {
 			sinkOpts = append(sinkOpts, timescale.WithLapsedCloseAtHoldEnd())
 		}
 		sink := timescale.NewFreezeEventSink(store, sinkOpts...)
+		freezeSink = sink
 		opts := []freeze.WriterOption{
 			freeze.WithEventSink(sink),
 			freeze.WithLogger(logger.With("component", "freeze-writer")),
@@ -493,6 +495,17 @@ func run(cfgPath string, dryRun bool) error {
 		ContributionSink: newContributionSink(store),
 		Logger:           logger,
 	})
+	if freezeHeld != nil && freezeSink != nil {
+		// Before the first tick and the first sweep: a ladder for a window or pair this process does not evaluate can
+		// never be released, and under the rehydration horizon would hold its row and its siblings' releases.
+		retireCtx, cancelRetire := context.WithTimeout(rootCtx, 30*time.Second)
+		retired, err := freeze.RetireUnevaluated(retireCtx, freezeSink, freezeSink, orch.EvaluatesFreeze, logger)
+		cancelRetire()
+		if err != nil {
+			logger.Warn("freeze: ladders of unevaluated windows not retired — their rows stay open up to the rehydration horizon",
+				"retired", retired, "err", err)
+		}
+	}
 
 	// ─── Fallible startup constructors ───────────────────────────
 	// Built before the dry-run early-return so a config that opens every connection above but

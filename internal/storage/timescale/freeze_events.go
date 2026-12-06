@@ -632,7 +632,10 @@ func (s *FreezeEventSink) MarkRecoveredUnlessHeld(
 	`
 	closedAt := s.clock().UTC()
 	if s.lapsedCloseAtHoldEnd {
-		closedAt = lapsedCloseTime(ladder, closedAt).UTC()
+		if at := lapsedCloseTime(ladder, closedAt).UTC(); at.Before(closedAt) {
+			// The tip ledger belongs to the time of the close, not to the backdated end: record none.
+			closedAt, ledger = at, 0
+		}
 	}
 	res, err := tx.ExecContext(ctx, q,
 		asset.String(), quote.String(), row.frozenAt, closedAt, int64(ledger), releasedBy)

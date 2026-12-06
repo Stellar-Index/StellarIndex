@@ -3,11 +3,13 @@ package freeze_test
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/aggregate/freeze"
 	"github.com/Stellar-Index/StellarIndex/internal/cachekeys"
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
 const testHorizon = 24 * time.Hour
@@ -222,5 +224,43 @@ func TestWriter_ReleaseRecordRoundTrip(t *testing.T) {
 	}
 	if ttl := mr.TTL(cachekeys.FreezeReleased(asset, quote, shortWindow).String()); ttl <= freeze.DefaultUnreleasedHorizon {
 		t.Errorf("release record TTL %s does not outlive the %s horizon", ttl, freeze.DefaultUnreleasedHorizon)
+	}
+}
+
+// At startup, a non-escalated ladder for a window nobody evaluates is retired; an evaluated one and an escalated one stay.
+func TestRetireUnevaluated(t *testing.T) {
+	ctx := context.Background()
+	store := newWindowedFakeLadderStore()
+	asset, quote := nativeUSD(t)
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+	for window, st := range map[time.Duration]freeze.State{
+		shortWindow: lapsedBy(freshState(now), time.Hour),
+		longWindow:  lapsedBy(freshState(now), time.Hour),
+		day:         lapsedBy(escalatedState(now), time.Hour),
+	} {
+		if err := store.SaveWindowLadder(ctx, asset, quote, window, st); err != nil {
+			t.Fatalf("seed %s: %v", window, err)
+		}
+	}
+	lister := &fakeOpenLister{pairs: []freeze.OpenFreezePair{{Asset: asset, Quote: quote}}}
+	evaluated := func(_, _ canonical.Asset, window time.Duration) bool { return window == shortWindow }
+
+	retired, err := freeze.RetireUnevaluated(ctx, lister, store, evaluated, slog.Default())
+	if err != nil || retired != 1 {
+		t.Fatalf("RetireUnevaluated = (%d, %v), want (1, nil)", retired, err)
+	}
+	ladders, _, _, err := store.LoadWindowLadders(ctx, asset, quote)
+	if err != nil {
+		t.Fatalf("LoadWindowLadders: %v", err)
+	}
+	if !ladders[shortWindow].Active() {
+		t.Error("the evaluated 5m ladder was retired")
+	}
+	if ladders[longWindow].Active() {
+		t.Error("the unevaluated 1h ladder was kept")
+	}
+	if !ladders[day].Escalated {
+		t.Error("the escalated ladder of an unevaluated window was retired: only an operator ends it")
 	}
 }
