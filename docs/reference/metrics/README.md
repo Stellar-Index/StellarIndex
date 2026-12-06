@@ -1807,7 +1807,7 @@ Holds whose expiry was first evaluated more than 2 minutes late (the tick was st
 
 Counter, no labels.
 
-Evaluations of a frozen key that found its Redis marker missing with no operator override recorded since the freeze fired. With `[anomaly.phase2] marker_loss_holds = true` the freeze holds and the marker is rewritten; the counter stays at zero when the switch is off. Increments after a tick stall longer than the hold plus the marker grace, or after Redis lost the key.
+Evaluations of a frozen key that found its Redis marker missing with no operator override recorded since the freeze fired. With `[anomaly.phase2] marker_loss_holds = true` the freeze holds and the marker is rewritten; the counter stays at zero when the switch is off. Increments after a tick stall longer than the hold plus the marker grace, after Redis lost the key, and on each evaluation while the aggregator's own marker write keeps failing (also on `stellarindex_anomaly_freeze_ladder_write_failures_total{op="marker_set"}`). The evaluation it counts can still end in an auto-unfreeze.
 
 ### `stellarindex_anomaly_freeze_escalated_total`
 

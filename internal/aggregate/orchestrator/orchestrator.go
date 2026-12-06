@@ -696,8 +696,6 @@ func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadE
 	return hadError, nil
 }
 
-// activeFreezeCount counts keys holding a freeze; released keys keep an inactive entry (so
-// hydration stays once), so it walks the map rather than taking len.
 // heldPairs lists the pair of every key with an active freeze; a pair frozen on two windows appears twice.
 func (o *Orchestrator) heldPairs() []canonical.Pair {
 	var held []canonical.Pair
@@ -709,6 +707,8 @@ func (o *Orchestrator) heldPairs() []canonical.Pair {
 	return held
 }
 
+// activeFreezeCount counts keys holding a freeze; released keys keep an inactive entry (so
+// hydration stays once), so it walks the map rather than taking len.
 func (o *Orchestrator) activeFreezeCount() int {
 	n := 0
 	for _, st := range o.freezeStates {

@@ -583,3 +583,7 @@ switch_at = "{{ stellarindex_forex_switch_at | default('') }}"
 # release, x4 extension ladder, P1 escalation) bounds every freeze;
 # without it a freeze could flap or run unbounded.
 z_score_min_freeze = {{ stellarindex_phase2_z_min_freeze | default(5.0) }}
+{% if stellarindex_phase2_marker_loss_holds | default(false) | bool %}
+# Rendered only when set: a binary that predates the key refuses a config that names it.
+marker_loss_holds = true
+{% endif %}
