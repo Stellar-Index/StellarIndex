@@ -1,0 +1,240 @@
+{
+  "derivation": "rendered",
+  "document": "sla-proof-2026-12-06.md",
+  "document_digest": "sha256:0c3946a38a4e581d6e9d2f35e708eafe177303e1b55b204da00e7eeb56d3bf03",
+  "endpoints": {
+    "assets": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 27.65
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 114.65
+      }
+    },
+    "diagnostics-cursors": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 73.65
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 390.82
+      }
+    },
+    "healthz": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 3.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 33.48
+      }
+    },
+    "issuers": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 27.3
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 157.01
+      }
+    },
+    "markets": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.3125077506882633,
+        "window_pct": 99.99591396115983,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 8.65
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 107.12
+      }
+    },
+    "oracle-latest": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99683273394719,
+        "worst_run_pct": 97.973
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 4.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 91.21
+      }
+    },
+    "price": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 79.9
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 289.95
+      }
+    },
+    "price-tip": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99736868473923,
+        "worst_run_pct": 98.316
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 23.4
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 57.98
+      }
+    },
+    "readyz": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": false,
+        "window_over_target_pct": 0.15377365510057284,
+        "worst_run_ms": 907.9
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": false,
+        "window_over_target_pct": 0.15377365510057284,
+        "worst_run_ms": 1492.98
+      }
+    },
+    "version": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.15625387534413124,
+        "window_pct": 99.99684367171835,
+        "worst_run_pct": 97.98
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 10.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 69.7
+      }
+    }
+  },
+  "generator": "scripts/ops/sla-proof-from-probe.sh",
+  "schema_version": 1,
+  "targets": {
+    "availability_pct": 99.9,
+    "p95_ms": 200.0,
+    "p99_ms": 500.0
+  },
+  "uncovered": [],
+  "unevaluated": [],
+  "verdict": "NOT PROVEN",
+  "window": {
+    "clean": true,
+    "coverage": 0.9999950395841188,
+    "effective_seconds": 604788,
+    "end": "2026-12-06T10:06:41Z",
+    "max_no_pass_seconds": 1800.0,
+    "max_unit_failed_fraction": 0.05,
+    "min_coverage": 0.95,
+    "no_pass_max_seconds": 977.0,
+    "series_gaps": 0,
+    "start": "2026-11-29T10:06:53Z",
+    "unit_failed_fraction": 0.004662814057888359
+  }
+}
