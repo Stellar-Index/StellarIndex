@@ -62,6 +62,7 @@ type Recovery struct {
 	logger   *slog.Logger
 	clock    func() time.Time
 	owner    *HeldPairs
+	horizon  time.Duration
 	// held is the set of pair keys the previous sweep left open on the durable ladder; only a pair new to it logs at
 	// INFO, since an escalated freeze on a removed window stays held until freeze-unfreeze. Touched only by [Recovery.Run].
 	held map[string]bool
@@ -86,6 +87,10 @@ type RecoveryOptions struct {
 	// still treated as live. MUST match the [Writer]'s — the two are reading
 	// the same fact from opposite directions. Zero → [DefaultLadderGrace].
 	LadderGrace time.Duration
+
+	// UnreleasedHorizon MUST match the [Writer]'s [WithUnreleasedHorizon]: a row the writer would still rehydrate a
+	// freeze from must not be closed. Zero = a hold lapsed past the grace closes its row.
+	UnreleasedHorizon time.Duration
 
 	// Held is the lifecycle owner's in-memory frozen set. A pair in it keeps its row whatever the marker and the ladder
 	// say: the owner has not released it and will write the marker again. Nil = no such check.
@@ -136,6 +141,7 @@ func NewRecovery(
 		logger:   opts.Logger.With("component", "freeze-recovery"),
 		clock:    opts.Clock,
 		owner:    opts.Held,
+		horizon:  opts.UnreleasedHorizon,
 	}
 }
 
@@ -298,7 +304,7 @@ func (r *Recovery) closeUnlessHeld(ctx context.Context, p OpenFreezePair, announ
 // ladderHolds reports whether the durable ladder st says the freeze is still running; shares [DurableLadderLive] with
 // [Writer.LoadState]. announced (the previous sweep already held this pair) drops the log line from INFO to DEBUG.
 func (r *Recovery) ladderHolds(ctx context.Context, p OpenFreezePair, st State, announced bool) bool {
-	if !DurableLadderLive(st, r.grace, r.clock()) {
+	if !LadderUnreleased(st, r.grace, r.horizon, r.clock()) {
 		return false
 	}
 	level := slog.LevelInfo

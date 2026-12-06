@@ -276,6 +276,7 @@ func run(cfgPath string, dryRun bool) error {
 	var freezeRecovery *freeze.Recovery
 	// Shared only under marker_loss_holds: with it off, a marker that expires ends the freeze and the sweep closes its row.
 	var freezeHeld *freeze.HeldPairs
+	var freezeSink *timescale.FreezeEventSink
 	if cfg.Anomaly.Phase2.MarkerLossHolds {
 		freezeHeld = &freeze.HeldPairs{}
 	}
@@ -301,7 +302,11 @@ func run(cfgPath string, dryRun bool) error {
 				deferredFreezeHook(logger, offTick, anomalyFreezeNotifier(logger, offTick, withholding))))
 			logger.Info("freeze events: customer-webhook fan-out wired")
 		}
+		if cfg.Anomaly.Phase2.MarkerLossHolds {
+			sinkOpts = append(sinkOpts, timescale.WithLapsedCloseAtHoldEnd())
+		}
 		sink := timescale.NewFreezeEventSink(store, sinkOpts...)
+		freezeSink = sink
 		opts := []freeze.WriterOption{
 			freeze.WithEventSink(sink),
 			freeze.WithLogger(logger.With("component", "freeze-writer")),
@@ -310,6 +315,12 @@ func run(cfgPath string, dryRun bool) error {
 			// as an operator force-unfreeze, so a Redis flush would release every held pair. Same
 			// sink object: the ladder columns hang off the freeze_events row RecordFreeze opens.
 			freeze.WithLadderStore(sink, 0), // 0 → freeze.DefaultLadderGrace
+		}
+		// Writer and sweep share the horizon: a row the writer would rehydrate from must not be closed first.
+		var unreleasedHorizon time.Duration
+		if cfg.Anomaly.Phase2.MarkerLossHolds {
+			unreleasedHorizon = freeze.DefaultUnreleasedHorizon
+			opts = append(opts, freeze.WithUnreleasedHorizon(unreleasedHorizon))
 		}
 		w, err := freeze.NewWriter(rdb, 0, opts...) // 0 → cachekeys.FreezeTTL default
 		if err != nil {
@@ -325,8 +336,9 @@ func run(cfgPath string, dryRun bool) error {
 			// the exact predicate LoadLadder tests, so it destroys the rehydrate's evidence and
 			// records a normal recovery. After a Redis flush its immediate first tick beats the
 			// orchestrator's (which computes VWAPs before evaluating freezes), so it wins that race.
-			Ladder: sink,
-			Held:   freezeHeld,
+			Ladder:            sink,
+			Held:              freezeHeld,
+			UnreleasedHorizon: unreleasedHorizon,
 		})
 		logger.Info("anomaly + freeze: wired",
 			"thresholds", len(cfg.Anomaly.Thresholds),
@@ -483,6 +495,17 @@ func run(cfgPath string, dryRun bool) error {
 		ContributionSink: newContributionSink(store),
 		Logger:           logger,
 	})
+	if freezeHeld != nil && freezeSink != nil {
+		// Before the first tick and the first sweep: a ladder for a window or pair this process does not evaluate can
+		// never be released, and under the rehydration horizon would hold its row and its siblings' releases.
+		retireCtx, cancelRetire := context.WithTimeout(rootCtx, 30*time.Second)
+		retired, err := freeze.RetireUnevaluated(retireCtx, freezeSink, freezeSink, orch.EvaluatesFreeze, logger)
+		cancelRetire()
+		if err != nil {
+			logger.Warn("freeze: ladders of unevaluated windows not retired — their rows stay open up to the rehydration horizon",
+				"retired", retired, "err", err)
+		}
+	}
 
 	// ─── Fallible startup constructors ───────────────────────────
 	// Built before the dry-run early-return so a config that opens every connection above but

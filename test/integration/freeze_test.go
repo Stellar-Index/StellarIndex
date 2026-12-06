@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1302,5 +1303,125 @@ func TestFreezeReleaseWindow_RefireBeforeTheSweepOpensANewRow(t *testing.T) {
 	}
 	if n := countOpenFreezeRows(t, ctx, dsn, asset.String(), quote.String()); n != 1 {
 		t.Errorf("open rows after the re-fire = %d, want 1", n)
+	}
+}
+
+// A row the sweep kept open past its hold closes as of the end of that hold when the sink is told to: the minutes it
+// waited are not recorded as frozen. Without the option, and for an escalated ladder, the close is stamped now.
+func TestFreezeEvents_LapsedCloseIsStampedAtHoldEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("sql open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	quote, _ := c.NewFiatAsset("USD")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	holdEnd := now.Add(-20 * time.Hour)
+
+	for i, tc := range []struct {
+		name      string
+		opts      []timescale.FreezeEventSinkOption
+		escalated bool
+		wantAt    time.Time
+	}{
+		{"backdated", []timescale.FreezeEventSinkOption{timescale.WithLapsedCloseAtHoldEnd()}, false, holdEnd.Add(freeze.DefaultLadderGrace)},
+		{"escalated stays now", []timescale.FreezeEventSinkOption{timescale.WithLapsedCloseAtHoldEnd()}, true, now},
+		{"option off stays now", nil, false, now},
+	} {
+		asset, _ := c.NewFiatAsset([]string{"EUR", "GBP", "JPY"}[i])
+		sink := timescale.NewFreezeEventSink(store, append(tc.opts, timescale.WithFreezeLedgerProvider(fixedLedger(60_000_000)))...)
+		if err := sink.RecordFreeze(ctx, asset, quote, "1.000000000000", anomaly.Decision{
+			Action: anomaly.ActionFreeze, Class: anomaly.ClassStablecoin, Reason: "phase2:3_signal_AND",
+		}); err != nil {
+			t.Fatalf("%s: RecordFreeze: %v", tc.name, err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE freeze_events SET frozen_at = $3 WHERE asset_id = $1 AND quote_id = $2`,
+			asset.String(), quote.String(), now.Add(-22*time.Hour)); err != nil {
+			t.Fatalf("%s: backdate frozen_at: %v", tc.name, err)
+		}
+		lapsed := freeze.State{FiredAt: now.Add(-22 * time.Hour), HoldUntil: holdEnd, Escalated: tc.escalated}
+		if err := sink.SaveWindowLadder(ctx, asset, quote, 5*time.Minute, lapsed); err != nil {
+			t.Fatalf("%s: SaveWindowLadder: %v", tc.name, err)
+		}
+		closed, err := sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+			func(freeze.State) (bool, error) { return false, nil })
+		if err != nil || !closed {
+			t.Fatalf("%s: close = (closed=%v, err=%v), want (true, nil)", tc.name, closed, err)
+		}
+		var recoveredAt time.Time
+		var recoveredLedger sql.NullInt64
+		if err := db.QueryRowContext(ctx, `SELECT recovered_at, recovered_at_ledger FROM freeze_events WHERE asset_id = $1 AND quote_id = $2`,
+			asset.String(), quote.String()).Scan(&recoveredAt, &recoveredLedger); err != nil {
+			t.Fatalf("%s: read recovered_at: %v", tc.name, err)
+		}
+		// A backdated close has no ledger of its own: the tip belongs to the time of the close.
+		if backdated := tc.wantAt.Before(now); recoveredLedger.Valid == backdated {
+			t.Errorf("%s: recovered_at_ledger set = %v, want %v", tc.name, recoveredLedger.Valid, !backdated)
+		}
+		if diff := recoveredAt.Sub(tc.wantAt); diff < -time.Minute || diff > time.Minute {
+			t.Errorf("%s: recovered_at = %v, want about %v", tc.name, recoveredAt.UTC(), tc.wantAt)
+		}
+	}
+}
+
+// Against the real store: the startup pass retires the ladder of a window nobody evaluates, the row's summary falls
+// back to the evaluated window's hold, and a pair left with no ladder is no longer held.
+func TestFreezeEvents_RetireUnevaluated(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	sink := timescale.NewFreezeEventSink(store)
+	quote, _ := c.NewFiatAsset("USD")
+	eur, _ := c.NewFiatAsset("EUR")
+	gbp, _ := c.NewFiatAsset("GBP")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	kept := freeze.State{FiredAt: now.Add(-3 * time.Hour), HoldUntil: now.Add(-2 * time.Hour)}
+	dropped := freeze.State{FiredAt: now.Add(-3 * time.Hour), HoldUntil: now.Add(-time.Hour)}
+	for _, asset := range []c.Asset{eur, gbp} {
+		if err := sink.RecordFreeze(ctx, asset, quote, "1.000000000000", anomaly.Decision{
+			Action: anomaly.ActionFreeze, Class: anomaly.ClassStablecoin, Reason: "phase2:3_signal_AND",
+		}); err != nil {
+			t.Fatalf("RecordFreeze %s: %v", asset.String(), err)
+		}
+		if err := sink.SaveWindowLadder(ctx, asset, quote, time.Hour, dropped); err != nil {
+			t.Fatalf("SaveWindowLadder 1h %s: %v", asset.String(), err)
+		}
+	}
+	if err := sink.SaveWindowLadder(ctx, eur, quote, 5*time.Minute, kept); err != nil {
+		t.Fatalf("SaveWindowLadder 5m: %v", err)
+	}
+
+	evaluated := func(_, _ c.Asset, window time.Duration) bool { return window == 5*time.Minute }
+	retired, err := freeze.RetireUnevaluated(ctx, sink, sink, evaluated, slog.Default())
+	if err != nil || retired != 2 {
+		t.Fatalf("RetireUnevaluated = (%d, %v), want (2, nil)", retired, err)
+	}
+	ladders, _, _, err := sink.LoadWindowLadders(ctx, eur, quote)
+	if err != nil {
+		t.Fatalf("LoadWindowLadders: %v", err)
+	}
+	if !ladders[5*time.Minute].Active() || ladders[time.Hour].Active() {
+		t.Errorf("EUR ladders after the pass = %+v, want only the evaluated 5m one active", ladders)
+	}
+	if st, _, err := sink.LoadLadder(ctx, eur, quote); err != nil || !st.HoldUntil.Equal(kept.HoldUntil) {
+		t.Errorf("EUR summary hold = %v (err %v), want the evaluated window's %v", st.HoldUntil, err, kept.HoldUntil)
+	}
+	if st, _, err := sink.LoadLadder(ctx, gbp, quote); err != nil || st.Active() {
+		t.Errorf("GBP summary = %+v (err %v), want no active ladder once its only window is retired", st, err)
 	}
 }

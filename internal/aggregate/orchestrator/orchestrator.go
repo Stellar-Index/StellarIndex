@@ -105,6 +105,19 @@ type FreezeOverrideTimeReader interface {
 	OverrideRecordedAt(ctx context.Context, asset, quote canonical.Asset) (time.Time, bool, error)
 }
 
+// FreezeReleaseRecorder keeps a per-window record of an automatic release where a restart can read it; optional like
+// [FreezeOverrideReader].
+type FreezeReleaseRecorder interface {
+	RecordRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error
+	ReleaseRecordedAt(ctx context.Context, asset, quote canonical.Asset, window time.Duration) (time.Time, bool, error)
+}
+
+// FreezeMarkerPresence reads the marker key alone, so a frozen key can tell a missing marker from a durable ladder that
+// still answers for it; optional like [FreezeOverrideReader].
+type FreezeMarkerPresence interface {
+	MarkerPresent(ctx context.Context, asset, quote canonical.Asset) (bool, error)
+}
+
 // Config controls the orchestrator's behaviour; the orchestrator itself doesn't know about TOML.
 type Config struct {
 	// Pairs is the set to pre-compute VWAP for; empty makes the orchestrator a no-op.
@@ -458,6 +471,7 @@ type Orchestrator struct {
 	// finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
 	pendingReleases map[string]pendingRelease
 	releaseFinisher FreezeReleaseFinisher
+	releaseRecorder FreezeReleaseRecorder
 
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
 	// In-memory only, so a restart falls back to the stricter upper gate; same invariant as prevVWAPs.
@@ -468,6 +482,7 @@ type Orchestrator struct {
 	windowedFreeze WindowedFreezeMarker
 	overrideReader FreezeOverrideReader
 	overrideAt     FreezeOverrideTimeReader
+	markerPresence FreezeMarkerPresence
 
 	// clock is injectable so the freeze ladder, measured in tens of minutes, is testable without
 	// sleeping. Defaults to time.Now.
@@ -540,12 +555,18 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 	if reader, ok := cfg.FreezeWriter.(FreezeOverrideTimeReader); ok {
 		o.overrideAt = reader
 	}
+	if presence, ok := cfg.FreezeWriter.(FreezeMarkerPresence); ok {
+		o.markerPresence = presence
+	}
 	if o.cfg.FreezeMarkerLossHolds && o.cfg.FreezeWriter != nil && o.overrideAt == nil {
 		o.logger.Warn("freeze: marker_loss_holds is set but the freeze writer cannot date an override — a missing marker still ends a freeze")
 		o.cfg.FreezeMarkerLossHolds = false
 	}
 	if finisher, ok := cfg.FreezeWriter.(FreezeReleaseFinisher); ok {
 		o.releaseFinisher = finisher
+	}
+	if recorder, ok := cfg.FreezeWriter.(FreezeReleaseRecorder); ok && o.cfg.FreezeMarkerLossHolds {
+		o.releaseRecorder = recorder
 	}
 	return o
 }
@@ -694,6 +715,16 @@ func (o *Orchestrator) refreshAllPairs(ctx context.Context, now time.Time) (hadE
 		}
 	}
 	return hadError, nil
+}
+
+// EvaluatesFreeze reports whether this orchestrator runs the freeze lifecycle for (asset, quote) on window.
+func (o *Orchestrator) EvaluatesFreeze(asset, quote canonical.Asset, window time.Duration) bool {
+	if !slices.Contains(o.cfg.Windows, window) {
+		return false
+	}
+	return slices.ContainsFunc(o.refreshOrder, func(p canonical.Pair) bool {
+		return p.Base.String() == asset.String() && p.Quote.String() == quote.String()
+	})
 }
 
 // heldPairs lists the pair of every key with an active freeze; a pair frozen on two windows appears twice.
