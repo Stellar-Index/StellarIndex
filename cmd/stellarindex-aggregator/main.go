@@ -311,6 +311,12 @@ func run(cfgPath string, dryRun bool) error {
 			// sink object: the ladder columns hang off the freeze_events row RecordFreeze opens.
 			freeze.WithLadderStore(sink, 0), // 0 → freeze.DefaultLadderGrace
 		}
+		// Writer and sweep share the horizon: a row the writer would rehydrate from must not be closed first.
+		var unreleasedHorizon time.Duration
+		if cfg.Anomaly.Phase2.MarkerLossHolds {
+			unreleasedHorizon = freeze.DefaultUnreleasedHorizon
+			opts = append(opts, freeze.WithUnreleasedHorizon(unreleasedHorizon))
+		}
 		w, err := freeze.NewWriter(rdb, 0, opts...) // 0 → cachekeys.FreezeTTL default
 		if err != nil {
 			return fmt.Errorf("freeze writer: %w", err)
@@ -325,8 +331,9 @@ func run(cfgPath string, dryRun bool) error {
 			// the exact predicate LoadLadder tests, so it destroys the rehydrate's evidence and
 			// records a normal recovery. After a Redis flush its immediate first tick beats the
 			// orchestrator's (which computes VWAPs before evaluating freezes), so it wins that race.
-			Ladder: sink,
-			Held:   freezeHeld,
+			Ladder:            sink,
+			Held:              freezeHeld,
+			UnreleasedHorizon: unreleasedHorizon,
 		})
 		logger.Info("anomaly + freeze: wired",
 			"thresholds", len(cfg.Anomaly.Thresholds),

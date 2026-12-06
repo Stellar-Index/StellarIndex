@@ -105,6 +105,12 @@ type FreezeOverrideTimeReader interface {
 	OverrideRecordedAt(ctx context.Context, asset, quote canonical.Asset) (time.Time, bool, error)
 }
 
+// FreezeMarkerPresence reads the marker key alone, so a frozen key can tell a missing marker from a durable ladder that
+// still answers for it; optional like [FreezeOverrideReader].
+type FreezeMarkerPresence interface {
+	MarkerPresent(ctx context.Context, asset, quote canonical.Asset) (bool, error)
+}
+
 // Config controls the orchestrator's behaviour; the orchestrator itself doesn't know about TOML.
 type Config struct {
 	// Pairs is the set to pre-compute VWAP for; empty makes the orchestrator a no-op.
@@ -468,6 +474,7 @@ type Orchestrator struct {
 	windowedFreeze WindowedFreezeMarker
 	overrideReader FreezeOverrideReader
 	overrideAt     FreezeOverrideTimeReader
+	markerPresence FreezeMarkerPresence
 
 	// clock is injectable so the freeze ladder, measured in tens of minutes, is testable without
 	// sleeping. Defaults to time.Now.
@@ -539,6 +546,9 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 	}
 	if reader, ok := cfg.FreezeWriter.(FreezeOverrideTimeReader); ok {
 		o.overrideAt = reader
+	}
+	if presence, ok := cfg.FreezeWriter.(FreezeMarkerPresence); ok {
+		o.markerPresence = presence
 	}
 	if o.cfg.FreezeMarkerLossHolds && o.cfg.FreezeWriter != nil && o.overrideAt == nil {
 		o.logger.Warn("freeze: marker_loss_holds is set but the freeze writer cannot date an override — a missing marker still ends a freeze")

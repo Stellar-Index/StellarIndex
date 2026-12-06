@@ -249,29 +249,14 @@ func (o *Orchestrator) loadFreezeState(
 	}
 
 	if !cached {
-		marked, ok, err := o.loadMarkerState(ctx, pair, window)
-		if err != nil {
-			return freeze.State{}, false, err
-		}
-		if ok && marked.Active() {
-			st = marked
-			o.logger.Info("freeze lifecycle rehydrated from marker",
-				"pair", pair.String(),
-				"window", window.String(),
-				"fired_at", marked.FiredAt,
-				"hold_until", marked.HoldUntil,
-				"extensions_used", marked.ExtensionsUsed,
-				"escalated", marked.Escalated)
-		}
-		o.freezeStates[stateKey] = st
-		return st, false, nil
+		return o.loadColdFreezeState(ctx, pair, window, stateKey)
 	}
 
 	if !st.Active() {
 		return st, false, nil
 	}
 	// A marker that could not be read is not an override: the freeze holds and the next bucket reads again.
-	_, present, readErr := o.cfg.FreezeWriter.LoadState(ctx, pair.Base, pair.Quote)
+	present, readErr := o.markerPresent(ctx, pair)
 	if present || readErr != nil {
 		return st, false, nil //nolint:nilerr // an unread marker keeps the freeze; it is not this bucket's failure
 	}
@@ -295,6 +280,57 @@ func (o *Orchestrator) loadFreezeState(
 		return st, o.overriddenSince(ctx, pair, st.FiredAt), nil
 	}
 	return st, true, nil
+}
+
+// loadColdFreezeState is [Orchestrator.loadFreezeState] for a key this process has not evaluated yet: it adopts the
+// ladder the marker, or the durable record behind it, still holds for this window.
+func (o *Orchestrator) loadColdFreezeState(
+	ctx context.Context,
+	pair canonical.Pair,
+	window time.Duration,
+	stateKey string,
+) (freeze.State, bool, error) {
+	var st freeze.State
+	marked, ok, err := o.loadMarkerState(ctx, pair, window)
+	if err != nil {
+		return freeze.State{}, false, err
+	}
+	if ok && marked.Active() && o.cfg.FreezeMarkerLossHolds {
+		// A ladder can outlive the override that ended its freeze (its retire did not land, or it is being
+		// rehydrated past its hold): the override, not the ladder, decides.
+		at, recorded, err := o.overrideAt.OverrideRecordedAt(ctx, pair.Base, pair.Quote)
+		if err != nil {
+			return freeze.State{}, false, fmt.Errorf("read override record: %w", err)
+		}
+		if recorded && at.After(marked.FiredAt) {
+			o.logger.Info("freeze lifecycle not rehydrated — overridden since it fired",
+				"pair", pair.String(), "window", window.String(), "fired_at", marked.FiredAt, "overridden_at", at)
+			o.freezeStates[stateKey] = marked.Overridden(at)
+			return o.freezeStates[stateKey], false, nil
+		}
+	}
+	if ok && marked.Active() {
+		st = marked
+		o.logger.Info("freeze lifecycle rehydrated from marker",
+			"pair", pair.String(),
+			"window", window.String(),
+			"fired_at", marked.FiredAt,
+			"hold_until", marked.HoldUntil,
+			"extensions_used", marked.ExtensionsUsed,
+			"escalated", marked.Escalated)
+	}
+	o.freezeStates[stateKey] = st
+	return st, false, nil
+}
+
+// markerPresent reads the pair's marker. Under marker_loss_holds it reads the key alone: the durable ladder answering
+// for a missing marker would hide the loss, and an override, from the check that follows.
+func (o *Orchestrator) markerPresent(ctx context.Context, pair canonical.Pair) (bool, error) {
+	if o.cfg.FreezeMarkerLossHolds && o.markerPresence != nil {
+		return o.markerPresence.MarkerPresent(ctx, pair.Base, pair.Quote)
+	}
+	_, present, err := o.cfg.FreezeWriter.LoadState(ctx, pair.Base, pair.Quote)
+	return present, err
 }
 
 // overriddenSince reports an operator tombstone written after firedAt. A key whose own marker write failed cannot read

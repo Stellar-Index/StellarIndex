@@ -118,6 +118,9 @@ type Writer struct {
 	// ladderGrace is how far past a durable hold's expiry the ladder is
 	// still honoured on a marker miss — see [WithLadderStore].
 	ladderGrace time.Duration
+	// unreleasedHorizon, when positive, is how far past its hold a durable ladder nobody released still reads as a
+	// freeze on a marker miss — see [WithUnreleasedHorizon].
+	unreleasedHorizon time.Duration
 	// clock is the time every ladder-liveness read and marker stamp is
 	// taken at; nil is the wall clock. See [WithClock].
 	clock func() time.Time
@@ -180,6 +183,16 @@ func WithEventSink(sink EventSink) WriterOption {
 // WithLogger sets where a durable write that did not land is reported; nil keeps slog.Default().
 func WithLogger(logger *slog.Logger) WriterOption {
 	return func(w *Writer) { w.logger = logger }
+}
+
+// DefaultUnreleasedHorizon bounds how long a lapsed durable ladder nobody released is still rehydrated: long enough for
+// an outage and its restart, short enough that a pair no longer evaluated does not stay frozen on record for good.
+const DefaultUnreleasedHorizon = 24 * time.Hour
+
+// WithUnreleasedHorizon makes a marker miss rehydrate a durable ladder whose hold lapsed up to horizon ago. A release
+// retires its ladder, so one still active past its hold was never released: its owner stalled or restarted.
+func WithUnreleasedHorizon(horizon time.Duration) WriterOption {
+	return func(w *Writer) { w.unreleasedHorizon = horizon }
 }
 
 // DefaultLadderGrace equals [DefaultMarkerGrace]: shorter drops a freeze flushed near its hold end, longer resurrects one from a long-dead aggregator.
@@ -676,6 +689,13 @@ func (w *Writer) loadState(ctx context.Context, asset, quote canonical.Asset, wi
 		if st, owned := marker.Ladders[label]; owned && DurableLadderLive(st, w.ladderGrace, w.now()) {
 			return st, true, nil
 		}
+		// A sibling's re-mark after a marker loss carries only the sibling's ladder; this window's unreleased one is
+		// still in the durable record.
+		if w.unreleasedHorizon > 0 && w.windowLadder != nil {
+			if st, err := w.unreleasedWindowLadder(ctx, asset, quote, window); err != nil || st.Active() {
+				return st, err == nil, err
+			}
+		}
 		if w.unownedAdoptable(marker, w.now()) {
 			return marker.UnownedLadder, true, nil
 		}
@@ -708,7 +728,7 @@ func (w *Writer) loadDurableLadder(ctx context.Context, asset, quote canonical.A
 	if !ok {
 		return State{}, false, nil
 	}
-	if !DurableLadderLive(st, w.ladderGrace, w.now()) {
+	if !LadderUnreleased(st, w.ladderGrace, w.unreleasedHorizon, w.now()) {
 		// Inactive, or a non-escalated hold that lapsed while the aggregator was down: do not resurrect.
 		return State{}, false, nil
 	}
@@ -732,7 +752,7 @@ func (w *Writer) loadDurableWindowLadder(
 		return State{}, false, nil
 	}
 	now := w.now()
-	if own, held := stored[window]; held && DurableLadderLive(own, w.ladderGrace, now) {
+	if own, held := stored[window]; held && LadderUnreleased(own, w.ladderGrace, w.unreleasedHorizon, now) {
 		obs.AnomalyFreezeLadderRehydratedTotal.Inc()
 		return own, true, nil
 	}
@@ -741,11 +761,37 @@ func (w *Writer) loadDurableWindowLadder(
 		return unowned, true, nil
 	}
 	for _, sibling := range stored {
-		if DurableLadderLive(sibling, w.ladderGrace, now) {
+		if LadderUnreleased(sibling, w.ladderGrace, w.unreleasedHorizon, now) {
 			return State{}, true, nil
 		}
 	}
 	return State{}, false, nil
+}
+
+// unreleasedWindowLadder returns window's own durable ladder when it is still unreleased, else the zero state.
+func (w *Writer) unreleasedWindowLadder(ctx context.Context, asset, quote canonical.Asset, window time.Duration) (State, error) {
+	stored, _, ok, err := w.windowLadder.LoadWindowLadders(ctx, asset, quote)
+	if err != nil {
+		return State{}, fmt.Errorf("freeze: load durable window ladders: %w", err)
+	}
+	if own, held := stored[window]; ok && held && LadderUnreleased(own, w.ladderGrace, w.unreleasedHorizon, w.now()) {
+		obs.AnomalyFreezeLadderRehydratedTotal.Inc()
+		return own, nil
+	}
+	return State{}, nil
+}
+
+// MarkerPresent reports whether the pair's marker key exists, without falling back to the durable ladder.
+func (w *Writer) MarkerPresent(ctx context.Context, asset, quote canonical.Asset) (bool, error) {
+	key := cachekeys.Freeze(asset, quote)
+	err := w.cache.Get(ctx, key.String()).Err()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("freeze: cache get %s: %w", key, err)
+	}
+	return true, nil
 }
 
 // LadderStillLive is the single definition of "Redis lost the marker" vs "the freeze is over" (active, inside hold plus grace); LoadState, Recovery and tools must agree.
@@ -764,6 +810,15 @@ func DurableLadderLive(st State, grace time.Duration, now time.Time) bool {
 		return true
 	}
 	return LadderStillLive(st, grace, now)
+}
+
+// LadderUnreleased is [DurableLadderLive] widened by horizon: an active ladder up to horizon past its hold still counts,
+// because a release would have retired it. A zero horizon is exactly [DurableLadderLive].
+func LadderUnreleased(st State, grace, horizon time.Duration, now time.Time) bool {
+	if DurableLadderLive(st, grace, now) {
+		return true
+	}
+	return horizon > 0 && st.Active() && !now.After(st.HoldUntil.Add(horizon))
 }
 
 // FinishRelease re-applies the durable half of window's automatic release and returns the store error the release path
