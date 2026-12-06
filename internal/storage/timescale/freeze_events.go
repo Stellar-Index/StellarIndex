@@ -24,6 +24,8 @@ type FreezeEventSink struct {
 	// onFreeze, when non-nil, runs after a RecordFreeze that actually inserted a row
 	// (idempotent no-ops don't fire); the aggregator wires customerwebhook fan-out here.
 	onFreeze FreezeHook
+	// lapsedCloseAtHoldEnd: see [WithLapsedCloseAtHoldEnd].
+	lapsedCloseAtHoldEnd bool
 }
 
 // FreezeHook is the best-effort post-insert callback (errors are logged and dropped so they cannot undo the INSERT); frozenValue is empty on a first-tick freeze, never the column's "0" filler.
@@ -54,6 +56,25 @@ func WithFreezeHook(hook FreezeHook) FreezeEventSinkOption {
 	return func(s *FreezeEventSink) {
 		s.onFreeze = hook
 	}
+}
+
+// WithLapsedCloseAtHoldEnd makes [FreezeEventSink.MarkRecoveredUnlessHeld] stamp a row whose hold lapsed with the end
+// of that hold, not the time of the close. A row kept open past its hold for a restart to rehydrate from would
+// otherwise record every minute it waited as frozen.
+func WithLapsedCloseAtHoldEnd() FreezeEventSinkOption {
+	return func(s *FreezeEventSink) { s.lapsedCloseAtHoldEnd = true }
+}
+
+// lapsedCloseTime is when a row closed at now ended: the end of its hold plus the ladder grace when that has passed
+// and the ladder was not escalated, else now.
+func lapsedCloseTime(ladder freeze.State, now time.Time) time.Time {
+	if !ladder.Active() || ladder.Escalated {
+		return now
+	}
+	if end := ladder.HoldUntil.Add(freeze.DefaultLadderGrace); end.Before(now) && end.After(ladder.FiredAt) {
+		return end
+	}
+	return now
 }
 
 // WithFreezeLedgerProvider wires the ledger seam so inserts stamp a real frozen_at_ledger instead of the 0 sentinel.
@@ -590,7 +611,8 @@ func (s *FreezeEventSink) MarkRecoveredUnlessHeld(
 		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w (%w)",
 			asset.String(), quote.String(), freeze.ErrNoOpenRow, ErrNotFound)
 	}
-	isHeld, err := held(summariseLadders(row.entries()))
+	ladder := summariseLadders(row.entries())
+	isHeld, err := held(ladder)
 	if err != nil {
 		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w", asset.String(), quote.String(), err)
 	}
@@ -608,8 +630,12 @@ func (s *FreezeEventSink) MarkRecoveredUnlessHeld(
 		       released_by         = $6
 		 WHERE asset_id = $1 AND quote_id = $2 AND frozen_at = $3 AND recovered_at IS NULL
 	`
+	closedAt := s.clock().UTC()
+	if s.lapsedCloseAtHoldEnd {
+		closedAt = lapsedCloseTime(ladder, closedAt).UTC()
+	}
 	res, err := tx.ExecContext(ctx, q,
-		asset.String(), quote.String(), row.frozenAt, s.clock().UTC(), int64(ledger), releasedBy)
+		asset.String(), quote.String(), row.frozenAt, closedAt, int64(ledger), releasedBy)
 	if err != nil {
 		return false, fmt.Errorf("timescale: MarkRecoveredUnlessHeld %s/%s: %w", asset.String(), quote.String(), err)
 	}

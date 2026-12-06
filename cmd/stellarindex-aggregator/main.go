@@ -301,6 +301,9 @@ func run(cfgPath string, dryRun bool) error {
 				deferredFreezeHook(logger, offTick, anomalyFreezeNotifier(logger, offTick, withholding))))
 			logger.Info("freeze events: customer-webhook fan-out wired")
 		}
+		if cfg.Anomaly.Phase2.MarkerLossHolds {
+			sinkOpts = append(sinkOpts, timescale.WithLapsedCloseAtHoldEnd())
+		}
 		sink := timescale.NewFreezeEventSink(store, sinkOpts...)
 		opts := []freeze.WriterOption{
 			freeze.WithEventSink(sink),

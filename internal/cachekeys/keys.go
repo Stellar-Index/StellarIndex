@@ -392,8 +392,9 @@ const FreezeReleasedTTL = 25 * time.Hour
 const FreezeTTL = 5 * time.Minute
 
 // FreezeOverrideTTL is how long the operator-override record lives: long enough for an aggregator that was stalled or
-// restarting when the operator acted to still find it.
-const FreezeOverrideTTL = 6 * time.Hour
+// restarting when the operator acted to still find it, and longer than the horizon a restart rehydrates an unretired
+// ladder within.
+const FreezeOverrideTTL = 25 * time.Hour
 
 // ─── API-key records ──────────────────────────────────────────────
 //

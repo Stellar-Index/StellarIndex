@@ -1304,3 +1304,65 @@ func TestFreezeReleaseWindow_RefireBeforeTheSweepOpensANewRow(t *testing.T) {
 		t.Errorf("open rows after the re-fire = %d, want 1", n)
 	}
 }
+
+// A row the sweep kept open past its hold closes as of the end of that hold when the sink is told to: the minutes it
+// waited are not recorded as frozen. Without the option, and for an escalated ladder, the close is stamped now.
+func TestFreezeEvents_LapsedCloseIsStampedAtHoldEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("sql open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	quote, _ := c.NewFiatAsset("USD")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	holdEnd := now.Add(-20 * time.Hour)
+
+	for i, tc := range []struct {
+		name      string
+		opts      []timescale.FreezeEventSinkOption
+		escalated bool
+		wantAt    time.Time
+	}{
+		{"backdated", []timescale.FreezeEventSinkOption{timescale.WithLapsedCloseAtHoldEnd()}, false, holdEnd.Add(freeze.DefaultLadderGrace)},
+		{"escalated stays now", []timescale.FreezeEventSinkOption{timescale.WithLapsedCloseAtHoldEnd()}, true, now},
+		{"option off stays now", nil, false, now},
+	} {
+		asset, _ := c.NewFiatAsset([]string{"EUR", "GBP", "JPY"}[i])
+		sink := timescale.NewFreezeEventSink(store, tc.opts...)
+		if err := sink.RecordFreeze(ctx, asset, quote, "1.000000000000", anomaly.Decision{
+			Action: anomaly.ActionFreeze, Class: anomaly.ClassStablecoin, Reason: "phase2:3_signal_AND",
+		}); err != nil {
+			t.Fatalf("%s: RecordFreeze: %v", tc.name, err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE freeze_events SET frozen_at = $3 WHERE asset_id = $1 AND quote_id = $2`,
+			asset.String(), quote.String(), now.Add(-22*time.Hour)); err != nil {
+			t.Fatalf("%s: backdate frozen_at: %v", tc.name, err)
+		}
+		lapsed := freeze.State{FiredAt: now.Add(-22 * time.Hour), HoldUntil: holdEnd, Escalated: tc.escalated}
+		if err := sink.SaveWindowLadder(ctx, asset, quote, 5*time.Minute, lapsed); err != nil {
+			t.Fatalf("%s: SaveWindowLadder: %v", tc.name, err)
+		}
+		closed, err := sink.MarkRecoveredUnlessHeld(ctx, asset, quote, freeze.ReleasedBySystemRecovery,
+			func(freeze.State) (bool, error) { return false, nil })
+		if err != nil || !closed {
+			t.Fatalf("%s: close = (closed=%v, err=%v), want (true, nil)", tc.name, closed, err)
+		}
+		var recoveredAt time.Time
+		if err := db.QueryRowContext(ctx, `SELECT recovered_at FROM freeze_events WHERE asset_id = $1 AND quote_id = $2`,
+			asset.String(), quote.String()).Scan(&recoveredAt); err != nil {
+			t.Fatalf("%s: read recovered_at: %v", tc.name, err)
+		}
+		if diff := recoveredAt.Sub(tc.wantAt); diff < -time.Minute || diff > time.Minute {
+			t.Errorf("%s: recovered_at = %v, want about %v", tc.name, recoveredAt.UTC(), tc.wantAt)
+		}
+	}
+}

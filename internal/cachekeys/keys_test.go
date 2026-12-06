@@ -313,6 +313,16 @@ func TestFreeze(t *testing.T) {
 	if got, want := cachekeys.FreezeOverride(xlm, usdc).String(), "freeze:override:native:USDC-"+usdcIssuer; got != want {
 		t.Errorf("FreezeOverride = %q, want %q", got, want)
 	}
+	if got, want := cachekeys.FreezeReleased(xlm, usdc, time.Hour).String(), "freeze:released:native:USDC-"+usdcIssuer+":1h0m0s"; got != want {
+		t.Errorf("FreezeReleased = %q, want %q", got, want)
+	}
+	if _, err := canonical.ParseAsset("released"); err == nil {
+		t.Error(`"released" parses as an asset id, so freeze:released:* can collide with a freeze marker`)
+	}
+	if cachekeys.FreezeOverrideTTL <= 24*time.Hour || cachekeys.FreezeReleasedTTL <= 24*time.Hour {
+		t.Errorf("override TTL %v and release TTL %v must outlive the 24h rehydration horizon",
+			cachekeys.FreezeOverrideTTL, cachekeys.FreezeReleasedTTL)
+	}
 	if _, err := canonical.ParseAsset("override"); err == nil {
 		t.Error(`"override" parses as an asset id, so freeze:override:* can collide with a freeze marker`)
 	}
