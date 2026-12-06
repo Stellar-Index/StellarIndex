@@ -463,7 +463,7 @@ func (w *Writer) durableSiblingHeld(ctx context.Context, asset, quote canonical.
 	}
 	now := w.now()
 	for window, st := range stored {
-		if window != own && DurableLadderLive(st, w.ladderGrace, now) {
+		if window != own && LadderUnreleased(st, w.ladderGrace, w.unreleasedHorizon, now) {
 			return true, nil
 		}
 	}
@@ -476,7 +476,7 @@ func (w *Writer) durableSiblingHeld(ctx context.Context, asset, quote canonical.
 func (w *Writer) siblingLadderHeld(marker Marker, own string) bool {
 	now := w.now()
 	for label, st := range marker.Ladders {
-		if label != own && DurableLadderLive(st, w.ladderGrace, now) {
+		if label != own && LadderUnreleased(st, w.ladderGrace, w.unreleasedHorizon, now) {
 			return true
 		}
 	}
@@ -516,7 +516,7 @@ func (w *Writer) mergeLadders(
 		windowed = true
 		for k, v := range marker.Ladders {
 			// An unadvanced ordinary ladder is pruned; an escalated one stays until an operator clears it.
-			if DurableLadderLive(v, w.ladderGrace, now) {
+			if LadderUnreleased(v, w.ladderGrace, w.unreleasedHorizon, now) {
 				ladders[k] = v
 			}
 		}
@@ -615,7 +615,7 @@ func (w *Writer) liveDurableLadders(ctx context.Context, asset, quote canonical.
 	}
 	now := w.now()
 	for window, st := range stored {
-		if label := windowLabel(window); label != "" && DurableLadderLive(st, w.ladderGrace, now) {
+		if label := windowLabel(window); label != "" && LadderUnreleased(st, w.ladderGrace, w.unreleasedHorizon, now) {
 			ladders[label] = st
 		}
 	}
@@ -686,7 +686,7 @@ func (w *Writer) loadState(ctx context.Context, asset, quote canonical.Asset, wi
 	}
 	if label != "" && marker.Windowed {
 		// Own live ladder, else the unowned one on its recording tick, else zero.
-		if st, owned := marker.Ladders[label]; owned && DurableLadderLive(st, w.ladderGrace, w.now()) {
+		if st, owned := marker.Ladders[label]; owned && LadderUnreleased(st, w.ladderGrace, w.unreleasedHorizon, w.now()) {
 			return st, true, nil
 		}
 		// A sibling's re-mark after a marker loss carries only the sibling's ladder; this window's unreleased one is
@@ -882,6 +882,35 @@ type overrideRecord struct {
 	Actor  string    `json:"actor"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
+}
+
+// RecordRelease notes that window's freeze released by its own lifecycle. A restart reads it, because the durable
+// retire of a released ladder is best-effort and an unretired ladder is otherwise rehydrated as a freeze nobody released.
+func (w *Writer) RecordRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error {
+	body, err := json.Marshal(overrideRecord{At: w.now()})
+	if err != nil {
+		return fmt.Errorf("freeze: marshal release record: %w", err)
+	}
+	key := cachekeys.FreezeReleased(asset, quote, window)
+	if err := w.cache.Set(ctx, key.String(), body, cachekeys.FreezeReleasedTTL).Err(); err != nil {
+		return fmt.Errorf("freeze: cache set %s: %w", key, err)
+	}
+	return nil
+}
+
+// ReleaseRecordedAt returns when window's live release record was written.
+func (w *Writer) ReleaseRecordedAt(ctx context.Context, asset, quote canonical.Asset, window time.Duration) (time.Time, bool, error) {
+	key := cachekeys.FreezeReleased(asset, quote, window)
+	body, err := w.cache.Get(ctx, key.String()).Bytes()
+	switch {
+	case errors.Is(err, redis.Nil):
+		return time.Time{}, false, nil
+	case err != nil:
+		return time.Time{}, false, fmt.Errorf("freeze: cache get %s: %w", key, err)
+	}
+	var rec overrideRecord
+	_ = json.Unmarshal(body, &rec)
+	return rec.At, true, nil
 }
 
 // RecordOverride writes the tombstone freeze-unfreeze sets before [Writer.Clear], so a human override is told apart from an expired marker.

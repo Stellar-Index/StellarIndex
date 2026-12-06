@@ -380,6 +380,14 @@ func FreezeOverride(asset, quote canonical.Asset) FreezeKey {
 	return FreezeKey("freeze:override:" + asset.String() + ":" + quote.String())
 }
 
+// FreezeReleased returns the key the aggregator writes when a window's freeze releases by its own lifecycle.
+func FreezeReleased(asset, quote canonical.Asset, window time.Duration) FreezeKey {
+	return FreezeKey("freeze:released:" + asset.String() + ":" + quote.String() + ":" + window.String())
+}
+
+// FreezeReleasedTTL outlives the horizon a restart rehydrates an unretired ladder within.
+const FreezeReleasedTTL = 25 * time.Hour
+
 // FreezeTTL is the SILENCE GRACE added to a marker's remaining hold (how long flags.frozen keeps serving after the aggregator stops writing), not the freeze duration, which lives in freeze.State.
 const FreezeTTL = 5 * time.Minute
 

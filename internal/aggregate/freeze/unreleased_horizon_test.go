@@ -156,3 +156,71 @@ func TestWriter_MarkerPresentIgnoresTheDurableLadder(t *testing.T) {
 		t.Fatal("MarkerPresent with Redis down returned no error")
 	}
 }
+
+// One window's release does not end a sibling whose ladder lapsed but was never released: the pair stays marked and the
+// sibling still rehydrates. Without the horizon the lapsed sibling does not count, as before.
+func TestWriter_ReleaseKeepsAnUnreleasedLapsedSibling(t *testing.T) {
+	for _, horizon := range []time.Duration{testHorizon, 0} {
+		ctx := context.Background()
+		_, rdb := newRedis(t)
+		store := newWindowedFakeLadderStore()
+		sink := &recoveringSink{}
+		w, err := freeze.NewWriter(rdb, 0, freeze.WithLadderStore(store, freeze.DefaultLadderGrace),
+			freeze.WithEventSink(sink), freeze.WithUnreleasedHorizon(horizon))
+		if err != nil {
+			t.Fatalf("NewWriter: %v", err)
+		}
+		asset, quote := nativeUSD(t)
+		now := time.Now().UTC()
+		if err := store.SaveWindowLadder(ctx, asset, quote, longWindow, lapsedBy(freshState(now), time.Hour)); err != nil {
+			t.Fatalf("seed 1h: %v", err)
+		}
+		// The 5m window rehydrated and marked again after the restart; the 1h window has not been evaluated yet.
+		if err := w.MarkHoldForWindow(ctx, asset, quote, shortWindow, "", ladderDecision(), freshState(now), time.Hour); err != nil {
+			t.Fatalf("MarkHoldForWindow(5m): %v", err)
+		}
+
+		kept, err := w.ReleaseWindow(ctx, asset, quote, shortWindow)
+		if err != nil {
+			t.Fatalf("horizon %s: ReleaseWindow: %v", horizon, err)
+		}
+		long, _, err := w.LoadStateForWindow(ctx, asset, quote, longWindow)
+		if err != nil {
+			t.Fatalf("horizon %s: LoadStateForWindow(1h): %v", horizon, err)
+		}
+		want := horizon > 0
+		if kept != want || long.Active() != want {
+			t.Errorf("horizon %s: kept=%v, 1h frozen=%v, want both %v", horizon, kept, long.Active(), want)
+		}
+		if closed := len(sink.fakeRecoverer.calls) > 0; closed == want {
+			t.Errorf("horizon %s: row closed = %v, want %v", horizon, closed, !want)
+		}
+	}
+}
+
+func TestWriter_ReleaseRecordRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	mr, rdb := newRedis(t)
+	w, err := freeze.NewWriter(rdb, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	asset, quote := nativeUSD(t)
+	if _, recorded, err := w.ReleaseRecordedAt(ctx, asset, quote, shortWindow); err != nil || recorded {
+		t.Fatalf("ReleaseRecordedAt before any release = (%v, %v), want (false, nil)", recorded, err)
+	}
+	before := time.Now().Add(-time.Second)
+	if err := w.RecordRelease(ctx, asset, quote, shortWindow); err != nil {
+		t.Fatalf("RecordRelease: %v", err)
+	}
+	at, recorded, err := w.ReleaseRecordedAt(ctx, asset, quote, shortWindow)
+	if err != nil || !recorded || !at.After(before) {
+		t.Fatalf("ReleaseRecordedAt = (%v, %v, %v), want a fresh record", at, recorded, err)
+	}
+	if _, recorded, _ := w.ReleaseRecordedAt(ctx, asset, quote, longWindow); recorded {
+		t.Error("the 5m release record answered for the 1h window")
+	}
+	if ttl := mr.TTL(cachekeys.FreezeReleased(asset, quote, shortWindow).String()); ttl <= freeze.DefaultUnreleasedHorizon {
+		t.Errorf("release record TTL %s does not outlive the %s horizon", ttl, freeze.DefaultUnreleasedHorizon)
+	}
+}

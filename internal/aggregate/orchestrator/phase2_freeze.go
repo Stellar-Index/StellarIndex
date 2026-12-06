@@ -309,6 +309,20 @@ func (o *Orchestrator) loadColdFreezeState(
 			return o.freezeStates[stateKey], false, nil
 		}
 	}
+	if ok && marked.Active() && o.releaseRecorder != nil {
+		at, recorded, err := o.releaseRecorder.ReleaseRecordedAt(ctx, pair.Base, pair.Quote, window)
+		if err != nil {
+			return freeze.State{}, false, fmt.Errorf("read release record: %w", err)
+		}
+		if recorded && at.After(marked.FiredAt) {
+			// The release happened; only its durable retire did not land. Finish it instead of freezing again.
+			o.logger.Info("freeze lifecycle not rehydrated — released since it fired",
+				"pair", pair.String(), "window", window.String(), "fired_at", marked.FiredAt, "released_at", at)
+			o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window}
+			o.freezeStates[stateKey] = freeze.State{}
+			return freeze.State{}, false, nil
+		}
+	}
 	if ok && marked.Active() {
 		st = marked
 		o.logger.Info("freeze lifecycle rehydrated from marker",
@@ -585,6 +599,12 @@ func (o *Orchestrator) releaseFreeze(
 	// An operator closes its own record and a lapse is the recovery sweep's to judge; only an automatic release is finished here.
 	if transition == freeze.TransitionReleased {
 		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window}
+		if o.releaseRecorder != nil {
+			if err := o.releaseRecorder.RecordRelease(ctx, pair.Base, pair.Quote, window); err != nil {
+				o.logger.Warn("freeze release record not written — a restart before the durable retire lands rehydrates this freeze",
+					"pair", pair.String(), "window", window.String(), "err", err)
+			}
+		}
 	}
 
 	// The marker and durable ladder are keyed by (asset, quote) but windows run independently, and the marker's presence is the pair-wide `flags.frozen`, so it must stay set while ANY window is frozen.

@@ -105,6 +105,13 @@ type FreezeOverrideTimeReader interface {
 	OverrideRecordedAt(ctx context.Context, asset, quote canonical.Asset) (time.Time, bool, error)
 }
 
+// FreezeReleaseRecorder keeps a per-window record of an automatic release where a restart can read it; optional like
+// [FreezeOverrideReader].
+type FreezeReleaseRecorder interface {
+	RecordRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error
+	ReleaseRecordedAt(ctx context.Context, asset, quote canonical.Asset, window time.Duration) (time.Time, bool, error)
+}
+
 // FreezeMarkerPresence reads the marker key alone, so a frozen key can tell a missing marker from a durable ladder that
 // still answers for it; optional like [FreezeOverrideReader].
 type FreezeMarkerPresence interface {
@@ -464,6 +471,7 @@ type Orchestrator struct {
 	// finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
 	pendingReleases map[string]pendingRelease
 	releaseFinisher FreezeReleaseFinisher
+	releaseRecorder FreezeReleaseRecorder
 
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
 	// In-memory only, so a restart falls back to the stricter upper gate; same invariant as prevVWAPs.
@@ -556,6 +564,9 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 	}
 	if finisher, ok := cfg.FreezeWriter.(FreezeReleaseFinisher); ok {
 		o.releaseFinisher = finisher
+	}
+	if recorder, ok := cfg.FreezeWriter.(FreezeReleaseRecorder); ok && o.cfg.FreezeMarkerLossHolds {
+		o.releaseRecorder = recorder
 	}
 	return o
 }

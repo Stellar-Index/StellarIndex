@@ -146,3 +146,89 @@ func TestRestartHolds_WarmKeySeesAnOverridePastAnUnretiredLadder(t *testing.T) {
 		t.Fatalf("the unretired ladder hid the override from a frozen key: %+v", f.state())
 	}
 }
+
+// An automatic release is recorded where a restart can read it.
+func TestRestartHolds_AutomaticReleaseIsRecorded(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	f.orch.cfg.FreezeMarkerLossHolds = true
+	w, _ := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	f.orch.releaseRecorder = w
+	seedDivergence(t, f, agreeingLens(f.pair, 0.1242, 0.1242))
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	fired := f.state().FiredAt
+	if fired.IsZero() {
+		t.Fatal("setup: freeze did not fire")
+	}
+	f.feed(t, lkgQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	f.advance(t, freeze.DefaultInitialHold+time.Minute)
+	f.advance(t, closedBucket)
+	if f.state().Active() {
+		t.Fatalf("setup: the freeze did not release: %+v", f.state())
+	}
+	at, recorded, err := w.ReleaseRecordedAt(context.Background(), f.pair.Base, f.pair.Quote, freezeTestWindow)
+	if err != nil || !recorded || !at.After(fired) {
+		t.Fatalf("ReleaseRecordedAt = (%v, %v, %v), want a record newer than the fire at %v", at, recorded, err, fired)
+	}
+}
+
+// A release whose durable retire never landed is not rehydrated by a restart: the release record wins over the
+// still-active ladder, and the restarted process finishes the retire.
+func TestRestartHolds_ReleasedFreezeIsNotRehydratedFromAnUnretiredLadder(t *testing.T) {
+	f, w, _ := newMarkerLossFixture(t)
+	f.now = f.now.Add(time.Second)
+	if err := w.RecordRelease(context.Background(), f.pair.Base, f.pair.Quote, freezeTestWindow); err != nil {
+		t.Fatalf("RecordRelease: %v", err)
+	}
+	d := f.stallPastMarker(t, 6*time.Minute)
+	f.restartHolding(t, freeze.DefaultUnreleasedHorizon)
+	f.tick(t, d)
+	if f.state().Active() {
+		t.Fatalf("a released freeze was rehydrated from its unretired ladder: %+v", f.state())
+	}
+	if f.ladders.summary().Active() {
+		t.Error("the restarted process left the released ladder unretired")
+	}
+}
+
+// A release record older than the freeze belongs to an earlier one and does not stop the rehydration; one that cannot
+// be read withholds the bucket and caches nothing.
+func TestRestartHolds_ReleaseRecordMustBeNewerAndReadable(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	f.orch.cfg.FreezeMarkerLossHolds = true
+	w, _ := f.orch.cfg.FreezeWriter.(*freeze.Writer)
+	if err := w.RecordRelease(context.Background(), f.pair.Base, f.pair.Quote, freezeTestWindow); err != nil {
+		t.Fatalf("RecordRelease: %v", err)
+	}
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("setup: freeze did not fire")
+	}
+	d := f.stallPastMarker(t, 6*time.Minute)
+	f.restartHolding(t, freeze.DefaultUnreleasedHorizon)
+	readable := f.orch.releaseRecorder
+	f.orch.releaseRecorder = failingReleaseRecorder{}
+	f.tick(t, d)
+	if _, cached := f.orch.freezeStates[f.stateKey()]; cached {
+		t.Fatal("a state was cached while the release record could not be read")
+	}
+
+	f.orch.releaseRecorder = readable
+	f.feed(t, manipQuoteAmount, "soroswap")
+	f.advance(t, closedBucket)
+	if !f.state().Active() {
+		t.Fatal("a release record older than the freeze stopped its rehydration")
+	}
+}
+
+type failingReleaseRecorder struct{}
+
+func (failingReleaseRecorder) RecordRelease(context.Context, canonical.Asset, canonical.Asset, time.Duration) error {
+	return context.DeadlineExceeded
+}
+
+func (failingReleaseRecorder) ReleaseRecordedAt(context.Context, canonical.Asset, canonical.Asset, time.Duration) (time.Time, bool, error) {
+	return time.Time{}, false, context.DeadlineExceeded
+}
