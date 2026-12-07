@@ -1246,3 +1246,51 @@ func TestPrometheusStatusBackend_ObservationListIsCapped(t *testing.T) {
 		t.Errorf("count=%d listed=%d active=%d, want 20/16/0", got.ObservationCount, len(got.Observations), got.ActiveCount)
 	}
 }
+
+// TestPrometheusStatusBackend_ObservationWhileAnotherAlertFires pins observation_while: a ticket is an observation only while
+// the alert it names fires as an observation for the same source, and a page never is.
+func TestPrometheusStatusBackend_ObservationWhileAnotherAlertFires(t *testing.T) {
+	row := func(labels string) string {
+		return `{"metric":{"alertstate":"firing",` + labels + `},"value":[1730000000,"1"]}`
+	}
+	drift := row(`"alertname":"drift","severity":"ticket","scope":"observation","source":"aquarius","contract":"C1"`)
+	cases := []struct {
+		name                  string
+		rows                  []string
+		observations, tickets int
+		pages                 int
+	}{
+		{"same source, drift firing", []string{drift, row(`"alertname":"gap","severity":"ticket","observation_while":"drift","source":"aquarius"`)}, 2, 0, 0},
+		{"drift not firing", []string{row(`"alertname":"gap","severity":"ticket","observation_while":"drift","source":"aquarius"`)}, 0, 1, 0},
+		{"drift on another source", []string{drift, row(`"alertname":"gap","severity":"ticket","observation_while":"drift","source":"phoenix"`)}, 1, 1, 0},
+		{"one source drifting, one not", []string{
+			drift,
+			row(`"alertname":"gap","severity":"ticket","observation_while":"drift","source":"aquarius"`),
+			row(`"alertname":"gap","severity":"ticket","observation_while":"drift","source":"phoenix"`),
+		}, 1, 1, 0},
+		{"a page is never an observation", []string{drift, row(`"alertname":"gap","severity":"page","observation_while":"drift","source":"aquarius"`)}, 1, 0, 1},
+		{"named alert fires unscoped", []string{
+			row(`"alertname":"drift","severity":"ticket","source":"aquarius"`),
+			row(`"alertname":"gap","severity":"ticket","observation_while":"drift","source":"aquarius"`),
+		}, 0, 2, 0},
+		{"no source label", []string{drift, row(`"alertname":"gap","severity":"ticket","observation_while":"drift"`)}, 1, 1, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body := `{"status":"success","data":{"resultType":"vector","result":[` + strings.Join(c.rows, ",") + `]}}`
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			defer ts.Close()
+			got, err := (&PrometheusStatusBackend{URL: ts.URL}).Incidents(context.Background())
+			if err != nil {
+				t.Fatalf("Incidents: %v", err)
+			}
+			if got.ObservationCount != c.observations || got.TicketCount != c.tickets || got.PageCount != c.pages {
+				t.Errorf("observations=%d tickets=%d pages=%d, want %d/%d/%d", got.ObservationCount, got.TicketCount, got.PageCount,
+					c.observations, c.tickets, c.pages)
+			}
+		})
+	}
+}

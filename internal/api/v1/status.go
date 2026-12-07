@@ -350,9 +350,10 @@ func (p *PrometheusStatusBackend) Incidents(ctx context.Context) (StatusIncident
 	const maxActive = 16
 	// An alertname is an observation only when EVERY firing series of it is one, so a page (or any incident) sharing the name is
 	// counted from its own series and cannot be folded into the observation.
+	observed := observedSources(res)
 	incident := make(map[string]bool, len(res))
 	for _, sample := range res {
-		if name, _ := sample.Labels["alertname"].(string); !isObservation(sample) {
+		if name, _ := sample.Labels["alertname"].(string); !observed.covers(sample) {
 			incident[name] = true
 		}
 	}
@@ -360,7 +361,7 @@ func (p *PrometheusStatusBackend) Incidents(ctx context.Context) (StatusIncident
 	for _, sample := range res {
 		name, _ := sample.Labels["alertname"].(string)
 		severity, _ := sample.Labels["severity"].(string)
-		if name == "" || seen[name] || (incident[name] && isObservation(sample)) {
+		if name == "" || seen[name] || (incident[name] && observed.covers(sample)) {
 			continue
 		}
 		seen[name] = true
@@ -412,6 +413,33 @@ func isObservation(sample promSample) bool {
 	scope, _ := sample.Labels["scope"].(string)
 	severity, _ := sample.Labels["severity"].(string)
 	return scope == "observation" && (severity == "ticket" || severity == "informational")
+}
+
+// observedBySource is the (alertname, source) pairs firing as observations.
+type observedBySource map[[2]string]bool
+
+func observedSources(res []promSample) observedBySource {
+	out := make(observedBySource)
+	for _, sample := range res {
+		if isObservation(sample) {
+			name, _ := sample.Labels["alertname"].(string)
+			source, _ := sample.Labels["source"].(string)
+			out[[2]string{name, source}] = true
+		}
+	}
+	return out
+}
+
+// covers reports an observation: a series scoped as one, or a ticket or informational series whose rule names, in
+// observation_while, an alert that is firing as an observation for the same source.
+func (o observedBySource) covers(sample promSample) bool {
+	if isObservation(sample) {
+		return true
+	}
+	while, _ := sample.Labels["observation_while"].(string)
+	source, _ := sample.Labels["source"].(string)
+	severity, _ := sample.Labels["severity"].(string)
+	return while != "" && source != "" && (severity == "ticket" || severity == "informational") && o[[2]string{while, source}]
 }
 
 func severityRank(s string) int {

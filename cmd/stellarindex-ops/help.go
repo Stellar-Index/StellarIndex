@@ -1172,7 +1172,8 @@ Subcommands:
                           audit log is reported unaudited. -textfile
                           writes wasm_drift.prom for node_exporter.
                           Read-only; touches ClickHouse only. Exit code
-                          = drifting contracts (capped at 255). Runbook:
+                          = drifting contracts (capped at 255), or 0
+                          with -textfile once it is written. Runbook:
                           docs/operations/runbooks/wasm-drift.md.
   ch-recognition -config PATH [-from N] [-to N] [-ch-addr H:P] [-include-firehose] [-top N]
                           ADR-0033 Claim 2a recognition audit: pull every

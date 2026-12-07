@@ -101,39 +101,11 @@ groups:
       - alert: stellarindex_completeness_incomplete
         expr: |
           stellarindex_completeness_incomplete == 1
-          unless on (source) (max by (source) (stellarindex_wasm_drift) > 0)
         for: 1h
         labels:
           severity: ticket
-          team: stellarindex
-          component: completeness
-        annotations:
-          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/data-freshness.md#stellarindex_completeness_incomplete
-          summary: "Source {{ $labels.source }} failed the ADR-0033 completeness verdict"
-          description: |
-            stellarindex_completeness_incomplete{source="{{ $labels.source }}"} = 1 — the latest
-            ADR-0033 verdict for {{ $labels.source }} is complete=false. Read its `detail` first:
-
-            - "dirty window [F,T] PENDING this source's dedicated weekly compute-completeness
-              timer" means PENDING RE-VERIFICATION, not a found gap: a backfill or rebuild
-              rewrote served rows over a range too wide for the nightly pass. Do NOT re-derive.
-              Re-prove it with compute-completeness -ch -source {{ $labels.source }} -write and the
-              weekly budget (-timeout 360m; compute-completeness-sdex.service /
-              compute-completeness-sep41.service).
-            - Anything else is a real served<>lake gap: re-derive that source from the lake,
-              then re-verify with compute-completeness.
-
-            Runbook: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/data-freshness.md#stellarindex_completeness_incomplete
-
-      # Same alert while the source runs an unaudited build: the protocol changed upstream, so /v1/status reports an observation.
-      - alert: stellarindex_completeness_incomplete
-        expr: |
-          stellarindex_completeness_incomplete == 1
-          and on (source) (max by (source) (stellarindex_wasm_drift) > 0)
-        for: 1h
-        labels:
-          severity: ticket
-          scope: observation
+          # An upstream contract upgrade explains it: /v1/status reports an observation while that alert fires for the source.
+          observation_while: stellarindex_wasm_drift
           team: stellarindex
           component: completeness
         annotations:
@@ -174,43 +146,12 @@ groups:
       # The signal that inference would chase is directly observable here,
       # so infer nothing: alert on the source axis itself.
       - alert: stellarindex_source_recognition_failing
-        expr: |
-          stellarindex_recognition_ok == 0
-          unless on (source) (max by (source) (stellarindex_wasm_drift) > 0)
+        expr: stellarindex_recognition_ok == 0
         for: 1h
         labels:
           severity: ticket
-          team: stellarindex
-          component: completeness
-        annotations:
-          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/data-freshness.md#stellarindex_source_recognition_failing
-          summary: "{{ $labels.source }} emitted events none of its decoders recognise"
-          description: |
-            Source {{ $labels.source }} has an unrecognized (contract, topic) shape on a
-            contract it OWNS — an event we are silently dropping on a protocol we claim to
-            index. Its ADR-0033 coverage verdict is capped until this is resolved.
-
-            Two usual causes: the protocol upgraded its contract in place and changed an
-            event shape (Soroban contracts can update_contract without changing address —
-            see docs/architecture/ingest-pipeline.md#contract-schema-evolution), or a new event kind shipped
-            that the decoder has no arm for.
-
-            Run `stellarindex-ops ch-recognition -config /etc/stellarindex.toml -top 60` and
-            look for shapes whose contract_id belongs to this source's registry.
-
-            NOT to be confused with stellarindex_recognition_unattributed_shapes, which
-            counts shapes on contracts nobody owns (foreign protocols). That number is large,
-            always growing, and inert.
-
-      # Same alert while the source runs an unaudited build: the protocol changed upstream, so /v1/status reports an observation.
-      - alert: stellarindex_source_recognition_failing
-        expr: |
-          stellarindex_recognition_ok == 0
-          and on (source) (max by (source) (stellarindex_wasm_drift) > 0)
-        for: 1h
-        labels:
-          severity: ticket
-          scope: observation
+          # An upstream contract upgrade explains it: /v1/status reports an observation while that alert fires for the source.
+          observation_while: stellarindex_wasm_drift
           team: stellarindex
           component: completeness
         annotations:

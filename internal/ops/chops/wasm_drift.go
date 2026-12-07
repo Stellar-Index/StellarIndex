@@ -109,14 +109,19 @@ func wasmDrift(args []string) error {
 	}
 	printWasmDriftReport(rep, tip)
 
-	if *textfile != "" {
-		if err := writeAtomic(*textfile, renderWasmDriftProm(rep, time.Now())); err != nil {
-			return fmt.Errorf("wasm-drift: write textfile: %w", err)
-		}
-		// The metric carries the drift; a completed run is not a failed unit.
-		return nil
+	return finishWasmDrift(rep, *textfile, time.Now())
+}
+
+// finishWasmDrift reports the run: with a textfile the metric carries the drift and a completed run succeeds, so a drift does
+// not fail the timer's unit; without one the exit code is the drifting count.
+func finishWasmDrift(rep wasmDriftReport, textfile string, now time.Time) error {
+	if textfile == "" {
+		return wasmDriftExit(rep.drifting())
 	}
-	return wasmDriftExit(rep.drifting())
+	if err := writeAtomic(textfile, renderWasmDriftProm(rep, now)); err != nil {
+		return fmt.Errorf("wasm-drift: write textfile: %w", err)
+	}
+	return nil
 }
 
 // wasmDriftExit maps the drifting-contract count to the process exit code.
