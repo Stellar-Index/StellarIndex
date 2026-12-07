@@ -659,6 +659,15 @@ Subcommands:
                           checkpointed per -from/-to pair, and -resume
                           (default true) resumes only a run of the same
                           range.
+  trade-pair-days-build -config PATH [-write]
+                          Fill trade_pair_days (migration 0249) for trades
+                          stored before its trigger existed, then write the
+                          built marker. Reads trades one chunk at a time,
+                          newest first, and writes only trade_pair_days.
+                          Refuses to run without the trigger. A re-run
+                          records nothing already covered; an interrupted
+                          run marks nothing and is run again from the start.
+                          Run it under run-heavy-job.sh.
   tag-tx-index -config PATH -from RFC3339 -to RFC3339 [-window DUR] [-ch-addr H:P] [-chunks] [-write]
                           Back-tag trades.tx_index (intra-ledger apply
                           order, migration 0196) for every on-chain trade

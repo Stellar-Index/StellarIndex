@@ -297,3 +297,101 @@ func TestTradePairDays_ChunksOlderThanTheMigrationGetTheTrigger(t *testing.T) {
 	}
 	wantPairDays(t, ctx, db, "a trade written into a chunk older than the migration", after, day.Format("2006-01-02"))
 }
+
+// TestTradePairDays_BuildCoversTradesStoredBeforeTheTrigger: the per-chunk build records the latest day of every market
+// whose trades predate 0249, across several chunks and whichever direction it is walked, adds nothing on a second pass,
+// and leaves trigger-kept rows alone.
+func TestTradePairDays_BuildCoversTradesStoredBeforeTheTrigger(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrationsUpTo(t, dsn, 248)
+	store, err := timescale.OpenServing(ctx, dsn, 30*time.Second)
+	if err != nil {
+		t.Fatalf("OpenServing: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	day0 := time.Now().UTC().Add(-40 * 24 * time.Hour).Truncate(24 * time.Hour).Add(6 * time.Hour)
+	text := func(d time.Time) string { return d.Format("2006-01-02") }
+	// 40 markets over 5 weeks; market i last trades in week i%5, and every market also trades in week 0.
+	const markets = 40
+	pairs := make([]canonical.Pair, 0, markets)
+	var rows []canonical.Trade
+	for i := range markets {
+		p := mustPair(mustSorobanAsset(t, byte(0x80+i)), mustSorobanAsset(t, 0x7f))
+		pairs = append(pairs, p)
+		rows = append(rows, pairDayTrade(t, soroswap.SourceName, 1000+i, p, day0))
+		if last := i % 5; last > 0 {
+			rows = append(rows, pairDayTrade(t, soroswap.SourceName, 2000+i, p, day0.AddDate(0, 0, 7*last)))
+		}
+	}
+	if err := store.BatchInsertTrades(ctx, rows); err != nil {
+		t.Fatalf("BatchInsertTrades before 0249: %v", err)
+	}
+	compressAllChunks(t, ctx, db, "trades", 4)
+	if ok, err := store.TradePairDaysTriggerInstalled(ctx); err == nil && ok {
+		t.Fatal("trigger reported installed before 0249")
+	}
+	applyMigrations(t, dsn)
+	if ok, err := store.TradePairDaysTriggerInstalled(ctx); err != nil || !ok {
+		t.Fatalf("trigger installed = %t, %v after 0249", ok, err)
+	}
+
+	// A trade written after the migration is tracked by the trigger; the build must not duplicate it.
+	live := mustPair(mustSorobanAsset(t, 0x7e), mustSorobanAsset(t, 0x7f))
+	if err := store.InsertTrade(ctx, pairDayTrade(t, soroswap.SourceName, 9000, live, day0.AddDate(0, 0, 2))); err != nil {
+		t.Fatalf("InsertTrade after 0249: %v", err)
+	}
+
+	chunks, err := store.TradesChunksInRange(ctx, day0.AddDate(0, 0, -1), day0.AddDate(0, 0, 36))
+	if err != nil || len(chunks) < 4 {
+		t.Fatalf("chunks = %d, %v; want at least 4", len(chunks), err)
+	}
+	build := func(write bool) (total int64) {
+		for _, c := range chunks { // oldest first: the order that records the most rows
+			n, err := store.BuildTradePairDays(ctx, c.RangeStart, c.RangeEnd, write)
+			if err != nil {
+				t.Fatalf("BuildTradePairDays: %v", err)
+			}
+			total += n
+		}
+		return total
+	}
+	wouldRecord := build(false)
+	var stored int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM trade_pair_days`).Scan(&stored); err != nil || stored != 1 {
+		t.Fatalf("after a dry run trade_pair_days has %d rows (%v), want only the trigger's 1", stored, err)
+	}
+	if recorded := build(true); recorded == 0 || recorded > wouldRecord {
+		t.Fatalf("build recorded %d rows; the dry run counted %d", recorded, wouldRecord)
+	}
+	for i, p := range pairs {
+		got := pairDays(t, ctx, db, p.Base.String(), p.Quote.String())
+		if want := text(day0.AddDate(0, 0, 7*(i%5))); len(got) == 0 || got[0] != want {
+			t.Fatalf("market %d: latest day %v, want %s", i, got, want)
+		}
+	}
+	wantPairDays(t, ctx, db, "trigger-kept market after the build", live, text(day0.AddDate(0, 0, 2)))
+	if again := build(true); again != 0 {
+		t.Fatalf("a second build recorded %d rows, want 0", again)
+	}
+
+	var built int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM trade_pair_days_built`).Scan(&built); err != nil || built != 0 {
+		t.Fatalf("marker rows = %d (%v) before MarkTradePairDaysBuilt", built, err)
+	}
+	for range 2 {
+		if err := store.MarkTradePairDaysBuilt(ctx); err != nil {
+			t.Fatalf("MarkTradePairDaysBuilt: %v", err)
+		}
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM trade_pair_days_built`).Scan(&built); err != nil || built != 1 {
+		t.Fatalf("marker rows = %d (%v), want 1", built, err)
+	}
+}

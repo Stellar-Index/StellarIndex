@@ -26,6 +26,10 @@ func Run(args []string) error {
 	if args[0] == tradesCAGGRefreshVerb {
 		return tradesCAGGRefresh(args[1:])
 	}
+	// Reads trades and writes only the trade_pair_days lookup.
+	if args[0] == "trade-pair-days-build" {
+		return tradePairDaysBuild(args[1:])
+	}
 	return fmt.Errorf("internal/ops/chops: unknown subcommand %q", args[0])
 }
 
