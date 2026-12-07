@@ -430,6 +430,49 @@ same change in the pool and router together, and it is not a token transfer.
 This is a string, shape and six-event decode check only; the decoder was not
 re-run against a replay. The hash is in `audited_wasm.json`.
 
+## Per-hash check — pool and router upgrade, 2026-12-07
+
+Every pool and the router (`CBQDHNBF…`) were upgraded in place; the daily
+`stellarindex-ops wasm-drift` run reported 398 contracts on four builds.
+
+| hash | role | contracts | first ledger |
+| --- | --- | --- | --- |
+| `ba2e2579b70bb3bf1df0ce47908b4c490bb17a926d3836fd5fc033e598b556b5` | pool | 282 | 65,859,800 – 65,861,155 |
+| `ea1bcc8e68fded8838af05c9cac5de109f2cce30a318b706521855ca3bf3b17a` | pool (concentrated) | 64 | 65,859,800 – 65,861,155 |
+| `616d95d8dd8ffde2d9697c930fac25dee9a06aff52dfad1c9411c682c41693ea` | pool | 51 | 65,859,800 – 65,861,155 |
+| `b369fb31aea78d4bae7678405b1b46fe6349ea1b9997cf643fb23ffe72865442` | router | 1 | 65,859,800 – 65,861,155 |
+
+`first ledger` is the range of the 410 `apply_upgrade` events the 398
+contracts emitted.
+
+- Literals: the data segments of each build (`GET /v1/contracts/{id}/wasm`,
+  one contract per hash) were searched for every literal in
+  `internal/sources/aquarius/events.go`. The two standard pool builds carry
+  `trade`, `deposit_liquidity`, `withdraw_liquidity`, `update_reserves` and
+  `reserves_sync`. The concentrated build carries `trade`, both liquidity
+  topics, `update_reserves`, `pool_state`, `position_update` and `claim_fees`.
+  The router build carries `config_rewards`, `set_rewards_config`,
+  `add_pool` and `pool_gauge_switch_token`.
+- Shapes: every successful event the 398 contracts emitted from ledger
+  65,856,000 to 65,872,676 was grouped by topic and body length
+  (`stellar.contract_events`, collapsed on event identity). `trade` is 4
+  topics with a 96-byte body on all 20,780 events from 178 pools;
+  `deposit_liquidity` and `withdraw_liquidity` are 3 topics with a 96-byte
+  body; `update_reserves`, `pool_state`, `position_update`, `claim_fees`,
+  `claim_reward`, `set_rewards_config` and the kill switches keep one body
+  length each, matching the shapes above.
+- Gauges-claim switch: pools emit it as `rewards_gauge_kill_claim` (1 topic,
+  void body). All 13 such events in the lake fall in ledgers 65,856,480 –
+  65,860,283, each alone after the pool's `kill_swap`, `kill_deposit` and
+  `kill_claim`; no `kill_gauges_claim`, `unkill_gauges_claim` or
+  `rewards_gauge_unkill_claim` event exists at any ledger. The decoder
+  classifies `rewards_gauge_kill_claim` and `rewards_gauge_unkill_claim` as
+  the `kill_gauges_claim` / `unkill_gauges_claim` kinds; the unkill shape is
+  assumed void and fails loud otherwise.
+- `rewards_gauge_remove`: the literal is in the pool builds. The lake holds 3
+  such events (ledgers 64,577,873 – 64,577,883), all from two contracts
+  outside the pool registry, with a 2-address body. It is not decoded.
+
 ## Event-shape check — concentrated pools on `155a17b9…`, 2026-11-26
 
 `155a17b9929ffb1f9e84bd6ef5c00a4d613c1ab5f4ad4c502d84515250cc2907` was already
