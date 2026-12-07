@@ -748,6 +748,8 @@ const distinctPairsActivityCTEs = `
         -- Pairs with a trade in the window that carried no trade-time usd_volume: vol_24h_num leaves those out.
         -- The hourly view starts at the bucket holding the window's first minute and is materialized only to
         -- the last closed hour (5 min end_offset), so the two newest hours are read from trades.
+        -- u is joined, never probed per row: a correlated EXISTS re-ran it once per market. Its UNION
+        -- keeps (base_asset, quote_asset) unique, so the join adds no row.
         u AS (
             SELECT r.base_asset, r.quote_asset
               FROM pools_per_source_1h r
@@ -801,10 +803,9 @@ func buildDistinctPairsQuery(since time.Time, source, asset, cursor string, limi
                    COALESCE(qf.canon, raw.quote_asset) AS quote_asset,
                    raw.last_trade_at, raw.bucket_close_at, raw.count_24h,
                    raw.vol_24h_num, raw.last_price,
-                   EXISTS (SELECT 1 FROM u
-                            WHERE u.base_asset = raw.base_asset
-                              AND u.quote_asset = raw.quote_asset) AS vol_lower_bound
+                   (u.base_asset IS NOT NULL) AS vol_lower_bound
               FROM raw
+              LEFT JOIN u ON u.base_asset = raw.base_asset AND u.quote_asset = raw.quote_asset
               LEFT JOIN alias_fold bf ON bf.form = raw.base_asset
               LEFT JOIN alias_fold qf ON qf.form = raw.quote_asset
              WHERE COALESCE(bf.canon, raw.base_asset) <> COALESCE(qf.canon, raw.quote_asset)
