@@ -20,6 +20,15 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.161.1] - 2026-12-07
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+### Fixed
+
+- **aggregator:** a freeze release whose first attempt to close its `freeze_events` row failed now closes the row at the release time when it is retried, not at the retry time; a pair with several frozen windows closes at its last window's end (#4606). A retried close stores no release ledger.
+- **api:** for a market frozen in some windows only, `/v1/price` serves the held value of the shortest window that is still frozen and reports `frozen: true` with that window's `window_seconds`, instead of a value from a window that is not frozen (#4607). A market frozen because a leg of its route is frozen is still treated as frozen in every window.
+
 ## [v0.161.0] - 2026-12-07
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -69,13 +78,4 @@ Tested against Stellar protocol 30. No migrations; the schema version stays at 2
 ### Fixed
 
 - **ops:** `backfill-external -source poloniex_via_btc` can reach the XLM/USD days that have no exchange fill but share a week or month with some. `-allow-mixed-rollups` narrows the mixed-bucket check to the run's own days; the week and month bars at those edges then combine both kinds and name both in `sources`. The source's first span runs from 2014-08-11 to 2017-02-14. A day that holds exchange fills is still refused.
-
-## [v0.160.1] - 2026-12-03
-
-Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **explorer:** the candle chart's All window asks for the API's bar ceiling instead of a fixed five-year span, so a pair with older history draws from its first bar. XLM/USD drew from late 2021 although `/v1/ohlc` serves it from 2014.
-- **ops:** `backfill-external -source poloniex_via_btc` also accepts a window inside 2017-08-23 to 2018-02-16, the months Kraken's XLM/USD market was closed, so the derived daily series can fill that hole. A window that bridges the two spans or touches a day with Kraken fills is still refused.
 
