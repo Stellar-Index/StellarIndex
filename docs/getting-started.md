@@ -61,7 +61,7 @@ for exactly which surfaces set which:
 | `triangulated` | The price was derived through a cross-rate route or a stablecoin-peg constituent rather than a single direct market ([ADR-0026](adr/0026-stablecoin-fiat-proxy-late-binding.md)); set by `/v1/price`, `/v1/price/at`, `/v1/ohlc`, `/v1/chart` |
 | `divergence_warning` | Anomaly detection or cross-reference observed a meaningful divergence; treat with caution |
 | `divergence_checked` | Whether the cross-reference check reached a verdict at all. When this is `false`, `divergence_warning: false` means **blind**, not "the sources agree" (CS-087) |
-| `frozen` | Anomaly detection refused to publish the new bucket; this response carries the last-known-good value held for the freeze ([ADR-0019](adr/0019-anomaly-response-and-confidence-scoring.md)); other routes can still quote the market, see [Frozen markets and other pricing routes](#frozen-markets-and-other-pricing-routes) |
+| `frozen` | Anomaly detection refused to publish the new bucket; this response carries the value held for the market, normally its last-known-good value ([ADR-0019](adr/0019-anomaly-response-and-confidence-scoring.md)); other routes can still quote the market and a per-window freeze can carry a current value, see [Frozen markets and other pricing routes](#frozen-markets-and-other-pricing-routes) |
 | `single_source` | Only one source contributed; combined with `frozen` this is the manipulation signature |
 | `outside_coverage` | The empty answer is a coverage statement, not a market one: the requested range ends at or before the envelope's `coverage_from`, so every instant asked for predates the history this deployment holds for the pair. Set by `/v1/ohlc`, `/v1/history`, `/v1/chart` and (as a problem-body extension member on its 404) `/v1/price/at` |
 
@@ -78,7 +78,8 @@ does. Absent means unknown — never "from the beginning of time".
 
 A freeze applies to one market (one asset priced in one quote) on the
 endpoints that publish its reference price. It is not a halt on the
-asset: other routes keep quoting it. The price routes are grouped below.
+asset: other routes keep quoting it. The main price routes are grouped
+below; a route not named here should be assumed not to apply the freeze.
 
 **Where a freeze applies.** `/v1/price`, `/v1/price/batch`,
 `/v1/oracle/lastprice`, `/v1/oracle/x_last_price`, `/v1/oracle/prices`
@@ -86,7 +87,9 @@ and `/v1/price/stream`. They serve the value held for the freeze with
 `flags.frozen: true`, or nothing (503 `price-unavailable`, an omitted
 batch row, a `price_frozen` stream event with no value). They never
 serve the refused bucket. Where a listing gate also refuses the held
-value, `/v1/price` answers 404 `price-withheld` instead of 503.
+value (listing, scam-issuer or source-exclusion gate), these endpoints
+answer 404 `price-withheld` instead of 503. Price-alert webhooks
+(`price.alert`) skip a frozen market for as long as it is held.
 `/v1/oracle/board` reads its own price through `/v1/price`, so it shows
 the held value, marked `stale`; it does not carry `frozen`.
 
@@ -94,7 +97,7 @@ the held value, marked `stale`; it does not carry `frozen`.
 
 | Route | What it returns while the market is frozen |
 |---|---|
-| `/v1/price/tip`, `/v1/observations` and their streams | The live rolling value and each source's latest trade. These surfaces report what is trading now and carry no `frozen` flag ([ADR-0018](adr/0018-api-consistency-surfaces.md)). |
+| `/v1/price/tip`, `/v1/observations` and their streams | The live rolling value and each source's latest trade, with no `frozen` flag ([ADR-0018](adr/0018-api-consistency-surfaces.md)). When the tip's rolling window holds no trades it falls back to the newest closed bucket and then to the aggregated value, which during a freeze is the held value: `window_seconds: 0` and an old `observed_at` mark that case. |
 | `/v1/assets`, `/v1/assets/{id}` price columns, and USD values built on the listing price (lending `price_usd` and the values derived from it) | The asset's listing price and change, which do not apply the freeze. |
 | `/v1/history`, `/v1/chart`, `/v1/ohlc`, `/v1/vwap`, `/v1/twap`, `/v1/price/at`, `/v1/price/changes` | What traded, including buckets the reference endpoints refused to publish. Points carry no per-bucket freeze marker. `/v1/anomalies` returns the most recent freezes across all markets (100 by default, 500 at most, no market filter) with start, end and held value; it is not a complete history of freezes. |
 | The same asset in a quote with its own traded market (for example `asset/XLM` while `asset/USD` is frozen) | That market's own price. Each market has its own freeze state. |
