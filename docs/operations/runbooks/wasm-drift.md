@@ -13,7 +13,7 @@ WASM hash drift.
 
 P3 (`severity: ticket`). Rules: `configs/prometheus/rules.r1/storage.yml` (twin `deploy/monitoring/rules/storage.yml`). Impact: a gated contract upgraded in place to bytes nobody has read; its events may decode wrong and a replay over its ledgers is not backed by an audit. ~30 min per new hash.
 
-`stellarindex-ops wasm-drift -config PATH [-source NAME] [-textfile PATH]` reads ClickHouse, and `-config` for the oracle contracts. For each source that is factory-gated (`pipeline.GatedSourceNames()`) or `BackfillPerWASM` in `internal/sources/external/registry.go`, with entries in `internal/wasmaudit/audited_wasm.json`, it resolves the contract set the replay gate uses (`wasmaudit.ContractSet`: curated set, factories, announced children, in-code contracts, configured oracle contracts), reads every contract's current WASM hash (`stellar.contract_instance_changes`, falling back to `ledger_entries_current`; same hop as `GET /v1/contracts/{id}/wasm`), and compares with the manifest. A source that resolves no contracts fails the run. Exit code = drifting contracts (capped at 255). An erroring run (lake down, factory walk finds no children) writes no textfile.
+`stellarindex-ops wasm-drift -config PATH [-source NAME] [-textfile PATH]` reads ClickHouse, and `-config` for the oracle contracts. For each source that is factory-gated (`pipeline.GatedSourceNames()`) or `BackfillPerWASM` in `internal/sources/external/registry.go`, with entries in `internal/wasmaudit/audited_wasm.json`, it resolves the contract set the replay gate uses (`wasmaudit.ContractSet`: curated set, factories, announced children, in-code contracts, configured oracle contracts), reads every contract's current WASM hash (`stellar.contract_instance_changes`, falling back to `ledger_entries_current`; same hop as `GET /v1/contracts/{id}/wasm`), and compares with the manifest. A source that resolves no contracts fails the run. Exit code without `-textfile` = drifting contracts (capped at 255). An erroring run (lake down, factory walk finds no children) writes no textfile.
 
 | Verdict | Metric |
 | --- | --- |
@@ -22,6 +22,8 @@ P3 (`severity: ticket`). Rules: `configs/prometheus/rules.r1/storage.yml` (twin 
 | source has no audit log (not checked) | `stellarindex_wasm_drift_source_unaudited{source} 1` |
 
 ## `stellarindex_wasm_drift` — a contract runs an unaudited hash
+
+The protocol upgraded its contract, so the rule carries `scope: observation` and `/v1/status` reports it as an observation. It still delivers as a ticket. If the new build emits an event no decoder matches, `stellarindex_source_recognition_failing` and `stellarindex_completeness_incomplete` fire for the source as incidents until the decoder ships: those are events this service is dropping. The timer's run exits 0 on drift; run the command without `-textfile` for an exit code equal to the drifting count.
 
 1. Take `wasm_hash` from the alert (or the `DRIFT` lines). Fetch the bytes: `GET /v1/contracts/{contract}/wasm`, or `stellar.ledger_entries_current` with `entry_type = 'contract_code'` keyed on the hash.
 2. String-check them against the decoder's literals ([protocol-epochs.md §Method](../wasm-audits/protocol-epochs.md#method)): byte-search every topic and field name `internal/sources/<source>/{events,decode}.go` watches for the contract's role.

@@ -63,8 +63,8 @@ func (r wasmDriftReport) drifting() int {
 }
 
 // wasmDrift is the `wasm-drift` subcommand: every contract of a gated or per-WASM source with an audit log must run a hash that log string-checked, as
-// contracts upgrade in place. Usage: wasm-drift [-config PATH] [-ch-addr H:P] [-source NAME] [-textfile PATH]. Read-only; exit code =
-// drifting contracts (capped 255).
+// contracts upgrade in place. Usage: wasm-drift [-config PATH] [-ch-addr H:P] [-source NAME] [-textfile PATH]. Read-only; without -textfile the exit
+// code is the number of drifting contracts (capped 255).
 func wasmDrift(args []string) error {
 	fs := flag.NewFlagSet("wasm-drift", flag.ContinueOnError)
 	cfgPath := fs.String("config", "/etc/stellarindex.toml", "path to stellarindex.toml — the oracle contracts, and the default -ch-addr")
@@ -109,12 +109,19 @@ func wasmDrift(args []string) error {
 	}
 	printWasmDriftReport(rep, tip)
 
-	if *textfile != "" {
-		if err := writeAtomic(*textfile, renderWasmDriftProm(rep, time.Now())); err != nil {
-			return fmt.Errorf("wasm-drift: write textfile: %w", err)
-		}
+	return finishWasmDrift(rep, *textfile, time.Now())
+}
+
+// finishWasmDrift reports the run: with a textfile the metric carries the drift and a completed run succeeds, so a drift does
+// not fail the timer's unit; without one the exit code is the drifting count.
+func finishWasmDrift(rep wasmDriftReport, textfile string, now time.Time) error {
+	if textfile == "" {
+		return wasmDriftExit(rep.drifting())
 	}
-	return wasmDriftExit(rep.drifting())
+	if err := writeAtomic(textfile, renderWasmDriftProm(rep, now)); err != nil {
+		return fmt.Errorf("wasm-drift: write textfile: %w", err)
+	}
+	return nil
 }
 
 // wasmDriftExit maps the drifting-contract count to the process exit code.

@@ -383,3 +383,23 @@ func TestAuditedWasmManifestCoversEveryGatedSource(t *testing.T) {
 		}
 	}
 }
+
+// With a textfile the metric carries the drift and the run succeeds; without one the exit code is the drifting count.
+func TestFinishWasmDrift(t *testing.T) {
+	rep := wasmDriftReport{rows: []wasmDriftRow{{source: "aquarius", contract: "C1", verdict: wasmDriftDrift}}}
+	textfile := filepath.Join(t.TempDir(), "wasm_drift.prom")
+	if err := finishWasmDrift(rep, textfile, time.Unix(1_700_000_000, 0)); err != nil {
+		t.Fatalf("with a textfile: %v, want nil", err)
+	}
+	body, err := os.ReadFile(textfile)
+	if err != nil || !strings.Contains(string(body), `source="aquarius"`) {
+		t.Fatalf("textfile = %q (err %v), want the drifting contract's series", body, err)
+	}
+	var ec *opsutil.ExitCodeError
+	if err := finishWasmDrift(rep, "", time.Unix(1_700_000_000, 0)); !errors.As(err, &ec) || ec.Code != 1 {
+		t.Errorf("without a textfile: %v, want exit 1", err)
+	}
+	if err := finishWasmDrift(rep, filepath.Join(t.TempDir(), "missing", "x.prom"), time.Now()); err == nil {
+		t.Error("an unwritable textfile returned nil")
+	}
+}
