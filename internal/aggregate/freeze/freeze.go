@@ -769,8 +769,9 @@ func DurableLadderLive(st State, grace time.Duration, now time.Time) bool {
 // FinishRelease re-applies the durable half of window's automatic release and returns the store error the release path
 // only logs. It retires window's durable ladder; then, unless pairHeld (the caller still has another window of the pair
 // frozen), the marker is live or another durable ladder holds the pair, it retires the pair ladder and closes the open
-// freeze row. A row already closed is the end state, not an error. Idempotent.
-func (w *Writer) FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration, pairHeld bool) error {
+// freeze row, stamped releasedAt (the release's own instant; zero means now) so a retried close does not read as a longer
+// freeze. A row already closed is the end state, not an error. Idempotent.
+func (w *Writer) FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration, pairHeld bool, releasedAt time.Time) error {
 	if w.windowLadder != nil && windowLabel(window) != "" {
 		err := w.windowLadder.SaveWindowLadder(ctx, asset, quote, window, State{})
 		if errors.Is(err, ErrNoOpenRow) {
@@ -800,12 +801,19 @@ func (w *Writer) FinishRelease(ctx context.Context, asset, quote canonical.Asset
 			return fmt.Errorf("freeze: retire durable ladder: %w", err)
 		}
 	}
-	closer, ok := w.sink.(Recoverer)
-	if !ok {
-		return nil
-	}
-	if err := closer.MarkRecovered(ctx, asset, quote, ReleasedBySystemRecovery); err != nil && !errors.Is(err, ErrNoOpenRow) {
+	if err := w.closeRowAt(ctx, asset, quote, releasedAt); err != nil && !errors.Is(err, ErrNoOpenRow) {
 		return fmt.Errorf("freeze: close released row: %w", err)
+	}
+	return nil
+}
+
+// closeRowAt closes the pair's open row as a system recovery, at releasedAt when the sink can record one.
+func (w *Writer) closeRowAt(ctx context.Context, asset, quote canonical.Asset, releasedAt time.Time) error {
+	if timed, ok := w.sink.(TimedRecoverer); ok && !releasedAt.IsZero() {
+		return timed.MarkRecoveredAt(ctx, asset, quote, ReleasedBySystemRecovery, releasedAt)
+	}
+	if closer, ok := w.sink.(Recoverer); ok {
+		return closer.MarkRecovered(ctx, asset, quote, ReleasedBySystemRecovery)
 	}
 	return nil
 }

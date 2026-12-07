@@ -523,17 +523,40 @@ func (s *FreezeEventSink) MarkRecovered(ctx context.Context, asset, quote canoni
 		return fmt.Errorf("timescale: MarkRecovered %s/%s: released_by %q must be \"operator:<actor>\" or \"system:<worker>\"",
 			asset.String(), quote.String(), releasedBy)
 	}
-	now := s.clock().UTC()
-	// 0 is "ledger unknown" (no provider, or its cursor read failed) and is stored as NULL: a literal 0 breaks the
-	// recovered_at_ledger >= frozen_at_ledger CHECK and the release would never land.
+	return s.markRecoveredAt(ctx, asset, quote, releasedBy, time.Time{})
+}
+
+var _ freeze.TimedRecoverer = (*FreezeEventSink)(nil)
+
+// MarkRecoveredAt is [FreezeEventSink.MarkRecovered] for a close that lands after the freeze ended: recovered_at is `at`
+// (never before the row's frozen_at) and the ledger is left NULL, the current one being later than the release.
+func (s *FreezeEventSink) MarkRecoveredAt(ctx context.Context, asset, quote canonical.Asset, releasedBy string, at time.Time) error {
+	if !validReleasedBy(releasedBy) {
+		return fmt.Errorf("timescale: MarkRecoveredAt %s/%s: released_by %q must be \"operator:<actor>\" or \"system:<worker>\"",
+			asset.String(), quote.String(), releasedBy)
+	}
+	if at.IsZero() {
+		return fmt.Errorf("timescale: MarkRecoveredAt %s/%s: no release time", asset.String(), quote.String())
+	}
+	return s.markRecoveredAt(ctx, asset, quote, releasedBy, at)
+}
+
+// markRecoveredAt closes the open row; a zero `at` means now, with the current ledger.
+func (s *FreezeEventSink) markRecoveredAt(ctx context.Context, asset, quote canonical.Asset, releasedBy string, at time.Time) error {
+	// 0 is "ledger unknown" (no provider, its cursor read failed, or a past release time) and is stored as NULL: a
+	// literal 0 breaks the recovered_at_ledger >= frozen_at_ledger CHECK and the release would never land.
 	var ledger uint32
-	if s.getLedger != nil {
-		ledger = s.getLedger.LatestLedger()
+	now := at.UTC()
+	if at.IsZero() {
+		now = s.clock().UTC()
+		if s.getLedger != nil {
+			ledger = s.getLedger.LatestLedger()
+		}
 	}
 
 	const q = `
 		UPDATE freeze_events
-		   SET recovered_at        = $3,
+		   SET recovered_at        = GREATEST($3::timestamptz, frozen_at),
 		       recovered_at_ledger = NULLIF($4::bigint, 0),
 		       released_by         = $5
 		 WHERE asset_id = $1 AND quote_id = $2 AND recovered_at IS NULL
