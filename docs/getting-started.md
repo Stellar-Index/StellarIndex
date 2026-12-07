@@ -120,6 +120,9 @@ hour, 24 hours) and `/v1/price` reports `frozen` per market. After the
 `/v1/price` reports `frozen: true` with the value held for the
 shortest window that is still frozen (`window_seconds: 3600` or
 `86400`, and the `observed_at` of that held value).
+A market frozen because a leg of its route is frozen is treated as
+frozen in every window, so it can still report `frozen: true` with its
+current 5-minute value.
 `/v1/price/stream` reports the 5-minute, 1-hour and 24-hour windows
 separately; its 60-second series follows the market-level state.
 

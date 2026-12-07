@@ -93,14 +93,6 @@ type FreezeOverrideReader interface {
 	OverrideRecorded(ctx context.Context, asset, quote canonical.Asset) (bool, error)
 }
 
-// InheritedFreezeMarker is the optional half of [FreezeMarker] that names the window an inherited freeze holds, so a
-// reader can tell it from the pair's other windows.
-type InheritedFreezeMarker interface {
-	MarkInherited(ctx context.Context, asset, quote canonical.Asset, window time.Duration, frozenValue string, decision anomaly.Decision) error
-	// RetireInherited drops the window's inherited freeze once the target stops inheriting it.
-	RetireInherited(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error
-}
-
 // FreezeReleaseFinisher re-applies the durable half of an automatic release: it retires the window's durable ladder and,
 // once nothing holds the pair, closes its open freeze row as of releasedAt. Idempotent; optional like [FreezeOverrideReader].
 type FreezeReleaseFinisher interface {
@@ -466,10 +458,6 @@ type Orchestrator struct {
 	// finished at the end of each tick until they land or the window freezes again. Lock-free as freezeStates.
 	pendingReleases map[string]pendingRelease
 	releaseFinisher FreezeReleaseFinisher
-	// inheritedFreezes is, per target and window, the tick that last marked a freeze inherited from a leg; a later tick
-	// that does not inherit retires it from the marker. Every target starts in it at the zero time: a marker left by
-	// the previous process may name a window this one never marked.
-	inheritedFreezes map[string]time.Time
 
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
 	// In-memory only, so a restart falls back to the stricter upper gate; same invariant as prevVWAPs.
@@ -537,16 +525,10 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		markerUnwritten:   make(map[string]struct{}),
 		freezePairs:       make(map[string]canonical.Pair),
 		pendingReleases:   make(map[string]pendingRelease),
-		inheritedFreezes:  make(map[string]time.Time),
 		bootstrapReleased: make(map[string]bool, len(cfg.Pairs)),
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		refreshOrder:      refreshOrder(cfg),
 		clock:             time.Now,
-	}
-	for _, chain := range cfg.Triangulations {
-		for _, window := range cfg.Windows {
-			o.inheritedFreezes[chain.Target.String()+":"+window.String()] = time.Time{}
-		}
 	}
 	// A window-aware writer lets each window rehydrate ITS OWN freeze on a cold key, not a sibling's.
 	if windowed, ok := cfg.FreezeWriter.(WindowedFreezeMarker); ok {

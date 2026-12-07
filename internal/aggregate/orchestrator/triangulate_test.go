@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math/big"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -490,125 +489,6 @@ func TestTriangulate_InheritedFreeze_StreamCarriesAMarker(t *testing.T) {
 			t.Errorf("marker %d frozenSince = %s, want absent (the leg's freeze bucket is not the target's)",
 				i, got[i].frozenSince)
 		}
-	}
-}
-
-// A target that inherits its leg's freeze writes a marker naming the inheriting window, so a reader serves that
-// window's held value and not another window's current one.
-func TestTriangulate_InheritedFreeze_MarkerNamesTheWindow(t *testing.T) {
-	leg1 := xlmUsdtPair(t)
-	leg2 := mkPair(t, "crypto", "USDT", "fiat", "EUR")
-	target := mkPair(t, "crypto", "XLM", "fiat", "EUR")
-	window := 5 * time.Minute
-	cache, _ := newTestRedis(t)
-	writer, err := freeze.NewWriter(cache, 0)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	o := New(nil, cache, Config{
-		Pairs:          []canonical.Pair{leg1},
-		Windows:        []time.Duration{window},
-		Anomaly:        newAnomalyChecker(t, leg1),
-		FreezeWriter:   writer,
-		Triangulations: []TriangulationChain{{Target: target, Legs: []canonical.Pair{leg1, leg2}}},
-	})
-	ctx := context.Background()
-	t0 := time.Now().UTC().Truncate(closedBucket).Add(10 * time.Second)
-	cache.Set(ctx, cachekeys.VWAP(leg1.Base, leg1.Quote, window).String(), "1.000000000000", time.Hour)
-	cache.Set(ctx, cachekeys.VWAP(leg2.Base, leg2.Quote, window).String(), "0.900000000000", time.Hour)
-	o.prevVWAPs[leg1.String()+":"+window.String()] = big.NewRat(1, 1)
-	o.store = &mockStore{trades: []canonical.Trade{
-		buildTrade(t, big.NewInt(100_000_000), big.NewInt(210_000_000), t0.Add(-30*time.Second)),
-	}}
-	o.clock = func() time.Time { return t0 }
-	if err := o.Tick(ctx); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
-
-	looker, _ := freeze.NewLooker(cache)
-	frozen, windows, err := looker.FrozenWindows(ctx, target.Base, target.Quote)
-	if err != nil || !frozen || !slices.Equal(windows, []time.Duration{window}) {
-		t.Errorf("target FrozenWindows = (%v, %v, %v), want (true, [%s], nil)", frozen, windows, err, window)
-	}
-}
-
-// The first tick that does not inherit a window's freeze retires it from the marker; the inheriting tick itself and a
-// tick whose legs could not be read leave it.
-func TestTriangulate_InheritedFreeze_RetiredWhenNoLongerInherited(t *testing.T) {
-	target := mkPair(t, "crypto", "XLM", "fiat", "EUR")
-	short, long := 5*time.Minute, time.Hour
-	cache, _ := newTestRedis(t)
-	writer, err := freeze.NewWriter(cache, 0)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	o := New(nil, cache, Config{Windows: []time.Duration{short, long}, FreezeWriter: writer})
-	ctx := context.Background()
-	looker, _ := freeze.NewLooker(cache)
-	windows := func() []time.Duration {
-		t.Helper()
-		_, got, err := looker.FrozenWindows(ctx, target.Base, target.Quote)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	tick := time.Now().UTC()
-	for _, w := range []time.Duration{short, long} {
-		if err := writer.MarkInherited(ctx, target.Base, target.Quote, w, "0.9", anomaly.Decision{Action: anomaly.ActionFreeze}); err != nil {
-			t.Fatalf("MarkInherited: %v", err)
-		}
-		o.inheritedFreezes[target.String()+":"+w.String()] = tick
-	}
-
-	o.retireInheritedFreeze(ctx, target, short, tick, false)
-	if got := windows(); !slices.Equal(got, []time.Duration{short, long}) {
-		t.Fatalf("the inheriting tick retired its own mark: %v", got)
-	}
-	next := tick.Add(5 * time.Second)
-	o.retireInheritedFreeze(ctx, target, short, next, true)
-	if got := windows(); !slices.Equal(got, []time.Duration{short, long}) {
-		t.Fatalf("a tick that could not read the legs retired the mark: %v", got)
-	}
-	o.retireInheritedFreeze(ctx, target, short, next, false)
-	if got := windows(); !slices.Equal(got, []time.Duration{long}) {
-		t.Errorf("windows after the 5m window stopped inheriting = %v, want [%s]", got, long)
-	}
-	if _, kept := o.inheritedFreezes[target.String()+":"+short.String()]; kept {
-		t.Error("the retired window is still tracked")
-	}
-}
-
-// A marker left by the previous process may name an inherited window this process never marked: its first decided tick
-// that does not inherit the window retires it.
-func TestTriangulate_InheritedFreeze_RetiredAfterARestart(t *testing.T) {
-	leg1 := xlmUsdtPair(t)
-	leg2 := mkPair(t, "crypto", "USDT", "fiat", "EUR")
-	target := mkPair(t, "crypto", "XLM", "fiat", "EUR")
-	short, long := 5*time.Minute, time.Hour
-	cache, _ := newTestRedis(t)
-	writer, err := freeze.NewWriter(cache, 0)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	ctx := context.Background()
-	for _, w := range []time.Duration{short, long} {
-		if err := writer.MarkInherited(ctx, target.Base, target.Quote, w, "0.9", anomaly.Decision{Action: anomaly.ActionFreeze}); err != nil {
-			t.Fatalf("MarkInherited: %v", err)
-		}
-	}
-	o := New(nil, cache, Config{
-		Windows:        []time.Duration{short, long},
-		FreezeWriter:   writer,
-		Triangulations: []TriangulationChain{{Target: target, Legs: []canonical.Pair{leg1, leg2}}},
-	})
-
-	o.retireInheritedFreeze(ctx, target, short, time.Now().UTC(), false)
-
-	looker, _ := freeze.NewLooker(cache)
-	_, got, err := looker.FrozenWindows(ctx, target.Base, target.Quote)
-	if err != nil || !slices.Equal(got, []time.Duration{long}) {
-		t.Errorf("windows after the restarted process's first tick = (%v, %v), want [%s]", got, err, long)
 	}
 }
 
