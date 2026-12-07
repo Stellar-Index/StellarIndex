@@ -263,3 +263,37 @@ func TestTradePairDays_UpdateRollbackAndConcurrency(t *testing.T) {
 		}
 	}
 }
+
+// TestTradePairDays_ChunksOlderThanTheMigrationGetTheTrigger: a chunk that existed, and was compressed, before 0249 records
+// the days of trades written into it afterwards.
+func TestTradePairDays_ChunksOlderThanTheMigrationGetTheTrigger(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrationsUpTo(t, dsn, 248)
+	store, err := timescale.OpenServing(ctx, dsn, 30*time.Second)
+	if err != nil {
+		t.Fatalf("OpenServing: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	day := time.Now().UTC().Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour).Add(6 * time.Hour)
+	before := mustPair(mustSorobanAsset(t, 0x71), mustSorobanAsset(t, 0x72))
+	if err := store.InsertTrade(ctx, pairDayTrade(t, soroswap.SourceName, 1, before, day)); err != nil {
+		t.Fatalf("InsertTrade before 0249: %v", err)
+	}
+	compressAllChunks(t, ctx, db, "trades", 1)
+	applyMigrations(t, dsn)
+
+	wantPairDays(t, ctx, db, "a trade stored before the migration", before)
+	after := mustPair(mustSorobanAsset(t, 0x73), mustSorobanAsset(t, 0x74))
+	if err := store.InsertTrade(ctx, pairDayTrade(t, soroswap.SourceName, 2, after, day.Add(time.Hour))); err != nil {
+		t.Fatalf("InsertTrade into the older chunk: %v", err)
+	}
+	wantPairDays(t, ctx, db, "a trade written into a chunk older than the migration", after, day.Format("2006-01-02"))
+}

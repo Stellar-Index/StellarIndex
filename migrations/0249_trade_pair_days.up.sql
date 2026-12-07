@@ -6,9 +6,22 @@
 -- before it reads a row, and a batch of them misses the latency
 -- objective.
 --
--- trade_pair_days records the UTC days on which a (base_asset,
--- quote_asset) market traded, so a reader can skip the walk for a
--- market with no day in the bound, or bound it at the latest day.
+-- trade_pair_days holds, for each stored (base_asset, quote_asset), a
+-- row at or after the UTC day of every trade. Only the latest day is
+-- meaningful: a trade older than a recorded day adds nothing, so the
+-- table is NOT the set of days a market traded and cannot answer a
+-- window with an upper end ("any trade between X and Y"). It answers
+-- "no trade at or after X" (no row at or after X), which lets a reader
+-- whose window ends now skip the walk, and it gives a latest day to
+-- start the walk from. A future-dated trade raises the latest day past
+-- real trades, so a reader that starts from it must fall back to the
+-- full walk when it finds nothing.
+--
+-- Rows are keyed on the stored strings and the stored direction. One
+-- market is stored as both (A, B) and (B, A), and an asset under each
+-- of its aliases, so a reader must check both directions and every
+-- alias, as the trades reads do. There is no source column: the latest
+-- day says nothing about any one source's latest trade.
 --
 -- The table is append-only and has NO unique key, on purpose. The
 -- trigger checks for a row at or after the trade's day and inserts one
