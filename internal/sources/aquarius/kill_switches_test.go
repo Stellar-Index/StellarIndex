@@ -73,6 +73,7 @@ func TestMatches_killSwitchPoolGated(t *testing.T) {
 		TopicSymbolKillSwap, TopicSymbolUnkillSwap,
 		TopicSymbolKillClaim, TopicSymbolUnkillClaim,
 		TopicSymbolKillGaugesClaim, TopicSymbolUnkillGaugesClaim,
+		TopicSymbolRewardsGaugeKillClaim, TopicSymbolRewardsGaugeUnkillClaim,
 	} {
 		if !d.Matches(events.Event{ContractID: pool, Topic: []string{topic}}) {
 			t.Errorf("kill topic %s from registered pool: Matches=false, want true", topic)

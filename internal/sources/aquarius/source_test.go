@@ -37,6 +37,8 @@ func TestClassify(t *testing.T) {
 		{"unkill_claim", []string{TopicSymbolUnkillClaim}, EventUnkillClaim},
 		{"kill_gauges_claim", []string{TopicSymbolKillGaugesClaim}, EventKillGaugesClaim},
 		{"unkill_gauges_claim", []string{TopicSymbolUnkillGaugesClaim}, EventUnkillGaugesClaim},
+		{"rewards_gauge_kill_claim", []string{TopicSymbolRewardsGaugeKillClaim}, EventKillGaugesClaim},
+		{"rewards_gauge_unkill_claim", []string{TopicSymbolRewardsGaugeUnkillClaim}, EventUnkillGaugesClaim},
 		{"pool_state", []string{TopicSymbolPoolState}, EventPoolState},
 		{"claim_reward", []string{TopicSymbolClaimReward}, EventClaimReward},
 		{"set_rewards_config", []string{TopicSymbolSetRewardsConfig}, EventSetRewardsConfig},

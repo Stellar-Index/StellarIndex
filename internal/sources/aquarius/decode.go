@@ -30,6 +30,8 @@ var kindByTopicSymbol = map[string]string{
 	TopicSymbolUnkillClaim:                EventUnkillClaim,
 	TopicSymbolKillGaugesClaim:            EventKillGaugesClaim,
 	TopicSymbolUnkillGaugesClaim:          EventUnkillGaugesClaim,
+	TopicSymbolRewardsGaugeKillClaim:      EventKillGaugesClaim,
+	TopicSymbolRewardsGaugeUnkillClaim:    EventUnkillGaugesClaim,
 	TopicSymbolPoolState:                  EventPoolState,
 	TopicSymbolClaimReward:                EventClaimReward,
 	TopicSymbolSetRewardsConfig:           EventSetRewardsConfig,

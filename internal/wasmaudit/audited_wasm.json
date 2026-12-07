@@ -1108,6 +1108,38 @@
     "audited": "2026-11-26",
     "doc": "docs/operations/wasm-audits/aquarius.md"
   },
+  "616d95d8dd8ffde2d9697c930fac25dee9a06aff52dfad1c9411c682c41693ea": {
+    "sources": [
+      "aquarius"
+    ],
+    "role": "pool",
+    "audited": "2026-12-07",
+    "doc": "docs/operations/wasm-audits/aquarius.md"
+  },
+  "ba2e2579b70bb3bf1df0ce47908b4c490bb17a926d3836fd5fc033e598b556b5": {
+    "sources": [
+      "aquarius"
+    ],
+    "role": "pool",
+    "audited": "2026-12-07",
+    "doc": "docs/operations/wasm-audits/aquarius.md"
+  },
+  "ea1bcc8e68fded8838af05c9cac5de109f2cce30a318b706521855ca3bf3b17a": {
+    "sources": [
+      "aquarius"
+    ],
+    "role": "pool",
+    "audited": "2026-12-07",
+    "doc": "docs/operations/wasm-audits/aquarius.md"
+  },
+  "b369fb31aea78d4bae7678405b1b46fe6349ea1b9997cf643fb23ffe72865442": {
+    "sources": [
+      "aquarius"
+    ],
+    "role": "router",
+    "audited": "2026-12-07",
+    "doc": "docs/operations/wasm-audits/aquarius.md"
+  },
   "ae3409a4090bc087b86b4e9b444d2b8017ccd97b90b069d44d005ab9f8e1468b": {
     "sources": [
       "defindex"

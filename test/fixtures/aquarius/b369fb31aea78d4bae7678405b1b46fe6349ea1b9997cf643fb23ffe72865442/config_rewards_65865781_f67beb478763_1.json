@@ -1,0 +1,15 @@
+{
+  "contract_id": "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK",
+  "wasm_hash": "b369fb31aea78d4bae7678405b1b46fe6349ea1b9997cf643fb23ffe72865442",
+  "ledger": 65865781,
+  "tx_hash": "f67beb478763c69d6707c0355760563b768bb929980b25484f38a4f45e6f0e6c",
+  "op_index": 0,
+  "event_index": 1,
+  "ledger_closed_at": "2026-12-07T04:00:57Z",
+  "topics": [
+    "AAAADwAAAA5jb25maWdfcmV3YXJkcwAA",
+    "AAAAEAAAAAEAAAACAAAAEgAAAAEBXYCbqoen8nj67TgxiToTyzhZ6BokJeLbYyJFVbtOGgAAABIAAAABJbT82FmuwvpjSEOMSJs8PBDJi20hvk/TyzDLaJU++Xc="
+  ],
+  "value": "AAAAEAAAAAEAAAADAAAAEgAAAAEAnCCSIhSPqzX32Bld4omUftsb7y1Jd6flGhHvrpKw/AAAAAkAAAAAAAAAAAAAAAAAOzhDAAAABQAAAABrFtuW",
+  "event_name": "config_rewards"
+}

@@ -1,0 +1,17 @@
+{
+  "contract_id": "CDMH535JSD224YXPET3B4SJOLXTQQ24GRSCWACGYBKSH2DKFJYWI7SUW",
+  "wasm_hash": "616d95d8dd8ffde2d9697c930fac25dee9a06aff52dfad1c9411c682c41693ea",
+  "ledger": 65861200,
+  "tx_hash": "35bafb08ab95b218acec5e6f860205cef93f6144c5dbfdc7005ad4be98750145",
+  "op_index": 0,
+  "event_index": 9,
+  "ledger_closed_at": "2026-12-06T21:34:52Z",
+  "topics": [
+    "AAAADwAAAAV0cmFkZQAAAA==",
+    "AAAAEgAAAAGFGx/Q2Vr9o0jvwjWzoCgn93nF8ZUHC9KSWjBWOe/k8w==",
+    "AAAAEgAAAAGt785ZruUpaPdgYdSUwlJbdWWfpClqZfSZ7ynlZHfklg==",
+    "AAAAEgAAAAFgM7QlDnBOMU+wZJc9GF25IsrgvScrpb/xmqxXDxKsLw=="
+  ],
+  "value": "AAAAEAAAAAEAAAADAAAACgAAAAAAAAAAAAAAAAKIOJQAAAAKAAAAAAAAAAAAAAAAAod6KwAAAAoAAAAAAAAAAAAAAAAAAKXy",
+  "event_name": "trade"
+}

@@ -1,0 +1,14 @@
+{
+  "contract_id": "CCKQASCNLYGCUYRKDFYHW5SRVUQNRPRX27YAK62CBNLEVSKIXE3CO4LI",
+  "wasm_hash": "ea1bcc8e68fded8838af05c9cac5de109f2cce30a318b706521855ca3bf3b17a",
+  "ledger": 65860283,
+  "tx_hash": "6cd5d9ef2b7b3b86b6cf485a8e71437b0be9015622da8cad0cd2d07c7334d248",
+  "op_index": 0,
+  "event_index": 7,
+  "ledger_closed_at": "2026-12-06T20:15:22Z",
+  "topics": [
+    "AAAADwAAABhyZXdhcmRzX2dhdWdlX2tpbGxfY2xhaW0="
+  ],
+  "value": "AAAAAQ==",
+  "event_name": "rewards_gauge_kill_claim"
+}
