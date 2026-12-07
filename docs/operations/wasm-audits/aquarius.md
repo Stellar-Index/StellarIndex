@@ -461,12 +461,17 @@ contracts emitted.
   body; `update_reserves`, `pool_state`, `position_update`, `claim_fees`,
   `claim_reward`, `set_rewards_config` and the kill switches keep one body
   length each, matching the shapes above.
-- New topics: the pool builds emit the gauges-claim switch as
-  `rewards_gauge_kill_claim` and `rewards_gauge_unkill_claim` (1 topic, void
-  body; 13 `rewards_gauge_kill_claim` events observed). The decoder classifies
-  both as the existing `kill_gauges_claim` / `unkill_gauges_claim` kinds. The
-  builds also carry a `rewards_gauge_remove` literal; no event with that topic
-  exists in the range, so its shape is not decoded yet.
+- Gauges-claim switch: pools emit it as `rewards_gauge_kill_claim` (1 topic,
+  void body). All 13 such events in the lake fall in ledgers 65,856,480 –
+  65,860,283, each alone after the pool's `kill_swap`, `kill_deposit` and
+  `kill_claim`; no `kill_gauges_claim`, `unkill_gauges_claim` or
+  `rewards_gauge_unkill_claim` event exists at any ledger. The decoder
+  classifies `rewards_gauge_kill_claim` and `rewards_gauge_unkill_claim` as
+  the `kill_gauges_claim` / `unkill_gauges_claim` kinds; the unkill shape is
+  assumed void and fails loud otherwise.
+- `rewards_gauge_remove`: the literal is in the pool builds. The lake holds 3
+  such events (ledgers 64,577,873 – 64,577,883), all from two contracts
+  outside the pool registry, with a 2-address body. It is not decoded.
 
 ## Event-shape check — concentrated pools on `155a17b9…`, 2026-11-26
 

@@ -44,7 +44,7 @@ const (
 	EventKillGaugesClaim   = "kill_gauges_claim"
 	EventUnkillGaugesClaim = "unkill_gauges_claim"
 
-	// Later pool WASMs emit the gauges-claim switch under these topics; they classify as the kinds above.
+	// The topics pools emit for the gauges-claim switch; they classify as the two kinds above, which no pool has emitted.
 	topicRewardsGaugeKillClaim   = "rewards_gauge_kill_claim"
 	topicRewardsGaugeUnkillClaim = "rewards_gauge_unkill_claim"
 
@@ -232,7 +232,7 @@ var (
 	TopicSymbolUnkillClaim       = scval.MustEncodeSymbol(EventUnkillClaim)
 	TopicSymbolKillGaugesClaim   = scval.MustEncodeSymbol(EventKillGaugesClaim)
 	TopicSymbolUnkillGaugesClaim = scval.MustEncodeSymbol(EventUnkillGaugesClaim)
-	// TopicSymbolRewardsGaugeKillClaim and its unkill twin are the renamed gauges-claim switch topics.
+	// TopicSymbolRewardsGaugeKillClaim and its unkill twin are the on-chain gauges-claim switch topics.
 	TopicSymbolRewardsGaugeKillClaim   = scval.MustEncodeSymbol(topicRewardsGaugeKillClaim)
 	TopicSymbolRewardsGaugeUnkillClaim = scval.MustEncodeSymbol(topicRewardsGaugeUnkillClaim)
 	// TopicSymbolAddPool is a ROUTER event topic (pool registration),
