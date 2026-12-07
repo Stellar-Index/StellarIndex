@@ -77,6 +77,7 @@ var subcommands = map[string]func(args []string) error{
 	"tag-routed-via":          ingest.Run,
 	"tag-signer":              ingest.Run,
 	"tag-tx-index":            chops.Run,
+	"trade-pair-days-build":   chops.Run,
 	"seed-soroswap-pairs":     ingest.Run,
 	"seed-protocol-contracts": ingest.Run,
 	"seed-entry-counts":       ingest.Run,

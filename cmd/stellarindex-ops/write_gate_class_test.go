@@ -66,6 +66,7 @@ var subcommandClasses = map[string]subcommandClass{
 	"tag-routed-via":          gate(),
 	"tag-signer":              gate(),
 	"tag-tx-index":            gate(),
+	"trade-pair-days-build":   gate(),
 	"seed-soroswap-pairs":     gate(),
 	"seed-protocol-contracts": gate(),
 	"seed-entry-counts":       gate(),
