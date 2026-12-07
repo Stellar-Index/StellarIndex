@@ -10746,9 +10746,13 @@ export interface components {
          *       answer 503 `price-unavailable` and `/v1/price/batch` omits
          *       the row, rather than publish the refused bucket. Only fires
          *       on `/v1/price`, `/v1/price/batch`, `/v1/oracle/lastprice` +
-         *       `/v1/oracle/x_last_price`, and on `/v1/price/stream`'s
+         *       `/v1/oracle/x_last_price`, `/v1/oracle/prices`, and on `/v1/price/stream`'s
          *       `price_frozen` event (which carries no value); tip, observations and the `/v1/assets`
-         *       price columns ignore freeze.
+         *       price columns do not read the market's freeze (list prices anchored on XLM/USD leave out
+         *       minutes inside an XLM/USD freeze), and the history and chart endpoints report what traded.
+         *       A frozen market can still be quoted through another quote that has its
+         *       own traded market, a rerouted composite (`rerouted`), venue data, and
+         *       USD values built on the listing price.
          *     - `frozen_checked` — true only when the freeze marker was
          *       actually read (looker wired and the read succeeded). When
          *       false, `frozen` is NOT meaningful — the check never ran, so
