@@ -543,12 +543,21 @@ func (o *Orchestrator) releaseFreeze(
 		"extensions_used", prev.ExtensionsUsed,
 		"escalated", prev.Escalated)
 
+	// The row is the pair's: it ends when its last window does, however that window ended, so every pending release of
+	// the pair moves to now.
+	now := o.clock()
+	for k, p := range o.pendingReleases {
+		if p.pair == pair {
+			p.releasedAt = now
+			o.pendingReleases[k] = p
+		}
+	}
 	if o.cfg.FreezeWriter == nil {
 		return
 	}
 	// An operator closes its own record and a lapse is the recovery sweep's to judge; only an automatic release is finished here.
 	if transition == freeze.TransitionReleased {
-		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window}
+		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window, releasedAt: now}
 	}
 
 	// The marker and durable ladder are keyed by (asset, quote) but windows run independently, and the marker's presence is the pair-wide `flags.frozen`, so it must stay set while ANY window is frozen.
@@ -625,6 +634,8 @@ func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.P
 type pendingRelease struct {
 	pair   canonical.Pair
 	window time.Duration
+	// releasedAt is when the pair's latest window released, which a close that lands ticks later still records.
+	releasedAt time.Time
 }
 
 // pendingReleaseBudget bounds one tick's pass over the pending releases, so a store that hangs costs the tick this once.
@@ -665,7 +676,7 @@ func (o *Orchestrator) finishPendingRelease(ctx context.Context, key string) boo
 		return true
 	}
 	pairHeld := o.siblingWindowFrozen(p.pair, p.window)
-	if err := o.releaseFinisher.FinishRelease(ctx, p.pair.Base, p.pair.Quote, p.window, pairHeld); err != nil {
+	if err := o.releaseFinisher.FinishRelease(ctx, p.pair.Base, p.pair.Quote, p.window, pairHeld, p.releasedAt); err != nil {
 		o.logger.Warn("freeze release not yet durable — retried next tick",
 			"pair", p.pair.String(), "window", p.window.String(), "err", err)
 		return false

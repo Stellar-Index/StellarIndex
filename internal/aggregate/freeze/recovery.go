@@ -31,6 +31,11 @@ type Recoverer interface {
 	MarkRecovered(ctx context.Context, asset, quote canonical.Asset, releasedBy string) error
 }
 
+// TimedRecoverer closes the open row with the instant the freeze ended, for a close that lands after it (a retry). Optional.
+type TimedRecoverer interface {
+	MarkRecoveredAt(ctx context.Context, asset, quote canonical.Asset, releasedBy string, at time.Time) error
+}
+
 // UnheldRecoverer closes the pair's open row only when held reports false for the row's durable ladder (zero when it has
 // none), with the check and the close serialised against a freeze opening or reusing the row; closed=false means held
 // said true. A reusing freeze is caught by held re-reading the marker, so [Writer] must set the marker before its row writes. With no open row it returns an error wrapping [ErrNoOpenRow]. Optional: a [Recoverer] without it is closed on a

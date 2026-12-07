@@ -751,6 +751,64 @@ func TestFreezeEvents_ReleaseWithUnknownLedgerClosesTheRow(t *testing.T) {
 	}
 }
 
+// A close that lands after the freeze ended records the release time, not the time the close landed; a row opened
+// after the release time is a later freeze and stays open; the ledger is left NULL because the current one is later than the release.
+func TestFreezeEvents_MarkRecoveredAtRecordsTheReleaseTime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dsn := startTimescale(t, ctx)
+	applyMigrations(t, dsn)
+	store, err := timescale.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	asset, _ := c.NewClassicAsset("USDC", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN")
+	quote, _ := c.NewFiatAsset("USD")
+	sink := timescale.NewFreezeEventSink(store, timescale.WithFreezeLedgerProvider(fixedLedger(60_000_000)))
+	decision := anomaly.Decision{Action: anomaly.ActionFreeze, Class: anomaly.ClassStablecoin, Reason: "phase2:3_signal_AND"}
+	read := func() (frozenAt, recoveredAt time.Time, ledger sql.NullInt64, by string) {
+		t.Helper()
+		if err := store.DB().QueryRowContext(ctx, `SELECT frozen_at, recovered_at, recovered_at_ledger, released_by FROM freeze_events
+			WHERE asset_id = $1 AND quote_id = $2 ORDER BY frozen_at DESC LIMIT 1`, asset.String(), quote.String()).
+			Scan(&frozenAt, &recoveredAt, &ledger, &by); err != nil {
+			t.Fatal(err)
+		}
+		return frozenAt, recoveredAt, ledger, by
+	}
+
+	if err := sink.RecordFreeze(ctx, asset, quote, "0.874500000000", decision); err != nil {
+		t.Fatalf("RecordFreeze: %v", err)
+	}
+	releasedAt := time.Now().UTC().Add(20 * time.Minute).Truncate(time.Microsecond)
+	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, releasedAt); err != nil {
+		t.Fatalf("MarkRecoveredAt: %v", err)
+	}
+	if _, got, ledger, by := read(); !got.Equal(releasedAt) || ledger.Valid || by != freeze.ReleasedBySystemRecovery {
+		t.Errorf("recovered_at %s ledger %v by %q; want %s, NULL, %q", got, ledger, by, releasedAt, freeze.ReleasedBySystemRecovery)
+	}
+	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, releasedAt); !errors.Is(err, freeze.ErrNoOpenRow) {
+		t.Errorf("second MarkRecoveredAt = %v, want freeze.ErrNoOpenRow", err)
+	}
+
+	if err := sink.RecordFreeze(ctx, asset, quote, "0.874500000000", decision); err != nil {
+		t.Fatalf("second RecordFreeze: %v", err)
+	}
+	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, time.Now().UTC().Add(-time.Hour)); !errors.Is(err, freeze.ErrNoOpenRow) {
+		t.Fatalf("setup: %v", err)
+	}
+	if n := countOpenFreezeRows(t, ctx, dsn, asset.String(), quote.String()); n != 1 {
+		t.Errorf("%d open rows after a release older than the row, want the later freeze left open", n)
+	}
+
+	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, time.Time{}); err == nil {
+		t.Error("MarkRecoveredAt accepted no release time")
+	}
+	if err := sink.MarkRecoveredAt(ctx, asset, quote, "nobody", releasedAt); err == nil {
+		t.Error("MarkRecoveredAt accepted a released_by with no actor class")
+	}
+}
+
 // The sweep's conditional close against real rows: held sees the fold of the row's ladders and a held or undecided row
 // stays open with its ladder; an unheld row closes as a system recovery; a closed row reports both sentinels.
 func TestFreezeEvents_MarkRecoveredUnlessHeld(t *testing.T) {

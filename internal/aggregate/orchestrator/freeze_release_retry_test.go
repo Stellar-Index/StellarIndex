@@ -103,12 +103,14 @@ func TestFreezeLifecycle_RefreezeDropsThePendingRelease(t *testing.T) {
 
 // scriptedFinisher fails FinishRelease for the listed windows and records what it was asked.
 type scriptedFinisher struct {
-	failFor  map[time.Duration]bool
-	calls    []time.Duration
-	pairHeld []bool
+	failFor    map[time.Duration]bool
+	calls      []time.Duration
+	pairHeld   []bool
+	releasedAt []time.Time
 }
 
-func (s *scriptedFinisher) FinishRelease(_ context.Context, _, _ canonical.Asset, window time.Duration, pairHeld bool) error {
+func (s *scriptedFinisher) FinishRelease(_ context.Context, _, _ canonical.Asset, window time.Duration, pairHeld bool, releasedAt time.Time) error {
+	s.releasedAt = append(s.releasedAt, releasedAt)
 	s.calls = append(s.calls, window)
 	s.pairHeld = append(s.pairHeld, pairHeld)
 	if s.failFor[window] {
@@ -135,6 +137,91 @@ func TestFinishPendingReleases_OneFailureDoesNotBlockTheRest(t *testing.T) {
 	}
 	if _, still := f.orch.pendingReleases[f.pair.String()+":"+time.Minute.String()]; !still {
 		t.Error("the failing entry was dropped; it must be retried next tick")
+	}
+}
+
+// A release whose durable half fails keeps its own time: the retry ticks later closes the row as of the release.
+func TestFinishPendingReleases_RetryCarriesTheReleaseTime(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	ctx := context.Background()
+	held := freeze.State{FiredAt: f.now.Add(-time.Hour), HoldUntil: f.now.Add(-time.Minute)}
+	f.orch.freezeStates[f.stateKey()] = held
+	releasedAt := f.now
+	f.orch.releaseFreeze(ctx, f.pair, freezeTestWindow, f.stateKey(), held, freeze.TransitionReleased)
+
+	fin := &scriptedFinisher{failFor: map[time.Duration]bool{freezeTestWindow: true}}
+	f.orch.releaseFinisher = fin
+	f.advance(t, 3*time.Minute) // the tick's own pending pass fails
+	fin.failFor = nil
+	f.advance(t, 3*time.Minute) // and the next one lands
+	if !f.now.After(releasedAt) {
+		t.Fatal("setup: the fixture clock did not move past the release")
+	}
+
+	if len(fin.releasedAt) != 2 || !fin.releasedAt[0].Equal(releasedAt) || !fin.releasedAt[1].Equal(releasedAt) {
+		t.Errorf("release times passed = %v, want %s on both tries", fin.releasedAt, releasedAt)
+	}
+	if len(f.orch.pendingReleases) != 0 {
+		t.Errorf("pending after the successful retry = %d, want 0", len(f.orch.pendingReleases))
+	}
+}
+
+// Two windows of one pair pending together: whichever retry closes the pair's row carries the later release time.
+func TestFinishPendingReleases_PairClosesAtItsLastRelease(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	ctx := context.Background()
+	long := time.Hour
+	f.orch.cfg.Windows = []time.Duration{freezeTestWindow, long}
+	longKey := f.pair.String() + ":" + long.String()
+	held := freeze.State{FiredAt: f.now.Add(-2 * time.Hour), HoldUntil: f.now.Add(-time.Minute)}
+	f.orch.freezeStates[longKey], f.orch.freezeStates[f.stateKey()] = held, held
+	fin := &scriptedFinisher{failFor: map[time.Duration]bool{long: true, freezeTestWindow: true}}
+	f.orch.releaseFinisher = fin
+
+	f.orch.releaseFreeze(ctx, f.pair, long, longKey, held, freeze.TransitionReleased)
+	f.now = f.now.Add(10 * time.Minute)
+	last := f.now
+	f.orch.releaseFreeze(ctx, f.pair, freezeTestWindow, f.stateKey(), held, freeze.TransitionReleased)
+	f.now = f.now.Add(10 * time.Minute)
+	f.orch.finishPendingReleases(ctx)
+
+	if len(fin.releasedAt) != 2 {
+		t.Fatalf("FinishRelease calls = %d, want both windows", len(fin.releasedAt))
+	}
+	for i, at := range fin.releasedAt {
+		if !at.Equal(last) {
+			t.Errorf("window %s closes at %s, want the pair's last release %s", fin.calls[i], at, last)
+		}
+	}
+}
+
+// A sibling window that ends by lapse or override, not by its own release, still moves the pair's pending release
+// forward; another pair's release does not.
+func TestFinishPendingReleases_SiblingLapseMovesOnlyItsPair(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	ctx := context.Background()
+	long := time.Hour
+	f.orch.cfg.Windows = []time.Duration{freezeTestWindow, long}
+	longKey := f.pair.String() + ":" + long.String()
+	other := xlmUsdtPair(t)
+	otherKey := other.String() + ":" + freezeTestWindow.String()
+	held := freeze.State{FiredAt: f.now.Add(-2 * time.Hour), HoldUntil: f.now.Add(-time.Minute)}
+	f.orch.freezeStates[longKey], f.orch.freezeStates[f.stateKey()], f.orch.freezeStates[otherKey] = held, held, held
+	fin := &scriptedFinisher{failFor: map[time.Duration]bool{freezeTestWindow: true}}
+	f.orch.releaseFinisher = fin
+
+	first := f.now
+	f.orch.releaseFreeze(ctx, f.pair, freezeTestWindow, f.stateKey(), held, freeze.TransitionReleased)
+	f.orch.releaseFreeze(ctx, other, freezeTestWindow, otherKey, held, freeze.TransitionReleased)
+	f.now = f.now.Add(10 * time.Minute)
+	lapsed := f.now
+	f.orch.releaseFreeze(ctx, f.pair, long, longKey, held, freeze.TransitionOverridden)
+
+	if got := f.orch.pendingReleases[f.stateKey()].releasedAt; !got.Equal(lapsed) {
+		t.Errorf("the pair's pending release is at %s, want the sibling's end %s", got, lapsed)
+	}
+	if got := f.orch.pendingReleases[otherKey].releasedAt; !got.Equal(first) {
+		t.Errorf("another pair's pending release moved to %s, want its own %s", got, first)
 	}
 }
 

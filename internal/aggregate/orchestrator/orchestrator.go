@@ -94,9 +94,9 @@ type FreezeOverrideReader interface {
 }
 
 // FreezeReleaseFinisher re-applies the durable half of an automatic release: it retires the window's durable ladder and,
-// once nothing holds the pair, closes its open freeze row. Idempotent; optional like [FreezeOverrideReader].
+// once nothing holds the pair, closes its open freeze row as of releasedAt. Idempotent; optional like [FreezeOverrideReader].
 type FreezeReleaseFinisher interface {
-	FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration, pairHeld bool) error
+	FinishRelease(ctx context.Context, asset, quote canonical.Asset, window time.Duration, pairHeld bool, releasedAt time.Time) error
 }
 
 // FreezeOverrideTimeReader dates the tombstone, so a key with no marker of its own can tell an override of this freeze from
