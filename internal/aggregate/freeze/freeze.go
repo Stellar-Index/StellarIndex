@@ -63,6 +63,10 @@ type Marker struct {
 	// UnownedSince is when [Marker.UnownedLadder] was recorded; zero when there is none.
 	UnownedSince time.Time `json:"unowned_since,omitempty"`
 
+	// Inherited is, per window label, until when a freeze inherited from a frozen leg holds that window. Such a freeze
+	// has no ladder; without this the marker could not say which window it covers.
+	Inherited map[string]time.Time `json:"inherited,omitempty"`
+
 	// State is the pair-level lifecycle, so an operator dump shows the ladder and a restart does
 	// not reset the 2-hour escalation clock. On a Windowed marker it only mirrors the latest window,
 	// for pre-Ladders readers (rollback binaries, scripts).
@@ -203,6 +207,11 @@ func (w *Writer) Mark(ctx context.Context, asset, quote canonical.Asset, frozenV
 	return w.MarkHold(ctx, asset, quote, frozenValue, decision, State{}, w.ttl)
 }
 
+// MarkInherited is [Writer.Mark] for a freeze one window inherits from a frozen leg: the marker also names the window.
+func (w *Writer) MarkInherited(ctx context.Context, asset, quote canonical.Asset, window time.Duration, frozenValue string, decision anomaly.Decision) error {
+	return w.markHold(ctx, asset, quote, 0, frozenValue, decision, State{}, w.ttl, windowLabel(window))
+}
+
 // MarkHold is [Writer.Mark] plus the lifecycle: State in the marker and TTL from [Outcome.MarkerTTL]; ttl <= 0 uses the default.
 func (w *Writer) MarkHold(
 	ctx context.Context,
@@ -212,7 +221,7 @@ func (w *Writer) MarkHold(
 	state State,
 	ttl time.Duration,
 ) error {
-	return w.markHold(ctx, asset, quote, 0, frozenValue, decision, state, ttl)
+	return w.markHold(ctx, asset, quote, 0, frozenValue, decision, state, ttl, "")
 }
 
 // MarkHoldForWindow records state as window's ladder, MERGING with the marker so unseen siblings survive; window <= 0 is [Writer.MarkHold].
@@ -225,7 +234,7 @@ func (w *Writer) MarkHoldForWindow(
 	state State,
 	ttl time.Duration,
 ) error {
-	return w.markHold(ctx, asset, quote, window, frozenValue, decision, state, ttl)
+	return w.markHold(ctx, asset, quote, window, frozenValue, decision, state, ttl, "")
 }
 
 // markHold is the shared body of [Writer.MarkHold] and
@@ -238,6 +247,7 @@ func (w *Writer) markHold(
 	decision anomaly.Decision,
 	state State,
 	ttl time.Duration,
+	inherited string,
 ) error {
 	if ttl <= 0 {
 		ttl = w.ttl
@@ -265,6 +275,7 @@ func (w *Writer) markHold(
 		// (rewriting them zeroed a legacy ladder and relabelled an escalated freeze); only expiry may move out.
 		marker = *prior
 	}
+	marker.Inherited = inheritedWindows(prior, label, inherited, now, w.ttl)
 	// One key, several owners: never pull the expiry in under someone else's live hold, else Mark's
 	// flat 5 min or a 5m window's remainder lapses a longer sibling's freeze.
 	if floor := w.lifecycleTTLFloor(marker, label, now); floor > ttl {
@@ -534,6 +545,29 @@ func (w *Writer) mergeLadders(
 		delete(ladders, label)
 	}
 	return true, ladders, unowned, unownedSince, prior
+}
+
+// inheritedWindows carries the prior marker's unexpired inherited windows and adds `inherited` for one flat TTL. An
+// unscoped write that names no window drops them all: it is a freeze the marker cannot place.
+func inheritedWindows(prior *Marker, label, inherited string, now time.Time, ttl time.Duration) map[string]time.Time {
+	if label == "" && inherited == "" {
+		return nil
+	}
+	out := map[string]time.Time{}
+	if prior != nil {
+		for k, until := range prior.Inherited {
+			if until.After(now) {
+				out[k] = until
+			}
+		}
+	}
+	if inherited != "" {
+		out[inherited] = now.Add(ttl).UTC()
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // lifecycleTTLFloor is the longest `remaining hold + grace` over the marker's live ladders, skipping
@@ -904,22 +938,33 @@ func (l *Looker) FrozenWindows(ctx context.Context, asset, quote canonical.Asset
 	if err != nil {
 		return false, nil, fmt.Errorf("freeze: cache get %s: %w", key, err)
 	}
-	windows, _ = markerWindows(raw)
+	windows, _ = markerWindows(raw, time.Now())
 	return true, windows, nil
 }
 
-// markerWindows lists the windows a marker body holds a live ladder for; ok=false when the body cannot say.
-func markerWindows(raw []byte) (windows []time.Duration, ok bool) {
+// markerWindows lists the windows a marker body holds: a live ladder, or an unexpired inherited freeze. ok=false when
+// the body cannot say.
+func markerWindows(raw []byte, now time.Time) (windows []time.Duration, ok bool) {
 	var marker Marker
-	if json.Unmarshal(raw, &marker) != nil || !marker.Windowed || marker.UnownedLadder.Active() {
+	if json.Unmarshal(raw, &marker) != nil || marker.UnownedLadder.Active() {
 		return nil, false
 	}
+	if !marker.Windowed && (marker.State.Active() || len(marker.Inherited) == 0) {
+		return nil, false
+	}
+	held := map[string]bool{}
 	for label, st := range marker.Ladders {
+		held[label] = st.Active()
+	}
+	for label, until := range marker.Inherited {
+		held[label] = held[label] || until.After(now)
+	}
+	for label, live := range held {
 		w, err := time.ParseDuration(label)
 		if err != nil || w <= 0 {
 			return nil, false
 		}
-		if st.Active() {
+		if live {
 			windows = append(windows, w)
 		}
 	}

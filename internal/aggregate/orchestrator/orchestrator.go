@@ -93,6 +93,12 @@ type FreezeOverrideReader interface {
 	OverrideRecorded(ctx context.Context, asset, quote canonical.Asset) (bool, error)
 }
 
+// InheritedFreezeMarker is the optional half of [FreezeMarker] that names the window an inherited freeze holds, so a
+// reader can tell it from the pair's other windows.
+type InheritedFreezeMarker interface {
+	MarkInherited(ctx context.Context, asset, quote canonical.Asset, window time.Duration, frozenValue string, decision anomaly.Decision) error
+}
+
 // FreezeReleaseFinisher re-applies the durable half of an automatic release: it retires the window's durable ladder and,
 // once nothing holds the pair, closes its open freeze row as of releasedAt. Idempotent; optional like [FreezeOverrideReader].
 type FreezeReleaseFinisher interface {

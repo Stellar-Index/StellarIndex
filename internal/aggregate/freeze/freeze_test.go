@@ -304,3 +304,62 @@ func TestLooker_FrozenWindows(t *testing.T) {
 	}
 	check("undecodable marker", true)
 }
+
+// A freeze inherited from a frozen leg has no ladder; its marker names the window it holds until the flat TTL, beside
+// any ladder the pair owns, and a later unscoped mark makes the marker unable to say again.
+func TestLooker_FrozenWindows_Inherited(t *testing.T) {
+	ctx := context.Background()
+	asset, quote := nativeUSD(t)
+	mr, rdb := newRedis(t)
+	l, _ := freeze.NewLooker(rdb)
+	w, err := freeze.NewWriter(rdb, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	check := func(step string, want ...time.Duration) {
+		t.Helper()
+		frozen, got, err := l.FrozenWindows(ctx, asset, quote)
+		if err != nil || !frozen || !slices.Equal(got, want) {
+			t.Errorf("%s: FrozenWindows = (%v, %v, %v), want (true, %v, nil)", step, frozen, got, err, want)
+		}
+	}
+	if err := w.MarkInherited(ctx, asset, quote, longWindow, "0.1242", freezeDecision()); err != nil {
+		t.Fatalf("MarkInherited: %v", err)
+	}
+	check("inherited 1h", longWindow)
+
+	if err := w.MarkHoldForWindow(ctx, asset, quote, shortWindow, "0.1242", freezeDecision(), freshState(time.Now().UTC()), 14*time.Minute); err != nil {
+		t.Fatalf("MarkHoldForWindow: %v", err)
+	}
+	check("own 5m ladder beside the inherited 1h", shortWindow, longWindow)
+
+	if err := w.MarkInherited(ctx, asset, quote, longWindow, "0.1242", freezeDecision()); err != nil {
+		t.Fatalf("MarkInherited over an owned marker: %v", err)
+	}
+	check("inherited mark keeps the owner's ladder", shortWindow, longWindow)
+
+	if err := w.RetireWindowLadder(ctx, asset, quote, shortWindow); err != nil {
+		t.Fatalf("RetireWindowLadder: %v", err)
+	}
+	check("own ladder retired", longWindow)
+
+	// An inherited window past its time is no longer held; with no window left the marker covers every window.
+	key := cachekeys.Freeze(asset, quote).String()
+	expired, _ := json.Marshal(freeze.Marker{Inherited: map[string]time.Time{
+		longWindow.String():  time.Now().Add(-time.Minute),
+		shortWindow.String(): time.Now().Add(time.Minute),
+	}})
+	if err := mr.Set(key, string(expired)); err != nil {
+		t.Fatal(err)
+	}
+	check("one inherited window expired", shortWindow)
+
+	mr.FlushAll()
+	if err := w.MarkInherited(ctx, asset, quote, longWindow, "0.1242", freezeDecision()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Mark(ctx, asset, quote, "0.1242", freezeDecision()); err != nil {
+		t.Fatal(err)
+	}
+	check("an unscoped mark cannot say")
+}

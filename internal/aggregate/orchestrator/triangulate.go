@@ -736,7 +736,13 @@ func (o *Orchestrator) inheritLegFreeze(
 		// value is a valid marker — the sink stamps NULL.
 		frozenValue = ""
 	}
-	if err := o.cfg.FreezeWriter.Mark(ctx, chain.Target.Base, chain.Target.Quote, frozenValue, decision); err != nil {
+	mark := func() error {
+		if named, ok := o.cfg.FreezeWriter.(InheritedFreezeMarker); ok {
+			return named.MarkInherited(ctx, chain.Target.Base, chain.Target.Quote, window, frozenValue, decision)
+		}
+		return o.cfg.FreezeWriter.Mark(ctx, chain.Target.Base, chain.Target.Quote, frozenValue, decision)
+	}
+	if err := mark(); err != nil {
 		o.logger.Warn("triangulation: inherited freeze marker write failed",
 			"chain", chain.Target.String(), "err", err)
 	}
