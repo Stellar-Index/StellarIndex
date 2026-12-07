@@ -556,6 +556,7 @@ rejects a row that is not.
 | 0246 | Seeds `fx_source_policy` for every known fiat code but USD: ECB's 29 currencies on the ECB series, six home central banks, pegs that match their cited provider series, JMD and withdrawn codes withheld, the rest on the blend. Read by nothing while `forex.primary` is massive. |
 | 0247 | Adds nullable `fx_fixings.binds_at` (NULL = `bar_end`) and `fx_fixings.provider`. Catalog-only ADD COLUMN under `lock_timeout`, compressed chunks stay compressed (tested over a compressed chunk); old-binary-safe (rule 9), legacy rows select exactly as before. |
 | 0248 | Adds `fx_quotes_archive`, the append-only copy of each `fx_quotes` row a history re-derive overwrites, keyed by the re-derive run. New empty table, never served; old-binary-safe. |
+| 0249 | Adds `trade_pair_days`, a row at or after the UTC day of every trade per stored `(base_asset, quote_asset)` (only the latest day is meaningful; not the set of trading days, no per-source meaning), kept by a row trigger on `trades` (insert, and an update that moves a trade), and `trade_pair_days_built`, the marker the one-off build writes last. Append-only with no unique key, so the trigger takes no row lock. `CREATE TRIGGER` blocks trade writes for its duration, under `lock_timeout`; old-binary-safe (rule 9). |
 
 ## References
 
