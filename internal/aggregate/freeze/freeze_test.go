@@ -414,3 +414,56 @@ func TestWriter_RetireInherited(t *testing.T) {
 	retire(longWindow)
 	check("the pair's own ladder keeps the marker", true, shortWindow)
 }
+
+// A marker emptied of its own ladder and then of its last inherited window is deleted, not left naming no window: a
+// marker that names none reads as covering every window.
+func TestWriter_RetireInherited_DeletesAnEmptiedWindowedMarker(t *testing.T) {
+	ctx := context.Background()
+	asset, quote := nativeUSD(t)
+	_, rdb := newRedis(t)
+	l, _ := freeze.NewLooker(rdb)
+	w, err := freeze.NewWriter(rdb, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if err := w.MarkHoldForWindow(ctx, asset, quote, shortWindow, "0.1242", freezeDecision(), freshState(time.Now().UTC()), 14*time.Minute); err != nil {
+		t.Fatalf("MarkHoldForWindow: %v", err)
+	}
+	if err := w.MarkInherited(ctx, asset, quote, longWindow, "0.1242", freezeDecision()); err != nil {
+		t.Fatalf("MarkInherited: %v", err)
+	}
+	if err := w.RetireWindowLadder(ctx, asset, quote, shortWindow); err != nil {
+		t.Fatalf("RetireWindowLadder: %v", err)
+	}
+	if err := w.RetireInherited(ctx, asset, quote, longWindow); err != nil {
+		t.Fatalf("RetireInherited: %v", err)
+	}
+	if frozen, windows, err := l.FrozenWindows(ctx, asset, quote); err != nil || frozen {
+		t.Errorf("FrozenWindows = (%v, %v, %v), want the marker gone", frozen, windows, err)
+	}
+}
+
+// A marker whose last inherited window retires stays when the durable record still holds a ladder the marker lacks.
+func TestWriter_RetireInherited_KeepsAMarkerTheDurableRecordHolds(t *testing.T) {
+	ctx := context.Background()
+	asset, quote := nativeUSD(t)
+	_, rdb := newRedis(t)
+	l, _ := freeze.NewLooker(rdb)
+	store := newWindowedFakeLadderStore()
+	w, err := freeze.NewWriter(rdb, 0, freeze.WithLadderStore(store, 0))
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if err := w.MarkInherited(ctx, asset, quote, longWindow, "0.1242", freezeDecision()); err != nil {
+		t.Fatalf("MarkInherited: %v", err)
+	}
+	if err := store.SaveWindowLadder(ctx, asset, quote, shortWindow, freshState(time.Now().UTC())); err != nil {
+		t.Fatalf("SaveWindowLadder: %v", err)
+	}
+	if err := w.RetireInherited(ctx, asset, quote, longWindow); err != nil {
+		t.Fatalf("RetireInherited: %v", err)
+	}
+	if frozen, windows, err := l.FrozenWindows(ctx, asset, quote); err != nil || !frozen || len(windows) != 0 {
+		t.Errorf("FrozenWindows = (%v, %v, %v), want the marker kept and naming no window", frozen, windows, err)
+	}
+}

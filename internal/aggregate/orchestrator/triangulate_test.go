@@ -579,6 +579,39 @@ func TestTriangulate_InheritedFreeze_RetiredWhenNoLongerInherited(t *testing.T) 
 	}
 }
 
+// A marker left by the previous process may name an inherited window this process never marked: its first decided tick
+// that does not inherit the window retires it.
+func TestTriangulate_InheritedFreeze_RetiredAfterARestart(t *testing.T) {
+	leg1 := xlmUsdtPair(t)
+	leg2 := mkPair(t, "crypto", "USDT", "fiat", "EUR")
+	target := mkPair(t, "crypto", "XLM", "fiat", "EUR")
+	short, long := 5*time.Minute, time.Hour
+	cache, _ := newTestRedis(t)
+	writer, err := freeze.NewWriter(cache, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	ctx := context.Background()
+	for _, w := range []time.Duration{short, long} {
+		if err := writer.MarkInherited(ctx, target.Base, target.Quote, w, "0.9", anomaly.Decision{Action: anomaly.ActionFreeze}); err != nil {
+			t.Fatalf("MarkInherited: %v", err)
+		}
+	}
+	o := New(nil, cache, Config{
+		Windows:        []time.Duration{short, long},
+		FreezeWriter:   writer,
+		Triangulations: []TriangulationChain{{Target: target, Legs: []canonical.Pair{leg1, leg2}}},
+	})
+
+	o.retireInheritedFreeze(ctx, target, short, time.Now().UTC(), false)
+
+	looker, _ := freeze.NewLooker(cache)
+	_, got, err := looker.FrozenWindows(ctx, target.Base, target.Quote)
+	if err != nil || !slices.Equal(got, []time.Duration{long}) {
+		t.Errorf("windows after the restarted process's first tick = (%v, %v), want [%s]", got, err, long)
+	}
+}
+
 // TestTriangulate_FrozenLegStaysRefusedOnATickItsWindowIsEmpty: the laundering guard read a per-tick set written only by engageFreeze, but refreshPairWindow returns before the freeze step on an empty, under-floor or VWAP-less window, so a still-frozen pair (hold and LKG still in Redis) was read as a fresh leg.
 // Tick 1 is the same-tick scenario; tick 2 is the hole.
 func TestTriangulate_FrozenLegStaysRefusedOnATickItsWindowIsEmpty(t *testing.T) {

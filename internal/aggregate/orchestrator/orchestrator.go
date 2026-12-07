@@ -467,7 +467,8 @@ type Orchestrator struct {
 	pendingReleases map[string]pendingRelease
 	releaseFinisher FreezeReleaseFinisher
 	// inheritedFreezes is, per target and window, the tick that last marked a freeze inherited from a leg; a later tick
-	// that does not inherit retires it from the marker.
+	// that does not inherit retires it from the marker. Every target starts in it at the zero time: a marker left by
+	// the previous process may name a window this one never marked.
 	inheritedFreezes map[string]time.Time
 
 	// bootstrapReleased is each pair's last bootstrap-cap gate state (true once its score cleared the cap), the prior state for the hysteresis band ([confidence.BootstrapReengageDensityDays]).
@@ -541,6 +542,11 @@ func New(store Store, cache Cache, cfg Config) *Orchestrator {
 		decidedBuckets:    make(map[string]decidedBucket, len(cfg.Pairs)*max(len(cfg.Windows), 1)),
 		refreshOrder:      refreshOrder(cfg),
 		clock:             time.Now,
+	}
+	for _, chain := range cfg.Triangulations {
+		for _, window := range cfg.Windows {
+			o.inheritedFreezes[chain.Target.String()+":"+window.String()] = time.Time{}
+		}
 	}
 	// A window-aware writer lets each window rehydrate ITS OWN freeze on a cold key, not a sibling's.
 	if windowed, ok := cfg.FreezeWriter.(WindowedFreezeMarker); ok {

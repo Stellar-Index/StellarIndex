@@ -547,8 +547,8 @@ func (w *Writer) mergeLadders(
 	return true, ladders, unowned, unownedSince, prior
 }
 
-// RetireInherited drops one window's inherited freeze from the marker, KEEPTTL, and deletes a marker nothing else holds;
-// no-op on a marker that does not name the window.
+// RetireInherited drops one window's inherited freeze from the marker, KEEPTTL, and deletes a marker nothing else holds
+// (a store error keeps it and is returned); no-op on a marker that does not name the window.
 func (w *Writer) RetireInherited(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error {
 	label := windowLabel(window)
 	key := cachekeys.Freeze(asset, quote)
@@ -566,7 +566,11 @@ func (w *Writer) RetireInherited(ctx context.Context, asset, quote canonical.Ass
 			delete(marker.Inherited, k)
 		}
 	}
-	if len(marker.Inherited) == 0 && !marker.Windowed && !marker.State.Active() && !marker.UnownedLadder.Active() {
+	held, err := w.heldBesideInherited(ctx, asset, quote, marker)
+	if err != nil {
+		return err
+	}
+	if !held {
 		if err := w.cache.Del(ctx, key.String()).Err(); err != nil {
 			return fmt.Errorf("freeze: cache del %s: %w", key, err)
 		}
@@ -581,6 +585,16 @@ func (w *Writer) RetireInherited(ctx context.Context, asset, quote canonical.Ass
 		return fmt.Errorf("freeze: cache set %s: %w", key, err)
 	}
 	return nil
+}
+
+// heldBesideInherited reports whether anything but an inherited window still holds the marker: an inherited window left
+// in it, a live ladder, a pre-Ladders pair-level state, or a live ladder only the durable record has (a marker kept for
+// such a sibling names no window).
+func (w *Writer) heldBesideInherited(ctx context.Context, asset, quote canonical.Asset, marker Marker) (bool, error) {
+	if len(marker.Inherited) > 0 || w.siblingLadderHeld(marker, "") || (!marker.Windowed && marker.State.Active()) {
+		return true, nil
+	}
+	return w.durableSiblingHeld(ctx, asset, quote, 0)
 }
 
 // inheritedWindows carries the prior marker's unexpired inherited windows and adds `inherited` for one flat TTL. An
