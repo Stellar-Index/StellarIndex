@@ -1084,13 +1084,14 @@ groups:
         for: 1h
         labels:
           severity: ticket
+          scope: observation
           team: stellarindex
           component: storage
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/wasm-drift.md
-          summary: "{{ $labels.source }} contract {{ $labels.contract }} runs a WASM hash no audit log has string-checked"
+          summary: "{{ $labels.source }} upgraded contract {{ $labels.contract }} to a build not yet checked against the decoder"
           description: |
-            The decoder was audited against other bytes. String-check the new
+            The protocol changed its contract upstream. String-check the new
             hash, record it in the source's audit log, then add it to
             internal/wasmaudit/audited_wasm.json.
 

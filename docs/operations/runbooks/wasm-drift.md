@@ -23,6 +23,8 @@ P3 (`severity: ticket`). Rules: `configs/prometheus/rules.r1/storage.yml` (twin 
 
 ## `stellarindex_wasm_drift` — a contract runs an unaudited hash
 
+The protocol upgraded its contract, so the rule carries `scope: observation` and `/v1/status` reports it as an observation. While it fires for a source, that source's `stellarindex_source_recognition_failing` and `stellarindex_completeness_incomplete` carry the same scope. All three still deliver as tickets. The timer's run exits 0 on drift; run the command without `-textfile` for an exit code equal to the drifting count.
+
 1. Take `wasm_hash` from the alert (or the `DRIFT` lines). Fetch the bytes: `GET /v1/contracts/{contract}/wasm`, or `stellar.ledger_entries_current` with `entry_type = 'contract_code'` keyed on the hash.
 2. String-check them against the decoder's literals ([protocol-epochs.md §Method](../wasm-audits/protocol-epochs.md#method)): byte-search every topic and field name `internal/sources/<source>/{events,decode}.go` watches for the contract's role.
 3. Record the verdict in `docs/operations/wasm-audits/<source>.md` (full hash, or first 8 hex chars + `…`).
