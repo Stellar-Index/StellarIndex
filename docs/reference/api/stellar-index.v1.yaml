@@ -21506,9 +21506,11 @@ components:
           answer 503 `price-unavailable` and `/v1/price/batch` omits
           the row, rather than publish the refused bucket. Only fires
           on `/v1/price`, `/v1/price/batch`, `/v1/oracle/lastprice` +
-          `/v1/oracle/x_last_price`, and on `/v1/price/stream`'s
+          `/v1/oracle/x_last_price`, `/v1/oracle/prices`, and on `/v1/price/stream`'s
           `price_frozen` event (which carries no value); tip, observations and the `/v1/assets`
-          price columns ignore freeze.
+          price columns ignore freeze, and the history and chart endpoints report what traded.
+          Every route that can still quote a frozen market is listed in
+          docs/getting-started.md, "Frozen markets and other pricing routes".
         - `frozen_checked` — true only when the freeze marker was
           actually read (looker wired and the read succeeded). When
           false, `frozen` is NOT meaningful — the check never ran, so

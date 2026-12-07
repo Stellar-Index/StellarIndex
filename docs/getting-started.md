@@ -61,7 +61,7 @@ for exactly which surfaces set which:
 | `triangulated` | The price was derived through a cross-rate route or a stablecoin-peg constituent rather than a single direct market ([ADR-0026](adr/0026-stablecoin-fiat-proxy-late-binding.md)); set by `/v1/price`, `/v1/price/at`, `/v1/ohlc`, `/v1/chart` |
 | `divergence_warning` | Anomaly detection or cross-reference observed a meaningful divergence; treat with caution |
 | `divergence_checked` | Whether the cross-reference check reached a verdict at all. When this is `false`, `divergence_warning: false` means **blind**, not "the sources agree" (CS-087) |
-| `frozen` | Anomaly detection refused to publish the new bucket; this response carries the previous bucket's last-known-good value ([ADR-0019](adr/0019-anomaly-response-and-confidence-scoring.md)) |
+| `frozen` | Anomaly detection refused to publish the new bucket; this response carries the last-known-good value held for the freeze ([ADR-0019](adr/0019-anomaly-response-and-confidence-scoring.md)); other routes can still quote the market, see [Frozen markets and other pricing routes](#frozen-markets-and-other-pricing-routes) |
 | `single_source` | Only one source contributed; combined with `frozen` this is the manipulation signature |
 | `outside_coverage` | The empty answer is a coverage statement, not a market one: the requested range ends at or before the envelope's `coverage_from`, so every instant asked for predates the history this deployment holds for the pair. Set by `/v1/ohlc`, `/v1/history`, `/v1/chart` and (as a problem-body extension member on its 404) `/v1/price/at` |
 
@@ -73,6 +73,47 @@ fiat-quoted pair that is the earliest of the USD-pegged constituents
 the surface combines, walks or retries — not the literal pair alone;
 `/v1/history` measures the requested orientation only, as its page read
 does. Absent means unknown — never "from the beginning of time".
+
+## Frozen markets and other pricing routes
+
+A freeze applies to one market (one asset priced in one quote) on the
+endpoints that publish its reference price. It is not a halt on the
+asset: other routes keep quoting it, and each is listed here.
+
+**Where a freeze applies.** `/v1/price`, `/v1/price/batch`,
+`/v1/oracle/lastprice`, `/v1/oracle/x_last_price`, `/v1/oracle/prices`
+and `/v1/price/stream`. They serve the value held for the freeze with
+`flags.frozen: true`, or nothing (503 `price-unavailable`, an omitted
+batch row, a `price_frozen` stream event with no value). They never
+serve the refused bucket.
+
+**Routes that still quote a frozen market.**
+
+| Route | What it returns while the market is frozen |
+|---|---|
+| `/v1/price/tip`, `/v1/observations` and their streams | The live rolling value and each source's latest trade. These surfaces report what is trading now and carry no `frozen` flag ([ADR-0018](adr/0018-api-consistency-surfaces.md)). |
+| `/v1/assets`, `/v1/assets/{id}` price columns | The asset's listing price and change, which do not apply the freeze. |
+| `/v1/history`, `/v1/chart`, `/v1/ohlc`, `/v1/vwap`, `/v1/twap`, `/v1/price/at`, `/v1/price/changes` | What traded, including buckets the reference endpoints refused to publish. Points carry no per-bucket freeze marker; `/v1/anomalies` lists every freeze with its start, end and held value, for a caller that needs to exclude those periods. |
+| The same asset in a quote with its own traded market (for example `asset/XLM` while `asset/USD` is frozen) | That market's own price. Each market has its own freeze state. |
+| The same asset in a quote derived from the frozen market (a fiat quote converted from the USD price, a crypto-quoted cross) | The freeze is inherited: the held value converted at the rate, or 503. |
+| A composite price with a frozen leg | If another route clears the trust checks, a price through that route with `flags.rerouted: true`. A market with trades of its own is priced from them. Otherwise the freeze is inherited. |
+| Venue data: `/v1/markets`, `/v1/pairs`, `/v1/pools`, `/v1/sdex/orderbook`, trade lists | Each venue's own prints and state, unfiltered. |
+
+**When the check could not run.** `flags.frozen_checked` is true only
+when the freeze state was read. When it is absent or false, the response
+is the ordinary bucket and `frozen: false` does not mean "confirmed not
+frozen".
+
+**Timeframes.** A freeze is held per aggregation window (5 minutes, 1
+hour, 24 hours) and `/v1/price` reports `frozen` per market. After the
+5-minute window has recovered while a longer window is still held,
+`/v1/price` reports `frozen: true` with the current 5-minute value
+(`window_seconds: 300` and a recent `observed_at`).
+`/v1/price/stream` reports each window separately.
+
+For a reference or settlement price, read `/v1/price` and honour
+`flags.frozen` together with `flags.frozen_checked`. Tip, observations,
+history and venue data describe the market as it traded.
 
 ## Authentication
 
