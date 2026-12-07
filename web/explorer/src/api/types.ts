@@ -10748,7 +10748,8 @@ export interface components {
          *       on `/v1/price`, `/v1/price/batch`, `/v1/oracle/lastprice` +
          *       `/v1/oracle/x_last_price`, `/v1/oracle/prices`, and on `/v1/price/stream`'s
          *       `price_frozen` event (which carries no value); tip, observations and the `/v1/assets`
-         *       price columns ignore freeze, and the history and chart endpoints report what traded.
+         *       price columns do not read the market's freeze (prices anchored on XLM/USD leave out
+         *       minutes inside an XLM/USD freeze), and the history and chart endpoints report what traded.
          *       A frozen market can still be quoted through another quote that has its
          *       own traded market, a rerouted composite (`rerouted`), venue data, and
          *       USD values built on the listing price.

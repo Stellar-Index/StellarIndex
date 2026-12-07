@@ -87,8 +87,9 @@ and `/v1/price/stream`. They serve the value held for the freeze with
 `flags.frozen: true`, or nothing (503 `price-unavailable`, an omitted
 batch row, a `price_frozen` stream event with no value). They never
 serve the refused bucket. Where a listing gate also refuses the held
-value (listing, scam-issuer or source-exclusion gate), these endpoints
-answer 404 `price-withheld` instead of 503. Price-alert webhooks
+value (listing, scam-issuer or source-exclusion gate), the single-price
+endpoints answer 404 `price-withheld` instead of 503; the batch omits the
+row and names it under `withheld`. Price-alert webhooks
 (`price.alert`) skip a frozen market for as long as it is held.
 `/v1/oracle/board` reads its own price through `/v1/price`, so it shows
 the held value, marked `stale`; it does not carry `frozen`.
@@ -97,8 +98,9 @@ the held value, marked `stale`; it does not carry `frozen`.
 
 | Route | What it returns while the market is frozen |
 |---|---|
-| `/v1/price/tip`, `/v1/observations` and their streams | The live rolling value and each source's latest trade, with no `frozen` flag ([ADR-0018](adr/0018-api-consistency-surfaces.md)). When the tip's rolling window holds no trades it falls back to the newest closed bucket and then to the aggregated value, which during a freeze is the held value: `window_seconds: 0` and an old `observed_at` mark that case. |
-| `/v1/assets`, `/v1/assets/{id}` price columns, and USD values built on the listing price (lending `price_usd` and the values derived from it) | The asset's listing price and change, which do not apply the freeze. |
+| `/v1/price/tip`, `/v1/observations` and their streams | The live rolling value and each source's latest trade, with no `frozen` flag ([ADR-0018](adr/0018-api-consistency-surfaces.md)). When the tip's rolling window holds no trades it falls back, with `window_seconds: 0`, to the newest closed bucket (during a freeze, the bucket the reference endpoints refused) and, where there is none, to the aggregated value (during a freeze, the held value). The tip response does not say which. |
+| `/v1/assets`, `/v1/assets/{id}` price columns | The asset's listing price and change, which do not read the market's own freeze state. One exception: prices anchored on XLM/USD (XLM itself and assets priced against XLM) leave out the minutes inside an XLM/USD freeze, so they show the last value before it and go unpriced once that is more than an hour old. |
+| Lending `price_usd` and the USD values derived from it | The newest closed bucket, which does not apply the freeze. |
 | `/v1/history`, `/v1/chart`, `/v1/ohlc`, `/v1/vwap`, `/v1/twap`, `/v1/price/at`, `/v1/price/changes` | What traded, including buckets the reference endpoints refused to publish. Points carry no per-bucket freeze marker. `/v1/anomalies` returns the most recent freezes across all markets (100 by default, 500 at most, no market filter) with start, end and held value; it is not a complete history of freezes. |
 | The same asset in a quote with its own traded market (for example `asset/XLM` while `asset/USD` is frozen) | That market's own price. Each market has its own freeze state. |
 | The same asset in a quote derived from the frozen market (a fiat quote converted from the USD price, a crypto-quoted cross) | The freeze is inherited: the held value converted at the rate, or 503. |
