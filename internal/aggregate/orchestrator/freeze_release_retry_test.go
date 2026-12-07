@@ -166,6 +166,35 @@ func TestFinishPendingReleases_RetryCarriesTheReleaseTime(t *testing.T) {
 	}
 }
 
+// Two windows of one pair pending together: whichever retry closes the pair's row carries the later release time.
+func TestFinishPendingReleases_PairClosesAtItsLastRelease(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	ctx := context.Background()
+	long := time.Hour
+	f.orch.cfg.Windows = []time.Duration{freezeTestWindow, long}
+	longKey := f.pair.String() + ":" + long.String()
+	held := freeze.State{FiredAt: f.now.Add(-2 * time.Hour), HoldUntil: f.now.Add(-time.Minute)}
+	f.orch.freezeStates[longKey], f.orch.freezeStates[f.stateKey()] = held, held
+	fin := &scriptedFinisher{failFor: map[time.Duration]bool{long: true, freezeTestWindow: true}}
+	f.orch.releaseFinisher = fin
+
+	f.orch.releaseFreeze(ctx, f.pair, long, longKey, held, freeze.TransitionReleased)
+	f.now = f.now.Add(10 * time.Minute)
+	last := f.now
+	f.orch.releaseFreeze(ctx, f.pair, freezeTestWindow, f.stateKey(), held, freeze.TransitionReleased)
+	f.now = f.now.Add(10 * time.Minute)
+	f.orch.finishPendingReleases(ctx)
+
+	if len(fin.releasedAt) != 2 {
+		t.Fatalf("FinishRelease calls = %d, want both windows", len(fin.releasedAt))
+	}
+	for i, at := range fin.releasedAt {
+		if !at.Equal(last) {
+			t.Errorf("window %s closes at %s, want the pair's last release %s", fin.calls[i], at, last)
+		}
+	}
+}
+
 // A sibling window still frozen in this process is passed to the finisher, which must then leave the pair's row alone.
 func TestFinishPendingReleases_PassesAFrozenSibling(t *testing.T) {
 	f := newWiredFreezeFixture(t)

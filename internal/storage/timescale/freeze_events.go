@@ -529,7 +529,8 @@ func (s *FreezeEventSink) MarkRecovered(ctx context.Context, asset, quote canoni
 var _ freeze.TimedRecoverer = (*FreezeEventSink)(nil)
 
 // MarkRecoveredAt is [FreezeEventSink.MarkRecovered] for a close that lands after the freeze ended: recovered_at is `at`
-// (never before the row's frozen_at) and the ledger is left NULL, the current one being later than the release.
+// and the ledger is left NULL, the current one being later than the release. A row opened after `at` is a later freeze
+// and is left open ([freeze.ErrNoOpenRow]).
 func (s *FreezeEventSink) MarkRecoveredAt(ctx context.Context, asset, quote canonical.Asset, releasedBy string, at time.Time) error {
 	if !validReleasedBy(releasedBy) {
 		return fmt.Errorf("timescale: MarkRecoveredAt %s/%s: released_by %q must be \"operator:<actor>\" or \"system:<worker>\"",
@@ -560,9 +561,10 @@ func (s *FreezeEventSink) markRecoveredAt(ctx context.Context, asset, quote cano
 		       recovered_at_ledger = NULLIF($4::bigint, 0),
 		       released_by         = $5
 		 WHERE asset_id = $1 AND quote_id = $2 AND recovered_at IS NULL
+		   AND ($6::boolean OR frozen_at <= $3::timestamptz)
 	`
 	res, err := s.db.ExecContext(ctx, q,
-		asset.String(), quote.String(), now, int64(ledger), releasedBy)
+		asset.String(), quote.String(), now, int64(ledger), releasedBy, at.IsZero())
 	if err != nil {
 		return fmt.Errorf("timescale: MarkRecovered %s/%s: %w",
 			asset.String(), quote.String(), err)

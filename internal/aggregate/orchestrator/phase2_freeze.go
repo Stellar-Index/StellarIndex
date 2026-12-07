@@ -548,7 +548,15 @@ func (o *Orchestrator) releaseFreeze(
 	}
 	// An operator closes its own record and a lapse is the recovery sweep's to judge; only an automatic release is finished here.
 	if transition == freeze.TransitionReleased {
-		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window, releasedAt: o.clock()}
+		// The row is the pair's: it ends when the last window releases, so every pending release of the pair moves to now.
+		now := o.clock()
+		for k, p := range o.pendingReleases {
+			if p.pair == pair {
+				p.releasedAt = now
+				o.pendingReleases[k] = p
+			}
+		}
+		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window, releasedAt: now}
 	}
 
 	// The marker and durable ladder are keyed by (asset, quote) but windows run independently, and the marker's presence is the pair-wide `flags.frozen`, so it must stay set while ANY window is frozen.
@@ -625,7 +633,7 @@ func (o *Orchestrator) clearReleasedMarker(ctx context.Context, pair canonical.P
 type pendingRelease struct {
 	pair   canonical.Pair
 	window time.Duration
-	// releasedAt is when the freeze ended, which a close that lands ticks later still records.
+	// releasedAt is when the pair's latest window released, which a close that lands ticks later still records.
 	releasedAt time.Time
 }
 

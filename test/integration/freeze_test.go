@@ -751,8 +751,8 @@ func TestFreezeEvents_ReleaseWithUnknownLedgerClosesTheRow(t *testing.T) {
 	}
 }
 
-// A close that lands after the freeze ended records the release time, not the time the close landed; a release time
-// before the row opened is clamped to it; the ledger is left NULL because the current one is later than the release.
+// A close that lands after the freeze ended records the release time, not the time the close landed; a row opened
+// after the release time is a later freeze and stays open; the ledger is left NULL because the current one is later than the release.
 func TestFreezeEvents_MarkRecoveredAtRecordsTheReleaseTime(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -794,11 +794,11 @@ func TestFreezeEvents_MarkRecoveredAtRecordsTheReleaseTime(t *testing.T) {
 	if err := sink.RecordFreeze(ctx, asset, quote, "0.874500000000", decision); err != nil {
 		t.Fatalf("second RecordFreeze: %v", err)
 	}
-	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, time.Now().UTC().Add(-time.Hour)); err != nil {
-		t.Fatalf("MarkRecoveredAt before the row opened: %v", err)
+	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, time.Now().UTC().Add(-time.Hour)); !errors.Is(err, freeze.ErrNoOpenRow) {
+		t.Fatalf("setup: %v", err)
 	}
-	if frozenAt, got, _, _ := read(); !got.Equal(frozenAt) {
-		t.Errorf("recovered_at %s, want it clamped to frozen_at %s", got, frozenAt)
+	if n := countOpenFreezeRows(t, ctx, dsn, asset.String(), quote.String()); n != 1 {
+		t.Errorf("%d open rows after a release older than the row, want the later freeze left open", n)
 	}
 
 	if err := sink.MarkRecoveredAt(ctx, asset, quote, freeze.ReleasedBySystemRecovery, time.Time{}); err == nil {
