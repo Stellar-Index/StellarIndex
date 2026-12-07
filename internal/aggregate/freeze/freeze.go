@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -889,6 +890,41 @@ func NewLooker(cache RedisCache) (*Looker, error) {
 		return nil, errors.New("freeze: RedisCache is required")
 	}
 	return &Looker{cache: cache}, nil
+}
+
+// FrozenWindows reports which aggregation windows the pair's marker holds a live ladder for. An empty list beside
+// frozen=true means the marker cannot say (written before per-window ladders, inherited from a frozen leg, carrying an
+// unowned ladder, or undecodable): the freeze then covers every window.
+func (l *Looker) FrozenWindows(ctx context.Context, asset, quote canonical.Asset) (frozen bool, windows []time.Duration, err error) {
+	key := cachekeys.Freeze(asset, quote)
+	raw, err := l.cache.Get(ctx, key.String()).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("freeze: cache get %s: %w", key, err)
+	}
+	windows, _ = markerWindows(raw)
+	return true, windows, nil
+}
+
+// markerWindows lists the windows a marker body holds a live ladder for; ok=false when the body cannot say.
+func markerWindows(raw []byte) (windows []time.Duration, ok bool) {
+	var marker Marker
+	if json.Unmarshal(raw, &marker) != nil || !marker.Windowed || marker.UnownedLadder.Active() {
+		return nil, false
+	}
+	for label, st := range marker.Ladders {
+		w, err := time.ParseDuration(label)
+		if err != nil || w <= 0 {
+			return nil, false
+		}
+		if st.Active() {
+			windows = append(windows, w)
+		}
+	}
+	slices.Sort(windows)
+	return windows, true
 }
 
 // FrozenForPair reports whether (asset, quote) has a live marker; on a Redis error the caller logs and serves frozen=false.
