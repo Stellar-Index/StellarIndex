@@ -12,7 +12,7 @@ import (
 )
 
 // A concentrated pool's event must reach the store with shares absent, so its liquidity is never stored as LP shares; a
-// shares-last event keeps its shares.
+// classic event keeps its shares.
 func TestAquariusLiquidityRow_concentratedHasNoShares(t *testing.T) {
 	amounts := []canonical.Amount{canonical.NewAmount(big.NewInt(37_766_771)), canonical.NewAmount(big.NewInt(8_000))}
 	cl := aquariusLiquidityRow(aquarius.LiquidityEvent{
@@ -26,6 +26,6 @@ func TestAquariusLiquidityRow_concentratedHasNoShares(t *testing.T) {
 		Action: aquarius.LiquidityDeposit, Amounts: amounts, Shares: canonical.NewAmount(big.NewInt(30)),
 	})
 	if classic.SharesAbsent || classic.Shares.String() != "30" {
-		t.Errorf("shares-last row = %+v, want shares 30 present", classic)
+		t.Errorf("classic row = %+v, want shares 30 present", classic)
 	}
 }

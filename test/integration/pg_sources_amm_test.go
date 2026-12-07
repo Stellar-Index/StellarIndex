@@ -204,6 +204,7 @@ func TestAquariusLiquidityRoundTrip(t *testing.T) {
 	}
 
 	assertConcentratedRebuildRewritesInPlace(ctx, t, store, t0.Add(3*time.Hour), tokenA, tokenB)
+	assertClassicRebuildRewritesInPlace(ctx, t, store, t0.Add(4*time.Hour), tokenA, tokenB)
 }
 
 // A row stored with a misread body order by live ingest is rewritten by a rebuild's higher generation (shares NULL, amounts corrected),
@@ -241,6 +242,48 @@ func assertConcentratedRebuildRewritesInPlace(ctx context.Context, t *testing.T,
 	}
 	store.SetDeriveGeneration(1_764_000_000)
 	if err := store.InsertAquariusLiquidity(ctx, ev([]int64{0, 9_999_999}, 0, true)); err != nil {
+		t.Fatalf("rebuild upsert: %v", err)
+	}
+	check("after rebuild")
+	store.SetDeriveGeneration(0)
+	if err := store.InsertAquariusLiquidity(ctx, wrong); err != nil {
+		t.Fatalf("live re-delivery: %v", err)
+	}
+	check("after live re-delivery")
+}
+
+// A classic row stored with the share amount read last is rewritten by a rebuild's higher generation: shares and both
+// amounts take the corrected values, and a later live gen-0 re-delivery of the old decode cannot revert them.
+func assertClassicRebuildRewritesInPlace(ctx context.Context, t *testing.T, store *timescale.Store, at time.Time, tokenA, tokenB string) {
+	t.Helper()
+	const pool = "CCY2PXGMKNQHO7WNYXEWX76L2C5BH3JUW3RCATGUYKY7QQTRILBZIFWV"
+	ev := func(a0, a1, shares int64) timescale.AquariusLiquidityEvent {
+		return timescale.AquariusLiquidityEvent{
+			ContractID: pool, Ledger: 65_848_348, LedgerCloseTime: at, EventIndex: 3,
+			TxHash: "549e049ea16ca28e33107f932ff71d09f2065937440cc9b606138272e7a9d13e",
+			Action: timescale.AquariusLiquidityDeposit, Tokens: []string{tokenA, tokenB},
+			Amounts: []canonical.Amount{canonical.NewAmount(big.NewInt(a0)), canonical.NewAmount(big.NewInt(a1))},
+			Shares:  canonical.NewAmount(big.NewInt(shares)),
+		}
+	}
+	wrong := ev(116_526_264, 5_000_000, 3_026_374_753) // body [116526264, 5000000, 3026374753] read shares last
+	check := func(stage string) {
+		t.Helper()
+		var shares, a0, a1 string
+		if err := store.DB().QueryRowContext(ctx,
+			`SELECT MAX(shares::text), MAX(amount::text) FILTER (WHERE token_index = 0), MAX(amount::text) FILTER (WHERE token_index = 1)
+			   FROM aquarius_liquidity WHERE contract_id = $1`, pool).Scan(&shares, &a0, &a1); err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
+		if shares != "116526264" || a0 != "5000000" || a1 != "3026374753" {
+			t.Errorf("%s: shares %s amounts [%s %s]; want 116526264 and [5000000 3026374753]", stage, shares, a0, a1)
+		}
+	}
+	if err := store.InsertAquariusLiquidity(ctx, wrong); err != nil {
+		t.Fatalf("live insert: %v", err)
+	}
+	store.SetDeriveGeneration(1_765_000_000)
+	if err := store.InsertAquariusLiquidity(ctx, ev(5_000_000, 3_026_374_753, 116_526_264)); err != nil {
 		t.Fatalf("rebuild upsert: %v", err)
 	}
 	check("after rebuild")

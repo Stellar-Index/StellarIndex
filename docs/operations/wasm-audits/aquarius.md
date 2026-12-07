@@ -585,6 +585,11 @@ the share amount last until this was checked against the lake.
 - On stable pool `CAMXZXXBD7DFBLYLHUW24U4MY37X7SU5XXT5ZVVUBXRXWLAIM7INI7G2` a
   sampled body is `[153156118, 78646494, 74637792]`: the first value is the
   sum of the other two.
+- Three-token stable pools (252 four-value events on 7 pools) follow the same
+  order. A deposit into an emptied pool at ledger 65,828,806 is
+  `[17540714327, 1304214287, 15960301355, 302802024]` and its same-operation
+  `update_reserves` is `[1304214287, 15960301355, 302802024]`; the deposits at
+  65,826,934 and 65,812,280 on that pool match the same way.
 
 No build in the audited set is known to emit the share amount last.
 
