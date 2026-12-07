@@ -80,6 +80,7 @@ func (o *Orchestrator) triangulateAll(ctx context.Context) {
 		edges, legStatus := o.buildWindowEdges(ctx, window, bucketEnd)
 		for i := range o.cfg.Triangulations {
 			outcome := o.routeTarget(ctx, o.cfg.Triangulations[i], window, edges, legStatus[i])
+			o.retireInheritedFreeze(ctx, o.cfg.Triangulations[i].Target, window, now, legStatus[i].hardErr != "")
 			o.settleDirect(ctx, o.cfg.Triangulations[i].Target, window, outcome == "ok")
 			obs.AggregatorTriangulationsTotal.WithLabelValues(outcome).Inc()
 		}
@@ -93,6 +94,28 @@ func (o *Orchestrator) tickClock() time.Time {
 		return o.clock().UTC()
 	}
 	return o.tickNow
+}
+
+// retireInheritedFreeze drops a target window's inherited freeze from the marker on the first tick that did not inherit
+// it, so a reader stops taking that window's now-current value for a held one. A tick whose legs could not be read
+// decides nothing; a failed retire is tried again next tick.
+func (o *Orchestrator) retireInheritedFreeze(ctx context.Context, target canonical.Pair, window time.Duration, now time.Time, undecided bool) {
+	key := target.String() + ":" + window.String()
+	marked, ok := o.inheritedFreezes[key]
+	if !ok || marked.Equal(now) || undecided {
+		return
+	}
+	named, ok := o.cfg.FreezeWriter.(InheritedFreezeMarker)
+	if !ok {
+		delete(o.inheritedFreezes, key)
+		return
+	}
+	if err := named.RetireInherited(ctx, target.Base, target.Quote, window); err != nil {
+		o.logger.Warn("triangulation: inherited freeze retire failed — retried next tick",
+			"chain", target.String(), "window", window.String(), "err", err)
+		return
+	}
+	delete(o.inheritedFreezes, key)
 }
 
 // chainLegStatus is the per-chain leg result: frozen (target inherits the freeze), hardFail (Redis/parse, target untrustworthy this tick), legDry (missing_leg, so any route found is a SUBSTITUTE reroute, not the documented chain).
@@ -742,6 +765,7 @@ func (o *Orchestrator) inheritLegFreeze(
 		}
 		return o.cfg.FreezeWriter.Mark(ctx, chain.Target.Base, chain.Target.Quote, frozenValue, decision)
 	}
+	o.inheritedFreezes[chain.Target.String()+":"+window.String()] = o.tickClock()
 	if err := mark(); err != nil {
 		o.logger.Warn("triangulation: inherited freeze marker write failed",
 			"chain", chain.Target.String(), "err", err)

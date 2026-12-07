@@ -363,3 +363,54 @@ func TestLooker_FrozenWindows_Inherited(t *testing.T) {
 	}
 	check("an unscoped mark cannot say")
 }
+
+// An inherited window that stops inheriting leaves the marker at once, while a sibling still inheriting keeps it; the
+// last one out deletes a marker nothing else holds, and a marker with a ladder of its own stays.
+func TestWriter_RetireInherited(t *testing.T) {
+	ctx := context.Background()
+	asset, quote := nativeUSD(t)
+	_, rdb := newRedis(t)
+	l, _ := freeze.NewLooker(rdb)
+	w, err := freeze.NewWriter(rdb, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	check := func(step string, wantFrozen bool, want ...time.Duration) {
+		t.Helper()
+		frozen, got, err := l.FrozenWindows(ctx, asset, quote)
+		if err != nil || frozen != wantFrozen || !slices.Equal(got, want) {
+			t.Errorf("%s: FrozenWindows = (%v, %v, %v), want (%v, %v, nil)", step, frozen, got, err, wantFrozen, want)
+		}
+	}
+	inherit := func(window time.Duration) {
+		t.Helper()
+		if err := w.MarkInherited(ctx, asset, quote, window, "0.1242", freezeDecision()); err != nil {
+			t.Fatalf("MarkInherited(%s): %v", window, err)
+		}
+	}
+	retire := func(window time.Duration) {
+		t.Helper()
+		if err := w.RetireInherited(ctx, asset, quote, window); err != nil {
+			t.Fatalf("RetireInherited(%s): %v", window, err)
+		}
+	}
+
+	inherit(shortWindow)
+	inherit(longWindow)
+	retire(shortWindow)
+	inherit(longWindow) // the sibling's next tick must not bring the retired window back
+	check("5m recovered, 1h still inherited", true, longWindow)
+	retire(shortWindow)
+	check("retiring a window the marker does not name", true, longWindow)
+	retire(longWindow)
+	check("last inherited window retired", false)
+	retire(longWindow)
+	check("retire with no marker", false)
+
+	inherit(longWindow)
+	if err := w.MarkHoldForWindow(ctx, asset, quote, shortWindow, "0.1242", freezeDecision(), freshState(time.Now().UTC()), 14*time.Minute); err != nil {
+		t.Fatalf("MarkHoldForWindow: %v", err)
+	}
+	retire(longWindow)
+	check("the pair's own ladder keeps the marker", true, shortWindow)
+}

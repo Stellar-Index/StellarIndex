@@ -547,6 +547,42 @@ func (w *Writer) mergeLadders(
 	return true, ladders, unowned, unownedSince, prior
 }
 
+// RetireInherited drops one window's inherited freeze from the marker, KEEPTTL, and deletes a marker nothing else holds;
+// no-op on a marker that does not name the window.
+func (w *Writer) RetireInherited(ctx context.Context, asset, quote canonical.Asset, window time.Duration) error {
+	label := windowLabel(window)
+	key := cachekeys.Freeze(asset, quote)
+	marker, ok, err := w.readMarker(ctx, key)
+	if err != nil {
+		return err
+	}
+	if _, named := marker.Inherited[label]; !ok || !named {
+		return nil
+	}
+	delete(marker.Inherited, label)
+	now := w.now()
+	for k, until := range marker.Inherited {
+		if !until.After(now) {
+			delete(marker.Inherited, k)
+		}
+	}
+	if len(marker.Inherited) == 0 && !marker.Windowed && !marker.State.Active() && !marker.UnownedLadder.Active() {
+		if err := w.cache.Del(ctx, key.String()).Err(); err != nil {
+			return fmt.Errorf("freeze: cache del %s: %w", key, err)
+		}
+		return nil
+	}
+	body, err := json.Marshal(marker)
+	if err != nil {
+		return fmt.Errorf("freeze: marshal marker: %w", err)
+	}
+	err = w.cache.SetArgs(ctx, key.String(), body, redis.SetArgs{Mode: "XX", KeepTTL: true}).Err()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return fmt.Errorf("freeze: cache set %s: %w", key, err)
+	}
+	return nil
+}
+
 // inheritedWindows carries the prior marker's unexpired inherited windows and adds `inherited` for one flat TTL. An
 // unscoped write that names no window drops them all: it is a freeze the marker cannot place.
 func inheritedWindows(prior *Marker, label, inherited string, now time.Time, ttl time.Duration) map[string]time.Time {

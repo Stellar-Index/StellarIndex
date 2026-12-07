@@ -532,6 +532,53 @@ func TestTriangulate_InheritedFreeze_MarkerNamesTheWindow(t *testing.T) {
 	}
 }
 
+// The first tick that does not inherit a window's freeze retires it from the marker; the inheriting tick itself and a
+// tick whose legs could not be read leave it.
+func TestTriangulate_InheritedFreeze_RetiredWhenNoLongerInherited(t *testing.T) {
+	target := mkPair(t, "crypto", "XLM", "fiat", "EUR")
+	short, long := 5*time.Minute, time.Hour
+	cache, _ := newTestRedis(t)
+	writer, err := freeze.NewWriter(cache, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	o := New(nil, cache, Config{Windows: []time.Duration{short, long}, FreezeWriter: writer})
+	ctx := context.Background()
+	looker, _ := freeze.NewLooker(cache)
+	windows := func() []time.Duration {
+		t.Helper()
+		_, got, err := looker.FrozenWindows(ctx, target.Base, target.Quote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	tick := time.Now().UTC()
+	for _, w := range []time.Duration{short, long} {
+		if err := writer.MarkInherited(ctx, target.Base, target.Quote, w, "0.9", anomaly.Decision{Action: anomaly.ActionFreeze}); err != nil {
+			t.Fatalf("MarkInherited: %v", err)
+		}
+		o.inheritedFreezes[target.String()+":"+w.String()] = tick
+	}
+
+	o.retireInheritedFreeze(ctx, target, short, tick, false)
+	if got := windows(); !slices.Equal(got, []time.Duration{short, long}) {
+		t.Fatalf("the inheriting tick retired its own mark: %v", got)
+	}
+	next := tick.Add(5 * time.Second)
+	o.retireInheritedFreeze(ctx, target, short, next, true)
+	if got := windows(); !slices.Equal(got, []time.Duration{short, long}) {
+		t.Fatalf("a tick that could not read the legs retired the mark: %v", got)
+	}
+	o.retireInheritedFreeze(ctx, target, short, next, false)
+	if got := windows(); !slices.Equal(got, []time.Duration{long}) {
+		t.Errorf("windows after the 5m window stopped inheriting = %v, want [%s]", got, long)
+	}
+	if _, kept := o.inheritedFreezes[target.String()+":"+short.String()]; kept {
+		t.Error("the retired window is still tracked")
+	}
+}
+
 // TestTriangulate_FrozenLegStaysRefusedOnATickItsWindowIsEmpty: the laundering guard read a per-tick set written only by engageFreeze, but refreshPairWindow returns before the freeze step on an empty, under-floor or VWAP-less window, so a still-frozen pair (hold and LKG still in Redis) was read as a fresh leg.
 // Tick 1 is the same-tick scenario; tick 2 is the hole.
 func TestTriangulate_FrozenLegStaysRefusedOnATickItsWindowIsEmpty(t *testing.T) {
