@@ -104,8 +104,6 @@ groups:
         for: 1h
         labels:
           severity: ticket
-          # An upstream contract upgrade explains it: /v1/status reports an observation while that alert fires for the source.
-          observation_while: stellarindex_wasm_drift
           team: stellarindex
           component: completeness
         annotations:
@@ -150,8 +148,6 @@ groups:
         for: 1h
         labels:
           severity: ticket
-          # An upstream contract upgrade explains it: /v1/status reports an observation while that alert fires for the source.
-          observation_while: stellarindex_wasm_drift
           team: stellarindex
           component: completeness
         annotations:
