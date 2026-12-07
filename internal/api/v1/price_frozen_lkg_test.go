@@ -80,6 +80,71 @@ func (h heldSincePairs) LookupTriangulatedVWAP(
 	return v, ok, err
 }
 
+// windowedFreeze is frozenPairs that also names the windows each marker holds.
+type windowedFreeze struct {
+	frozenPairs
+	windows map[string][]time.Duration
+}
+
+func (f windowedFreeze) FrozenWindows(ctx context.Context, asset, quote canonical.Asset) (bool, []time.Duration, error) {
+	frozen, err := f.FrozenForPair(ctx, asset, quote)
+	return frozen, f.windows[asset.String()+"/"+quote.String()], err
+}
+
+// With only a longer window still frozen, the 5-minute cache entry is the current value, not a held one: the answer is
+// the value held for the shortest frozen window. A marker that names no window still covers every window.
+func TestFrozenServeUsesOnlyTheFrozenWindows(t *testing.T) {
+	const current5m, held1h, held24h = "0.3050", "0.2511", "0.2498"
+	cache := lkgPairs{xlmGBP + "/300": current5m, xlmGBP + "/3600": held1h, xlmGBP + "/86400": held24h}
+	for _, tc := range []struct {
+		name       string
+		windows    []time.Duration
+		wantPrice  string
+		wantWindow string
+	}{
+		{"only 1h frozen", []time.Duration{time.Hour}, held1h, `"window_seconds":3600`},
+		{"1h and 24h frozen", []time.Duration{time.Hour, 24 * time.Hour}, held1h, `"window_seconds":3600`},
+		{"only 24h frozen", []time.Duration{24 * time.Hour}, held24h, `"window_seconds":86400`},
+		{"5m and 1h frozen", []time.Duration{5 * time.Minute, time.Hour}, current5m, `"window_seconds":300`},
+		{"marker names no window", nil, current5m, `"window_seconds":300`},
+		{"marker names only an unserved window", []time.Duration{time.Minute}, current5m, `"window_seconds":300`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := v1.New(v1.Options{
+				Prices:       movedBucketReader(),
+				Freeze:       windowedFreeze{frozenPairs{xlmGBP: true}, map[string][]time.Duration{xlmGBP: tc.windows}},
+				Triangulated: cache,
+			})
+			ts := startHTTPTest(t, srv.Handler())
+			for _, url := range []string{"/v1/price?asset=crypto:XLM&quote=fiat:GBP", "/v1/price/batch?asset_ids=crypto:XLM&quote=fiat:GBP"} {
+				status, body := getBody(t, ts.URL+url)
+				if status != http.StatusOK {
+					t.Fatalf("%s: status = %d, want 200: %s", url, status, body)
+				}
+				for _, want := range []string{`"price":"` + tc.wantPrice + `"`, tc.wantWindow, `"frozen":true`} {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s: body lacks %s: %s", url, want, body)
+					}
+				}
+			}
+		})
+	}
+}
+
+// With only a longer window frozen and nothing held for it, the answer is nothing: the 5-minute value is not the freeze's.
+func TestFrozenServeNothingHeldForTheFrozenWindow(t *testing.T) {
+	srv := v1.New(v1.Options{
+		Prices:       movedBucketReader(),
+		Freeze:       windowedFreeze{frozenPairs{xlmGBP: true}, map[string][]time.Duration{xlmGBP: {time.Hour}}},
+		Triangulated: lkgPairs{xlmGBP + "/300": "0.3050"},
+	})
+	ts := startHTTPTest(t, srv.Handler())
+	status, body := getBody(t, ts.URL+"/v1/price?asset=crypto:XLM&quote=fiat:GBP")
+	if status != http.StatusServiceUnavailable || strings.Contains(body, "0.3050") {
+		t.Errorf("status = %d, want 503 with no price: %s", status, body)
+	}
+}
+
 // A freeze serves its held value for the whole hold, so every surface serving it must stamp the value's own observed_at,
 // or a client reads a frozen price as current.
 func TestFrozenHeldValueCarriesItsOwnObservedAt(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,12 @@ type DivergenceLooker interface {
 // FrozenLooker reports whether a pair's latest bucket was frozen by the anomaly checker (ADR-0019); it reports the MARKER only, and read errors fall through with frozen=false.
 type FrozenLooker interface {
 	FrozenForPair(ctx context.Context, asset, quote canonical.Asset) (bool, error)
+}
+
+// FrozenWindowLooker is the optional per-window half of [FrozenLooker]: the aggregation windows a pair's freeze holds.
+// No windows beside frozen=true means the freeze covers every window.
+type FrozenWindowLooker interface {
+	FrozenWindows(ctx context.Context, asset, quote canonical.Asset) (frozen bool, windows []time.Duration, err error)
 }
 
 // PriceReader is the storage-side interface for /v1/price: Redis hot path (ADR-0007) with a Timescale last-trade fallback flagged stale=true.
@@ -2191,8 +2198,8 @@ type frozenResolution struct {
 	withheld error
 }
 
-// frozenHeldWindows are the aggregator windows a freeze can hold a value for, smallest first: the marker is per pair (ADR-0019) and can't
-// say which, so smallest stays closest to the 1m bucket.
+// frozenHeldWindows are the aggregator windows a freeze can hold a value for, smallest first, so the answer stays closest to the
+// 1m bucket. [Server.heldWindowsFor] narrows them to the windows the pair's marker says are frozen.
 var frozenHeldWindows = []time.Duration{5 * time.Minute, time.Hour, 24 * time.Hour}
 
 // resolveFrozenServe makes `flags.frozen` true honestly by making the VALUE the one the freeze holds (ADR-0019), from the aggregator's
@@ -2213,7 +2220,7 @@ func (s *Server) resolveFrozenServe(r *http.Request, requested, served, quote ca
 	if scamWithheld(r.Context(), s.Scam, pairBase, quote, "frozen_hold") {
 		return frozenResolution{outcome: frozenServeNothingHeld, checked: checked, withheld: newPriceWithheld(PriceWithheldScamIssuer)}
 	}
-	for _, window := range frozenHeldWindows {
+	for _, window := range s.heldWindowsFor(r, pairBase, quote) {
 		v, found, err := s.lookupCachedVWAP(r.Context(), pairBase, quote, window)
 		if err != nil {
 			if !clientAborted(r, err) {
@@ -2247,6 +2254,30 @@ func (s *Server) resolveFrozenServe(r *http.Request, requested, served, quote ca
 		}
 	}
 	return frozenResolution{outcome: frozenServeNothingHeld, checked: checked}
+}
+
+// heldWindowsFor is [frozenHeldWindows] narrowed to the windows the pair's marker holds: a recovered window's cache entry
+// is its current value, not a held one, and must not be served as the freeze's. Every window when the marker cannot say,
+// names none of them, or cannot be read.
+func (s *Server) heldWindowsFor(r *http.Request, pairBase, quote canonical.Asset) []time.Duration {
+	looker, ok := s.Freeze.(FrozenWindowLooker)
+	if !ok {
+		return frozenHeldWindows
+	}
+	_, frozen, err := looker.FrozenWindows(r.Context(), pairBase, quote)
+	if err != nil || len(frozen) == 0 {
+		return frozenHeldWindows
+	}
+	held := make([]time.Duration, 0, len(frozenHeldWindows))
+	for _, w := range frozenHeldWindows {
+		if slices.Contains(frozen, w) {
+			held = append(held, w)
+		}
+	}
+	if len(held) == 0 {
+		return frozenHeldWindows
+	}
+	return held
 }
 
 // refusedBy withdraws a held value when the caller's own read of the pair was withheld (directWithheld non-nil): the pair has a

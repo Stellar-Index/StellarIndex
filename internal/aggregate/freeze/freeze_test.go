@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -257,4 +258,49 @@ func TestWriter_MarkerSetCancelledIsNotCounted(t *testing.T) {
 	if got := testutil.ToFloat64(c) - before; got != 0 {
 		t.Fatalf("marker_set failures delta = %v, want 0", got)
 	}
+}
+
+// The marker names the windows it holds: the API serves a held value only for those. A marker that cannot say (the
+// lifecycle-free Mark, or a body that does not decode) reports none, which covers every window.
+func TestLooker_FrozenWindows(t *testing.T) {
+	ctx := context.Background()
+	asset, quote := nativeUSD(t)
+	mr, rdb := newRedis(t)
+	l, _ := freeze.NewLooker(rdb)
+	w, err := freeze.NewWriter(rdb, 0)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	check := func(step string, wantFrozen bool, want ...time.Duration) {
+		t.Helper()
+		frozen, got, err := l.FrozenWindows(ctx, asset, quote)
+		if err != nil || frozen != wantFrozen || !slices.Equal(got, want) {
+			t.Errorf("%s: FrozenWindows = (%v, %v, %v), want (%v, %v, nil)", step, frozen, got, err, wantFrozen, want)
+		}
+	}
+	check("no marker", false)
+
+	now := time.Now().UTC()
+	for _, window := range []time.Duration{longWindow, shortWindow} {
+		if err := w.MarkHoldForWindow(ctx, asset, quote, window, "0.1242", freezeDecision(), freshState(now), 14*time.Minute); err != nil {
+			t.Fatalf("MarkHoldForWindow(%s): %v", window, err)
+		}
+	}
+	check("both windows", true, shortWindow, longWindow)
+
+	if err := w.RetireWindowLadder(ctx, asset, quote, shortWindow); err != nil {
+		t.Fatalf("RetireWindowLadder: %v", err)
+	}
+	check("short window recovered", true, longWindow)
+
+	mr.FlushAll()
+	if err := w.Mark(ctx, asset, quote, "0.1242", freezeDecision()); err != nil {
+		t.Fatalf("Mark: %v", err)
+	}
+	check("marker with no ladders", true)
+
+	if err := mr.Set(cachekeys.Freeze(asset, quote).String(), "not json"); err != nil {
+		t.Fatal(err)
+	}
+	check("undecodable marker", true)
 }
