@@ -171,7 +171,8 @@ func decodeLiquidityTokens(e *events.Event, action LiquidityAction) ([]string, e
 }
 
 // decodeLiquidity decodes a volatile / stableswap pool's deposit_liquidity / withdraw_liquidity. topics: [Symbol(action), Address(token_0..n-1)];
-// body: Vec<i128> [amount_0..n-1, share_amount] (shares minted/burned). Decode by topic-count vs body-length so N-token stableswap is kept.
+// body: Vec<i128> [share_amount, amount_0..n-1] (shares minted/burned). Decode by topic-count vs body-length so N-token stableswap is kept.
+// On chain a withdraw burns exactly the shares its deposit minted, and the same-tx update_reserves moves by the amounts.
 func decodeLiquidity(e *events.Event, action LiquidityAction, closedAt time.Time) (LiquidityEvent, error) {
 	tokens, err := decodeLiquidityTokens(e, action)
 	if err != nil {
@@ -183,13 +184,13 @@ func decodeLiquidity(e *events.Event, action LiquidityAction, closedAt time.Time
 	if err != nil {
 		return LiquidityEvent{}, fmt.Errorf("%w: %s body: %w", ErrMalformedPayload, action, err)
 	}
-	// n token amounts + 1 trailing share amount.
+	// 1 leading share amount + n token amounts.
 	if len(vals) != nTokens+1 {
 		return LiquidityEvent{}, fmt.Errorf("%w: %s body length %d != %d tokens + 1 (shares)",
 			ErrMalformedPayload, action, len(vals), nTokens)
 	}
-	amounts := vals[:nTokens]
-	shares := vals[nTokens]
+	shares := vals[0]
+	amounts := vals[1:]
 	for i, a := range amounts {
 		if a.Sign() < 0 {
 			return LiquidityEvent{}, fmt.Errorf("%w: %s amount[%d] negative: %s", ErrMalformedPayload, action, i, a)
@@ -269,7 +270,7 @@ var (
 	decodeAmountVec    = sdkDecodeAmountVec
 )
 
-// sdkDecodeAmountVec unpacks a Vec of i128 (reserves, or [amounts..., shares]). A non-i128 element is
+// sdkDecodeAmountVec unpacks a Vec of i128 (reserves, or [shares, amounts...]). A non-i128 element is
 // rejected rather than truncated (ADR-0003).
 func sdkDecodeAmountVec(valueB64 string) ([]canonical.Amount, error) {
 	body, err := scval.Parse(valueB64)

@@ -124,10 +124,10 @@ const AttrLiquidityLayout = "liquidity_layout"
 // verbatim so a type name this binary cannot map is kept for one that can.
 const AttrPoolType = "pool_type"
 
-// Liquidity body layouts. Both have three i128s for a two-token pool, so the body alone cannot tell them apart.
+// Liquidity body layouts. Both lead with the share or liquidity amount; a concentrated pool has no fungible share.
 const (
-	// LayoutSharesLast is the volatile / stableswap body [amount_0..amount_{n-1}, shares].
-	LayoutSharesLast = "shares_last"
+	// LayoutSharesFirst is the volatile / stableswap body [shares, amount_0..amount_{n-1}].
+	LayoutSharesFirst = "shares_first"
 	// LayoutConcentrated is a concentrated pool's deposit/withdraw_liquidity body [liquidity, amount0, amount1].
 	LayoutConcentrated = "concentrated"
 )
@@ -202,12 +202,12 @@ var MainnetConcentratedPools = []string{
 }
 
 // LayoutForAnnouncement is the liquidity layout an add_pool's pool-type Symbol implies, or "" when unknown. The census of
-// every router add_pool has exactly three names: "constant" and "stable" (shares-last) and "concentrated"; any other name
+// every router add_pool has exactly three names: "constant" and "stable" (shares-first) and "concentrated"; any other name
 // is unknown rather than assumed classic.
 func LayoutForAnnouncement(poolType string) string {
 	switch poolType {
 	case "constant", "stable":
-		return LayoutSharesLast
+		return LayoutSharesFirst
 	case PoolConcentrated.String():
 		return LayoutConcentrated
 	}
@@ -647,7 +647,7 @@ func LayoutConflicts(recorded map[string]string) []string {
 		var want string
 		switch {
 		case slices.Contains(MainnetPools, pool):
-			want = LayoutSharesLast
+			want = LayoutSharesFirst
 		case slices.Contains(MainnetConcentratedPools, pool):
 			want = LayoutConcentrated
 		default:

@@ -110,8 +110,8 @@ ledger 62,339,683, announce type `concentrated` (census 2026-11-26). On
 `CABOSWXYBLE2UJKYWITFRICR37D4UOB75CNXIH7VI5ZKKL526GFHXAUI` the one
 `trade` (ledger 65,678,793) is `[sold, bought, fee]` and moves
 `update_reserves` accordingly, but `deposit_liquidity` and
-`withdraw_liquidity` are `[liquidity, amount0, amount1]` rather than the
-classic `[amount0, amount1, shares]` with the same arity. The decoder
+`withdraw_liquidity` are `[liquidity, amount0, amount1]`: the leading value
+is position liquidity where a classic pool carries its share amount. The decoder
 therefore decodes liquidity by the pool's layout from `add_pool` and
 refuses a pool whose layout is unknown; see
 [docs/protocols/aquarius.md](../../protocols/aquarius.md#concentrated-liquidity-pools)
@@ -499,7 +499,8 @@ to the same-tx `position_update` delta, and 300 withdraws from
 findings above) and the 2026-10-08 string check of `1d728cc0…`, `12fca5a7…`
 and `155a17b9…` passed these builds for a decoder that read every
 `deposit_liquidity` / `withdraw_liquidity` body as `[amount_0, amount_1,
-shares]`. For these concentrated builds that was wrong: the body is
+shares]`. That order was wrong for every build (see "Liquidity body order"
+below); for these concentrated builds the body is
 `[liquidity, amount0, amount1]`. A string check cannot see body order, and the
 2026-10-08 lake check of N+1 amounts covered only the four builds without
 `update_reserves`. The evidence now is the 400 deposits and 300 withdraws
@@ -560,6 +561,32 @@ Not established: what the 16 unannounced contracts on this hash are.
   rewards-enhanced pools) emit the same trade-event shape, as does the one
   `trade` observed on a concentrated pool. `deposit_liquidity` / `withdraw_liquidity` are decoded
   by the pool's layout (Pool-type orthogonality, above).
+
+## Liquidity body order
+
+Classic (`constant`) and `stable` pools emit `deposit_liquidity` and
+`withdraw_liquidity` as `[shares, amount_0 … amount_{n-1}]`. The decoder read
+the share amount last until this was checked against the lake.
+
+- On pool `CCY2PXGMKNQHO7WNYXEWX76L2C5BH3JUW3RCATGUYKY7QQTRILBZIFWV` the
+  deposit at ledger 65,848,348 is `[116526264, 5000000, 3026374753]` and the
+  withdraw at 65,848,350 is `[116526264, 4999999, 3026374746]`: the leading
+  value is identical (minted, then burned) and the other two differ by
+  rounding.
+- A first deposit mints `sqrt(amount_0 × amount_1)`. The package's two
+  earliest fixtures fit only with shares first: `[300000000000,
+  3000000000000, 30000000000]` and `[1957242050, 19087470280, 200870534]`.
+- Across every 3-value liquidity event paired with its same-operation
+  `update_reserves` (ledgers 57,714,185 – 65,873,134), 57,887 events have the
+  second and third values in the pool's reserve ratio and the first and second
+  not; 126 fit the opposite reading, all on stable or concentrated pools where
+  the ratio test does not discriminate. The remainder are one-sided or
+  off-ratio and are not told apart by this test.
+- On stable pool `CAMXZXXBD7DFBLYLHUW24U4MY37X7SU5XXT5ZVVUBXRXWLAIM7INI7G2` a
+  sampled body is `[153156118, 78646494, 74637792]`: the first value is the
+  sum of the other two.
+
+No build in the audited set is known to emit the share amount last.
 
 ## References
 

@@ -237,13 +237,13 @@ The router's `add_pool` body is `Vec[Address(pool), Symbol(pool_type), …]`.
 The 2026-11-26 census of all 395 `add_pool` events found exactly three type
 names: `constant` (281), `stable` (51) and `concentrated` (63, the first at
 ledger 62,339,683, `CCV2X5THRWCT7HCGJU42DMOVYLAARVIPEDG2LQOVVA2WGONF2MZY2OX6`).
-20 of the 63 had been in the curated `MainnetPools` and were decoded
-shares-last; they moved to `MainnetConcentratedPools`.
+20 of the 63 had been in the curated `MainnetPools` and were decoded as
+classic pools; they moved to `MainnetConcentratedPools`.
 
 On concentrated pools `trade` and `update_reserves` have the classic shape,
 but `deposit_liquidity` and `withdraw_liquidity` (3 topics, 3×i128, the same
-arity as a two-token classic pool) are ordered `[liquidity, amount0, amount1]`,
-not `[amount0, amount1, shares]`. In every deposit fixture `update_reserves`
+arity as a two-token classic pool) are ordered `[liquidity, amount0, amount1]`:
+the leading value is position liquidity, not a fungible share. In every deposit fixture `update_reserves`
 equals the running sums of `amount0` / `amount1` and `position_update`'s delta
 equals `liquidity`. In 400 deposit transactions sampled from
 62,341,446 – 64,577,704, `liquidity` equals the same-tx `position_update`
@@ -256,7 +256,7 @@ WASM audit). Lake counts from 62,339,683: `deposit_liquidity`
 
 The decoder keeps a per-pool liquidity layout in the gate. A pool is
 `concentrated` when its `add_pool` names that type or it is in
-`MainnetConcentratedPools`; it is shares-last when its `add_pool` names
+`MainnetConcentratedPools`; it is shares-first when its `add_pool` names
 `constant` / `stable` or it is in `MainnetPools`. Any other pool's liquidity
 events are refused (`ErrUnknownLiquidityLayout`); a refusal counts as
 projector `decode_error`, and the decode-failed log line carries the error.

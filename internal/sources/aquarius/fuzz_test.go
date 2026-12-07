@@ -207,12 +207,12 @@ func FuzzDecodeAmountVecEvents(f *testing.F) {
 			t.Fatalf("tokens %v, want %v", lq.Tokens, tokens)
 		}
 		for i, a := range lq.Amounts {
-			if a.BigInt().Cmp(want[i]) != 0 {
-				t.Fatalf("amount[%d]=%s, want %s", i, a, want[i])
+			if a.BigInt().Cmp(want[i+1]) != 0 {
+				t.Fatalf("amount[%d]=%s, want %s", i, a, want[i+1])
 			}
 		}
-		if lq.Shares.BigInt().Cmp(want[nTokens]) != 0 {
-			t.Fatalf("shares=%s, want %s", lq.Shares, want[nTokens])
+		if lq.Shares.BigInt().Cmp(want[0]) != 0 {
+			t.Fatalf("shares=%s, want %s", lq.Shares, want[0])
 		}
 	})
 }

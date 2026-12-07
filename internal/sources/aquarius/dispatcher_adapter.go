@@ -33,7 +33,7 @@ func NewDecoder(opts ...contractid.Option) *Decoder {
 func mainnetLayoutSeed() map[string]contractid.Attrs {
 	seed := make(map[string]contractid.Attrs, len(MainnetPools)+len(MainnetConcentratedPools))
 	for _, p := range MainnetPools {
-		seed[p] = contractid.Attrs{AttrLiquidityLayout: LayoutSharesLast}
+		seed[p] = contractid.Attrs{AttrLiquidityLayout: LayoutSharesFirst}
 	}
 	for _, p := range MainnetConcentratedPools {
 		seed[p] = contractid.Attrs{AttrLiquidityLayout: LayoutConcentrated}
@@ -199,7 +199,7 @@ func (d *Decoder) emitLiquidity(ev *events.Event, closedAt time.Time, kind strin
 		err error
 	)
 	switch layout := d.reg.AttrsOf(ev.ContractID)[AttrLiquidityLayout]; layout {
-	case LayoutSharesLast:
+	case LayoutSharesFirst:
 		lq, err = decodeLiquidity(ev, action, closedAt)
 	case LayoutConcentrated:
 		lq, err = decodeConcentratedLiquidity(ev, action, closedAt)

@@ -206,7 +206,7 @@ func TestAquariusLiquidityRoundTrip(t *testing.T) {
 	assertConcentratedRebuildRewritesInPlace(ctx, t, store, t0.Add(3*time.Hour), tokenA, tokenB)
 }
 
-// A row stored shares-last by live ingest is rewritten by a rebuild's higher generation (shares NULL, amounts corrected),
+// A row stored with a misread body order by live ingest is rewritten by a rebuild's higher generation (shares NULL, amounts corrected),
 // and a later live gen-0 re-delivery of the old decode cannot revert it.
 func assertConcentratedRebuildRewritesInPlace(ctx context.Context, t *testing.T, store *timescale.Store, at time.Time, tokenA, tokenB string) {
 	t.Helper()
@@ -221,7 +221,7 @@ func assertConcentratedRebuildRewritesInPlace(ctx context.Context, t *testing.T,
 			SharesAbsent: absent,
 		}
 	}
-	wrong := ev([]int64{12_196_208_501, 0}, 9_999_999, false) // the shares-last misread of [liquidity, 0, 9999999]
+	wrong := ev([]int64{12_196_208_501, 0}, 9_999_999, false) // a trailing-shares misread of [liquidity, 0, 9999999]
 	check := func(stage string) {
 		t.Helper()
 		var withShares int

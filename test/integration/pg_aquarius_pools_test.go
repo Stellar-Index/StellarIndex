@@ -89,8 +89,8 @@ func TestAquariusPools_layoutSurvivesRestart(t *testing.T) {
 			t.Fatalf("%s: Decode = %v, %v", pool, out, err)
 		}
 		lq, ok := out[0].(aquarius.LiquidityEvent)
-		// body [7, 8, 9]: concentrated reads liquidity 7 and amounts [8 9]; shares-last reads amounts [7 8] and shares 9.
-		if !ok || lq.Concentrated != wantCL || (wantCL && lq.Liquidity.String() != "7") || (!wantCL && lq.Shares.String() != "9") {
+		// body [7, 8, 9]: concentrated reads liquidity 7 and amounts [8 9]; shares-first reads shares 7 and the same amounts.
+		if !ok || lq.Concentrated != wantCL || (wantCL && lq.Liquidity.String() != "7") || (!wantCL && (lq.Shares.String() != "7" || lq.Amounts[0].String() != "8")) {
 			t.Errorf("%s: decoded %+v, want concentrated=%v", pool, lq, wantCL)
 		}
 	}

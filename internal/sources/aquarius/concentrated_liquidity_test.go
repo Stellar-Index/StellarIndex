@@ -321,14 +321,14 @@ func TestLiquidity_unknownLayoutFailsLoud(t *testing.T) {
 	}
 }
 
-// A curated pool keeps the shares-last order.
-func TestLiquidity_curatedPoolIsSharesLast(t *testing.T) {
+// A curated pool reads shares first.
+func TestLiquidity_curatedPoolIsSharesFirst(t *testing.T) {
 	lq, ok := decodeOne(t, NewDecoder(), events.Event{
 		ContractID: MainnetPools[0], Ledger: 65_700_000, LedgerClosedAt: "2026-11-26T03:09:59Z",
 		Topic: []string{TopicSymbolDepositLiquidity, realDepositTokenA, realDepositTokenB}, Value: realDepositBody,
 	}).(LiquidityEvent)
-	if !ok || lq.Concentrated || lq.Shares.String() != "30000000000" {
-		t.Fatalf("decoded %+v, want a shares-last LiquidityEvent", lq)
+	if !ok || lq.Concentrated || lq.Shares.String() != "300000000000" {
+		t.Fatalf("decoded %+v, want a shares-first LiquidityEvent", lq)
 	}
 }
 
@@ -380,8 +380,8 @@ func TestAddPool_firstLayoutWins(t *testing.T) {
 	announce(learned, "concentrated")
 	hooked = 0
 	for _, re := range []struct{ pool, typ, want string }{
-		{MainnetPools[0], "concentrated", LayoutSharesLast},
-		{MainnetPools[0], "constant_product", LayoutSharesLast},
+		{MainnetPools[0], "concentrated", LayoutSharesFirst},
+		{MainnetPools[0], "constant_product", LayoutSharesFirst},
 		{learned, "stable", LayoutConcentrated},
 		{learned, "constant_product", LayoutConcentrated},
 	} {
@@ -410,7 +410,7 @@ func TestLayoutConflicts(t *testing.T) {
 
 func TestLayoutForAnnouncement(t *testing.T) {
 	for typ, want := range map[string]string{
-		"concentrated": LayoutConcentrated, "constant": LayoutSharesLast, "stable": LayoutSharesLast,
+		"concentrated": LayoutConcentrated, "constant": LayoutSharesFirst, "stable": LayoutSharesFirst,
 		"": "", "constant_product": "", "Stable": "",
 	} {
 		if got := LayoutForAnnouncement(typ); got != want {
