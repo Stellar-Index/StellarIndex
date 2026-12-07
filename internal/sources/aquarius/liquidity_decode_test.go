@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"math/big"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ const (
 	realReservesBody   = "AAAAEAAAAAEAAAACAAAACgAAAAAAAAAAAAI1MwpaN94AAAAKAAAAAAAAAAAAAApZwurvlA=="
 
 	// deposit_liquidity — topics [Symbol, token_a, token_b];
-	// body Vec<i128> = [amount_a, amount_b, shares].
+	// body Vec<i128> = [shares, amount_a, amount_b].
 	realDepositTopic0 = "AAAADwAAABFkZXBvc2l0X2xpcXVpZGl0eQAAAA=="
 	realDepositTokenA = "AAAAEgAAAAEohS9owZhIjjRvsSEu1QKQU3Ycwk9FM5LjU5ggGwgl5w=="
 	realDepositTokenB = "AAAAEgAAAAH11jazyNfMbuETxJua4J17ahzuszBS8wEhqdKJ5mYnUw=="
@@ -115,7 +116,7 @@ func TestDecodeLiquidity_realDeposit(t *testing.T) {
 		"CAUIKL3IYGMERDRUN6YSCLWVAKIFG5Q4YJHUKM4S4NJZQIA3BAS6OJPK",
 		"CD25MNVTZDL4Y3XBCPCJXGXATV5WUHHOWMYFF4YBEGU5FCPGMYTVG5JY",
 	}
-	wantAmounts := []string{"300000000000", "3000000000000"}
+	wantAmounts := []string{"3000000000000", "30000000000"}
 	if len(lq.Tokens) != 2 || len(lq.Amounts) != 2 {
 		t.Fatalf("tokens=%d amounts=%d, want 2/2", len(lq.Tokens), len(lq.Amounts))
 	}
@@ -127,8 +128,39 @@ func TestDecodeLiquidity_realDeposit(t *testing.T) {
 			t.Errorf("amount[%d] = %s, want %s", i, lq.Amounts[i], wantAmounts[i])
 		}
 	}
-	if lq.Shares.String() != "30000000000" {
-		t.Errorf("shares = %s, want 30000000000", lq.Shares)
+	if lq.Shares.String() != "300000000000" {
+		t.Errorf("shares = %s, want 300000000000", lq.Shares)
+	}
+}
+
+// A withdraw burns exactly the shares its deposit minted, and returns the amounts less rounding: only the leading body
+// value is equal across the pair, so it is the share amount.
+func TestDecodeLiquidity_depositWithdrawPairSharesFirst(t *testing.T) {
+	const pool = "CCY2PXGMKNQHO7WNYXEWX76L2C5BH3JUW3RCATGUYKY7QQTRILBZIFWV"
+	dep, err := decodeLiquidity(&events.Event{
+		ContractID: pool, Ledger: 65_848_348, EventIndex: 3,
+		TxHash: "549e049ea16ca28e33107f932ff71d09f2065937440cc9b606138272e7a9d13e",
+		Topic:  []string{realDepositTopic0, realDepositTokenA, realDepositTokenB},
+		Value:  "AAAAEAAAAAEAAAADAAAACgAAAAAAAAAAAAAAAAbyDLgAAAAKAAAAAAAAAAAAAAAAAExLQAAAAAoAAAAAAAAAAAAAAAC0YtBh",
+	}, LiquidityDeposit, closedAtTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, err := decodeLiquidity(&events.Event{
+		ContractID: pool, Ledger: 65_848_350, EventIndex: 3,
+		TxHash: "c0a7d8c7a67bd2ae275f665a5a90f33c3cee8a0ff72a617ae8fc6cde454a1bbf",
+		Topic:  []string{realWithdrawTopic0, realDepositTokenA, realDepositTokenB},
+		Value:  "AAAAEAAAAAEAAAADAAAACgAAAAAAAAAAAAAAAAbyDLgAAAAKAAAAAAAAAAAAAAAAAExLPwAAAAoAAAAAAAAAAAAAAAC0YtBa",
+	}, LiquidityWithdraw, closedAtTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dep.Shares.String() != "116526264" || wd.Shares.String() != "116526264" {
+		t.Errorf("shares minted %s, burned %s; want 116526264 both", dep.Shares, wd.Shares)
+	}
+	if got := []string{dep.Amounts[0].String(), dep.Amounts[1].String(), wd.Amounts[0].String(), wd.Amounts[1].String()}; !slices.Equal(got,
+		[]string{"5000000", "3026374753", "4999999", "3026374746"}) {
+		t.Errorf("amounts %v", got)
 	}
 }
 
@@ -148,14 +180,14 @@ func TestDecodeLiquidity_realWithdraw(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeLiquidity(withdraw): %v", err)
 	}
-	wantAmounts := []string{"1957242050", "19087470280"}
+	wantAmounts := []string{"19087470280", "200870534"}
 	for i := range wantAmounts {
 		if lq.Amounts[i].String() != wantAmounts[i] {
 			t.Errorf("amount[%d] = %s, want %s", i, lq.Amounts[i], wantAmounts[i])
 		}
 	}
-	if lq.Shares.String() != "200870534" {
-		t.Errorf("shares = %s, want 200870534", lq.Shares)
+	if lq.Shares.String() != "1957242050" {
+		t.Errorf("shares = %s, want 1957242050", lq.Shares)
 	}
 }
 
@@ -206,7 +238,7 @@ func TestDecodeLiquidity_4TokenStableswap(t *testing.T) {
 	e := &events.Event{
 		ContractID: "CC3HFYXIBYO3NPPKHQMWZDNSGSTZ6DUG26WHDF2UGTC3VBY56SESDFQM",
 		Topic:      topics,
-		Value:      encodeAmountVec(t, append(append([]*big.Int{}, amounts...), shares)...),
+		Value:      encodeAmountVec(t, append([]*big.Int{shares}, amounts...)...),
 	}
 	if got := classify(e); got != EventDepositLiquidity {
 		t.Fatalf("classify 4-token deposit = %q, want %q", got, EventDepositLiquidity)
