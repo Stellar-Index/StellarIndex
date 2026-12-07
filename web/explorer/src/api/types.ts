@@ -10749,8 +10749,9 @@ export interface components {
          *       `/v1/oracle/x_last_price`, `/v1/oracle/prices`, and on `/v1/price/stream`'s
          *       `price_frozen` event (which carries no value); tip, observations and the `/v1/assets`
          *       price columns ignore freeze, and the history and chart endpoints report what traded.
-         *       Every route that can still quote a frozen market is listed in
-         *       docs/getting-started.md, "Frozen markets and other pricing routes".
+         *       A frozen market can still be quoted through another quote that has its
+         *       own traded market, a rerouted composite (`rerouted`), venue data, and
+         *       USD values built on the listing price.
          *     - `frozen_checked` — true only when the freeze marker was
          *       actually read (looker wired and the read succeeded). When
          *       false, `frozen` is NOT meaningful — the check never ran, so

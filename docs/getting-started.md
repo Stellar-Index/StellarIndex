@@ -78,38 +78,44 @@ does. Absent means unknown — never "from the beginning of time".
 
 A freeze applies to one market (one asset priced in one quote) on the
 endpoints that publish its reference price. It is not a halt on the
-asset: other routes keep quoting it, and each is listed here.
+asset: other routes keep quoting it. The price routes are grouped below.
 
 **Where a freeze applies.** `/v1/price`, `/v1/price/batch`,
 `/v1/oracle/lastprice`, `/v1/oracle/x_last_price`, `/v1/oracle/prices`
 and `/v1/price/stream`. They serve the value held for the freeze with
 `flags.frozen: true`, or nothing (503 `price-unavailable`, an omitted
 batch row, a `price_frozen` stream event with no value). They never
-serve the refused bucket.
+serve the refused bucket. Where a listing gate also refuses the held
+value, `/v1/price` answers 404 `price-withheld` instead of 503.
+`/v1/oracle/board` reads its own price through `/v1/price`, so it shows
+the held value, marked `stale`; it does not carry `frozen`.
 
 **Routes that still quote a frozen market.**
 
 | Route | What it returns while the market is frozen |
 |---|---|
 | `/v1/price/tip`, `/v1/observations` and their streams | The live rolling value and each source's latest trade. These surfaces report what is trading now and carry no `frozen` flag ([ADR-0018](adr/0018-api-consistency-surfaces.md)). |
-| `/v1/assets`, `/v1/assets/{id}` price columns | The asset's listing price and change, which do not apply the freeze. |
-| `/v1/history`, `/v1/chart`, `/v1/ohlc`, `/v1/vwap`, `/v1/twap`, `/v1/price/at`, `/v1/price/changes` | What traded, including buckets the reference endpoints refused to publish. Points carry no per-bucket freeze marker; `/v1/anomalies` lists every freeze with its start, end and held value, for a caller that needs to exclude those periods. |
+| `/v1/assets`, `/v1/assets/{id}` price columns, and USD values built on the listing price (lending `price_usd` and the values derived from it) | The asset's listing price and change, which do not apply the freeze. |
+| `/v1/history`, `/v1/chart`, `/v1/ohlc`, `/v1/vwap`, `/v1/twap`, `/v1/price/at`, `/v1/price/changes` | What traded, including buckets the reference endpoints refused to publish. Points carry no per-bucket freeze marker. `/v1/anomalies` returns the most recent freezes across all markets (100 by default, 500 at most, no market filter) with start, end and held value; it is not a complete history of freezes. |
 | The same asset in a quote with its own traded market (for example `asset/XLM` while `asset/USD` is frozen) | That market's own price. Each market has its own freeze state. |
 | The same asset in a quote derived from the frozen market (a fiat quote converted from the USD price, a crypto-quoted cross) | The freeze is inherited: the held value converted at the rate, or 503. |
 | A composite price with a frozen leg | If another route clears the trust checks, a price through that route with `flags.rerouted: true`. A market with trades of its own is priced from them. Otherwise the freeze is inherited. |
 | Venue data: `/v1/markets`, `/v1/pairs`, `/v1/pools`, `/v1/sdex/orderbook`, trade lists | Each venue's own prints and state, unfiltered. |
 
 **When the check could not run.** `flags.frozen_checked` is true only
-when the freeze state was read. When it is absent or false, the response
-is the ordinary bucket and `frozen: false` does not mean "confirmed not
-frozen".
+when the freeze state was read. When it is absent or false and `frozen`
+is false, the response is the ordinary bucket and `frozen: false` does
+not mean "confirmed not frozen". A cross quote can report `frozen: true`
+with `frozen_checked: false`: one leg is known frozen and the other
+leg's state could not be read.
 
 **Timeframes.** A freeze is held per aggregation window (5 minutes, 1
 hour, 24 hours) and `/v1/price` reports `frozen` per market. After the
 5-minute window has recovered while a longer window is still held,
 `/v1/price` reports `frozen: true` with the current 5-minute value
 (`window_seconds: 300` and a recent `observed_at`).
-`/v1/price/stream` reports each window separately.
+`/v1/price/stream` reports the 5-minute, 1-hour and 24-hour windows
+separately; its 60-second series follows the market-level state.
 
 For a reference or settlement price, read `/v1/price` and honour
 `flags.frozen` together with `flags.frozen_checked`. Tip, observations,
