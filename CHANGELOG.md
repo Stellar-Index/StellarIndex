@@ -20,6 +20,30 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.161.0] - 2026-12-07
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
+
+Operator action after deploy: `projector-replay -source aquarius -from 65856480` (#4601), then the liquidity-only correction in `docs/operations/runbooks/projector.md` for aquarius from ledger 52728375 (#4604), and `projector-replay -source redstone -from 65767678` (#4585).
+
+### Added
+
+- **api:** `/v1/status` lists a firing alert whose rule is scoped `observation` (a condition at a third party) under `observations`, outside the incident counts; a page is never an observation (#4583). An upstream contract upgrade (`stellarindex_wasm_drift`) is scoped that way and the daily drift run no longer fails its unit once it has written its metric (#4602).
+- **indexer:** the earnUSDC dollar series is carried on the share-price feed (#4585).
+- **indexer:** Aquarius `rewards_gauge_kill_claim` / `rewards_gauge_unkill_claim` decode as the gauges-claim switch events, and the four pool and router builds of the 2026-12-07 upgrade are in the audited set (#4601).
+- **aggregator:** `marker_loss_holds` (off by default) holds a freeze whose marker has disappeared (#4594); the deploy template can set it (#4595).
+- **ops:** `freeze-unfreeze` has a bulk mode (#4590). A crawl throttle for account routes trusts Cloudflare addresses only when proxied and passes only a key the API would read (#4576, #4578).
+- **docs:** the API guide lists the routes that can still quote a frozen market (#4603).
+
+### Fixed
+
+- **indexer:** Aquarius classic and stable pools' `deposit_liquidity` / `withdraw_liquidity` bodies are read shares first. Stored `aquarius_liquidity` rows held the share amount as token 0's amount and each amount one position late; no served route reads those columns (#4604).
+- **aggregator:** an automatic freeze release is finished on later ticks (#4591); a freeze row closes only under its lock and only when unheld (#4592); a hold that lapsed during a stall costs no ladder rung (#4593); the freeze webhook hook runs off the price tick (#4588).
+- **storage:** token decimals are read from the `Meta` variant key as well (#4580); liveness lookup keys go to ClickHouse as an external table (#4584).
+- **explorer:** a rate-limit answer (429) is retried once, like a shed 503 (#4577).
+- **ops:** the aggregator soft memory limit is 6G (#4581).
+- **ci:** the unit-test binaries get 20 minutes (#4582).
+
 ## [v0.160.4] - 2026-12-04
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -54,16 +78,4 @@ Tested against Stellar protocol 30. No migrations; the schema version stays at 2
 
 - **explorer:** the candle chart's All window asks for the API's bar ceiling instead of a fixed five-year span, so a pair with older history draws from its first bar. XLM/USD drew from late 2021 although `/v1/ohlc` serves it from 2014.
 - **ops:** `backfill-external -source poloniex_via_btc` also accepts a window inside 2017-08-23 to 2018-02-16, the months Kraken's XLM/USD market was closed, so the derived daily series can fill that hole. A window that bridges the two spans or touches a day with Kraken fills is still refused.
-
-## [v0.160.0] - 2026-12-02
-
-Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Changed
-
-- **indexer:** served data follows a closed ledger sooner. The ledgerstream cursor is committed when a ledger's last row lands instead of when the next ledger arrives, the ClickHouse live sink flushes a lone ledger at once (at most one such flush per 2 s; a backlog still batches), and each projector source cycles when both the cursor and the lake hold a new live ledger. The 5 s projector timer remains as the fallback. The cursor is also held below a ledger whose `soroban_events` rows are not yet written, which closes a window where a hard kill could resume past them. No row changes.
-
-### Fixed
-
-- **explorer:** on `/network`, each protocol upgrade is a dated rule with a short label placed on its own day, close labels step onto a second row, and no label is clipped by the pane edge. The three network charts use compact axis numbers.
 
