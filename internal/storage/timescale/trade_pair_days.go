@@ -9,9 +9,10 @@ import (
 const tradePairDaysTriggerInstalled = `
 SELECT EXISTS (
     SELECT 1 FROM pg_trigger
-     WHERE tgrelid = 'trades'::regclass AND tgname = 'trade_pair_days_track' AND NOT tgisinternal AND tgenabled <> 'D')`
+     WHERE tgrelid = 'trades'::regclass AND tgname = 'trade_pair_days_track' AND NOT tgisinternal AND tgenabled IN ('O', 'A'))`
 
-// TradePairDaysTriggerInstalled reports whether the trigger that keeps trade_pair_days is enabled on trades.
+// TradePairDaysTriggerInstalled reports whether the trigger that keeps trade_pair_days fires for ordinary writes to trades;
+// a disabled or replica-only trigger does not.
 func (s *Store) TradePairDaysTriggerInstalled(ctx context.Context) (bool, error) {
 	var ok bool
 	if err := s.db.QueryRowContext(ctx, tradePairDaysTriggerInstalled).Scan(&ok); err != nil {

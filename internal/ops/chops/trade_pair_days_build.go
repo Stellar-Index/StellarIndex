@@ -53,13 +53,9 @@ type tradePairDaysStore interface {
 }
 
 var errTradePairDaysNoTrigger = errors.New(
-	"trade-pair-days-build: the trade_pair_days_track trigger is not enabled on trades; a build without it would miss trades written during the walk")
+	"trade-pair-days-build: the trade_pair_days_track trigger does not fire for ordinary writes to trades; a build without it would miss trades written during the walk")
 
-// runTradePairDaysBuild walks every trades chunk up to now, newest first so an older chunk adds nothing for a market a
-// newer one already covered, and marks the table built only after a -write run covered them all.
-func runTradePairDaysBuild(ctx context.Context, store tradePairDaysStore, write bool, now time.Time, out io.Writer,
-	progress func(total, cursor uint64),
-) error {
+func requireTradePairDaysTrigger(ctx context.Context, store tradePairDaysStore) error {
 	installed, err := store.TradePairDaysTriggerInstalled(ctx)
 	if err != nil {
 		return err
@@ -67,8 +63,19 @@ func runTradePairDaysBuild(ctx context.Context, store tradePairDaysStore, write 
 	if !installed {
 		return errTradePairDaysNoTrigger
 	}
-	// The window end is past now: a chunk holding a future-dated trade is walked too.
-	chunks, err := store.TradesChunksInRange(ctx, time.Unix(0, 0).UTC(), now.AddDate(100, 0, 0))
+	return nil
+}
+
+// runTradePairDaysBuild walks every trades chunk up to now, newest first so an older chunk adds nothing for a market a
+// newer one already covered, and marks the table built only after a -write run covered them all.
+func runTradePairDaysBuild(ctx context.Context, store tradePairDaysStore, write bool, now time.Time, out io.Writer,
+	progress func(total, cursor uint64),
+) error {
+	if err := requireTradePairDaysTrigger(ctx, store); err != nil {
+		return err
+	}
+	// Every chunk there is: a mis-dated trade, far past or future, is a stored trade too.
+	chunks, err := store.TradesChunksInRange(ctx, time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), now.AddDate(1000, 0, 0))
 	if err != nil {
 		return err
 	}
@@ -88,8 +95,12 @@ func runTradePairDaysBuild(ctx context.Context, store tradePairDaysStore, write 
 			opsutil.WriteModeVerb(write, "recorded", "WOULD record"), n)
 	}
 	if !write {
-		_, _ = fmt.Fprintf(out, "trade-pair-days-build: dry run over %d chunk(s): WOULD record %d row(s); nothing marked built\n", len(chunks), total)
+		_, _ = fmt.Fprintf(out, "trade-pair-days-build: dry run over %d chunk(s): WOULD record at most %d row(s) (a market is counted in every chunk it traded in; -write records it once); nothing marked built\n", len(chunks), total)
 		return nil
+	}
+	// Checked again: a trigger switched off during the walk left trades untracked.
+	if err := requireTradePairDaysTrigger(ctx, store); err != nil {
+		return err
 	}
 	if err := store.MarkTradePairDaysBuilt(ctx); err != nil {
 		return err

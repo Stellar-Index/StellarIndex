@@ -12,18 +12,23 @@ import (
 
 type fakePairDaysStore struct {
 	installed bool
-	chunks    []timescale.TradeChunk
-	failAt    time.Time
-	walked    []time.Time
-	writes    []bool
-	marked    int
+	// dropAfterWalk makes the trigger report absent once a chunk has been walked.
+	dropAfterWalk bool
+	listFrom      time.Time
+	listTo        time.Time
+	chunks        []timescale.TradeChunk
+	failAt        time.Time
+	walked        []time.Time
+	writes        []bool
+	marked        int
 }
 
 func (f *fakePairDaysStore) TradePairDaysTriggerInstalled(context.Context) (bool, error) {
-	return f.installed, nil
+	return f.installed && (!f.dropAfterWalk || len(f.walked) == 0), nil
 }
 
-func (f *fakePairDaysStore) TradesChunksInRange(context.Context, time.Time, time.Time) ([]timescale.TradeChunk, error) {
+func (f *fakePairDaysStore) TradesChunksInRange(_ context.Context, from, to time.Time) ([]timescale.TradeChunk, error) {
+	f.listFrom, f.listTo = from, to
 	return f.chunks, nil
 }
 
@@ -50,8 +55,10 @@ func pairDayChunks(n int) []timescale.TradeChunk {
 	return out
 }
 
+var runPairDaysNow = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
 func runPairDaysBuild(f *fakePairDaysStore, write bool) error {
-	return runTradePairDaysBuild(context.Background(), f, write, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), io.Discard,
+	return runTradePairDaysBuild(context.Background(), f, write, runPairDaysNow, io.Discard,
 		func(uint64, uint64) {})
 }
 
@@ -76,6 +83,10 @@ func TestTradePairDaysBuild_WalksEveryChunkNewestFirstThenMarks(t *testing.T) {
 	if f.marked != 1 {
 		t.Fatalf("marked built %d times, want once", f.marked)
 	}
+	// The listing must reach a mis-dated trade's chunk on either side.
+	if !f.listFrom.Before(time.Unix(0, 0)) || !f.listTo.After(runPairDaysNow.AddDate(200, 0, 0)) {
+		t.Fatalf("chunks listed over [%s, %s); want the far past to the far future", f.listFrom, f.listTo)
+	}
 }
 
 func TestTradePairDaysBuild_NeverMarksAnIncompleteOrDryRun(t *testing.T) {
@@ -85,9 +96,10 @@ func TestTradePairDaysBuild_NeverMarksAnIncompleteOrDryRun(t *testing.T) {
 		write bool
 		fails bool
 	}{
-		"dry run":           {&fakePairDaysStore{installed: true, chunks: chunks}, false, false},
-		"a chunk fails":     {&fakePairDaysStore{installed: true, chunks: chunks, failAt: chunks[1].RangeStart}, true, true},
-		"trigger not there": {&fakePairDaysStore{installed: false, chunks: chunks}, true, true},
+		"dry run":              {&fakePairDaysStore{installed: true, chunks: chunks}, false, false},
+		"a chunk fails":        {&fakePairDaysStore{installed: true, chunks: chunks, failAt: chunks[1].RangeStart}, true, true},
+		"trigger not there":    {&fakePairDaysStore{installed: false, chunks: chunks}, true, true},
+		"trigger off mid-walk": {&fakePairDaysStore{installed: true, dropAfterWalk: true, chunks: chunks}, true, true},
 	}
 	for name, tc := range cases {
 		err := runPairDaysBuild(tc.store, tc.write)
