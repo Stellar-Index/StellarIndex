@@ -195,6 +195,36 @@ func TestFinishPendingReleases_PairClosesAtItsLastRelease(t *testing.T) {
 	}
 }
 
+// A sibling window that ends by lapse or override, not by its own release, still moves the pair's pending release
+// forward; another pair's release does not.
+func TestFinishPendingReleases_SiblingLapseMovesOnlyItsPair(t *testing.T) {
+	f := newWiredFreezeFixture(t)
+	ctx := context.Background()
+	long := time.Hour
+	f.orch.cfg.Windows = []time.Duration{freezeTestWindow, long}
+	longKey := f.pair.String() + ":" + long.String()
+	other := xlmUsdtPair(t)
+	otherKey := other.String() + ":" + freezeTestWindow.String()
+	held := freeze.State{FiredAt: f.now.Add(-2 * time.Hour), HoldUntil: f.now.Add(-time.Minute)}
+	f.orch.freezeStates[longKey], f.orch.freezeStates[f.stateKey()], f.orch.freezeStates[otherKey] = held, held, held
+	fin := &scriptedFinisher{failFor: map[time.Duration]bool{freezeTestWindow: true}}
+	f.orch.releaseFinisher = fin
+
+	first := f.now
+	f.orch.releaseFreeze(ctx, f.pair, freezeTestWindow, f.stateKey(), held, freeze.TransitionReleased)
+	f.orch.releaseFreeze(ctx, other, freezeTestWindow, otherKey, held, freeze.TransitionReleased)
+	f.now = f.now.Add(10 * time.Minute)
+	lapsed := f.now
+	f.orch.releaseFreeze(ctx, f.pair, long, longKey, held, freeze.TransitionOverridden)
+
+	if got := f.orch.pendingReleases[f.stateKey()].releasedAt; !got.Equal(lapsed) {
+		t.Errorf("the pair's pending release is at %s, want the sibling's end %s", got, lapsed)
+	}
+	if got := f.orch.pendingReleases[otherKey].releasedAt; !got.Equal(first) {
+		t.Errorf("another pair's pending release moved to %s, want its own %s", got, first)
+	}
+}
+
 // A sibling window still frozen in this process is passed to the finisher, which must then leave the pair's row alone.
 func TestFinishPendingReleases_PassesAFrozenSibling(t *testing.T) {
 	f := newWiredFreezeFixture(t)

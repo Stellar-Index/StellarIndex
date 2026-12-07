@@ -557,7 +557,7 @@ func (s *FreezeEventSink) markRecoveredAt(ctx context.Context, asset, quote cano
 
 	const q = `
 		UPDATE freeze_events
-		   SET recovered_at        = GREATEST($3::timestamptz, frozen_at),
+		   SET recovered_at        = $3,
 		       recovered_at_ledger = NULLIF($4::bigint, 0),
 		       released_by         = $5
 		 WHERE asset_id = $1 AND quote_id = $2 AND recovered_at IS NULL

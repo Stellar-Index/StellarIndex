@@ -543,19 +543,20 @@ func (o *Orchestrator) releaseFreeze(
 		"extensions_used", prev.ExtensionsUsed,
 		"escalated", prev.Escalated)
 
+	// The row is the pair's: it ends when its last window does, however that window ended, so every pending release of
+	// the pair moves to now.
+	now := o.clock()
+	for k, p := range o.pendingReleases {
+		if p.pair == pair {
+			p.releasedAt = now
+			o.pendingReleases[k] = p
+		}
+	}
 	if o.cfg.FreezeWriter == nil {
 		return
 	}
 	// An operator closes its own record and a lapse is the recovery sweep's to judge; only an automatic release is finished here.
 	if transition == freeze.TransitionReleased {
-		// The row is the pair's: it ends when the last window releases, so every pending release of the pair moves to now.
-		now := o.clock()
-		for k, p := range o.pendingReleases {
-			if p.pair == pair {
-				p.releasedAt = now
-				o.pendingReleases[k] = p
-			}
-		}
 		o.pendingReleases[stateKey] = pendingRelease{pair: pair, window: window, releasedAt: now}
 	}
 
