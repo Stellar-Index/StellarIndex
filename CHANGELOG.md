@@ -20,6 +20,19 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.162.0] - 2026-12-08
+
+Tested against Stellar protocol 30. Migration 0249; the schema version is 249. No `pkg/*` break.
+
+### Added
+
+- **storage:** migration 0249 adds `trade_pair_days`, each market's latest trade day in each stored direction, kept by a trigger on `trades` (#4610). Nothing reads it yet.
+- **ops:** `stellarindex-ops trade-pair-days-build` records the latest day for trades stored before the trigger and marks the table built (#4611). It is a dry run without `-write`.
+
+### Fixed
+
+- **api:** the `/v1/markets` listing computes its lower-bound volume flag with one join instead of one probe per market (#4612). The statement took about 17 s on the reference deployment and its background refresh timed out; it now takes about 1 s and returns the same rows.
+
 ## [v0.161.1] - 2026-12-07
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
@@ -70,12 +83,4 @@ Tested against Stellar protocol 30. No migrations; the schema version stays at 2
 
 - **aggregator:** a pair whose over-spread minutes hold more than 150,000 raw trades no longer serves truncated 5m, 1h and 24h VWAPs for as long as the burst stays in the window. The rows of a resolved minute are kept across ticks and served while the minute's sums are unchanged, so a tick reads only new or changed minutes; a burst larger than one tick's read budget fills over the next few ticks and is flagged `truncated` with `covered_from` until it has. A window stands on its own 150,000 rows plus a 1,000,000-row pool shared by the tick. New metrics `stellarindex_aggregator_tick_duration_seconds` and `stellarindex_aggregator_wide_minute_cache_rows` (#4571).
 - **monitoring:** the trade-source freshness check ignores the two backfill-only price sources, which never trade live (#4569).
-
-## [v0.160.2] - 2026-12-03
-
-Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **ops:** `backfill-external -source poloniex_via_btc` can reach the XLM/USD days that have no exchange fill but share a week or month with some. `-allow-mixed-rollups` narrows the mixed-bucket check to the run's own days; the week and month bars at those edges then combine both kinds and name both in `sources`. The source's first span runs from 2014-08-11 to 2017-02-14. A day that holds exchange fills is still refused.
 
