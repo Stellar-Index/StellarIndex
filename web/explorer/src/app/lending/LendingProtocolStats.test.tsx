@@ -168,6 +168,30 @@ describe('LendingProtocolStats', () => {
     ).toBeNull();
   });
 
+  it('shows the backstop in USD, and says why when it is not valued', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: [
+        {
+          ...ROWS[0],
+          backstop_total_usd: null,
+          excluded: [
+            ...ROWS[0]!.excluded,
+            { kind: 'backstop', pool: 'CPOOL', reason: 'lp_share_unvalued' },
+          ],
+        },
+        { ...ROWS[1], backstop_total_usd: '125000.00' },
+      ],
+    });
+    renderBoth();
+    const blnt = within(await screen.findByTestId('blnt'));
+    await waitFor(() => expect(blnt.getByText('Backstop')).toBeTruthy());
+    expect(blnt.getByText('$125,000')).toBeTruthy();
+    const blend = within(screen.getByTestId('blend'));
+    expect(blend.getByText('1 pool backstop not valued')).toBeTruthy();
+    // The backstop exclusion still does not make the supplied total's note.
+    expect(blend.queryByText(/2 reserves/)).toBeNull();
+  });
+
   it('shows an error state when the read fails', async () => {
     vi.mocked(apiGet).mockRejectedValue(new Error('boom'));
     renderBoth();
