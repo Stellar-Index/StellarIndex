@@ -73,7 +73,9 @@ func TestAssemblePoolPositions_DecodesEachAccountAndCountsUnreadable(t *testing.
 		archived: map[string]bool{k2: true, k4: true},
 		ledger:   map[string]uint32{k1: 100, k2: 101, k3: 102, k4: 103},
 	}
-	got := assemblePoolPositions(ce, reserveListVal(t, a0), true)
+	// The reserve list is TTL-archived: its stored value still maps the indexes.
+	list := contractEntries{vals: map[string]xdr.ScVal{"list": reserveListVal(t, a0)}, archived: map[string]bool{"list": true}}
+	got := assemblePoolPositions(ce, list, "list")
 	if !got.Readable || got.Unreadable != 2 || len(got.Accounts) != 2 || len(got.Reserves) != 1 || got.Reserves[0] != s0 {
 		t.Fatalf("got %+v", got)
 	}
@@ -84,7 +86,9 @@ func TestAssemblePoolPositions_DecodesEachAccountAndCountsUnreadable(t *testing.
 	if a := got.Accounts[1]; a.Account != g1 || a.Supply[s0].String() != "18446744073709551616" || a.Borrow[s0].String() != "3" || a.Ledger != 100 {
 		t.Fatalf("account = %+v", a)
 	}
-	if got := assemblePoolPositions(ce, xdr.ScVal{}, false); got.Readable || len(got.Accounts) != 0 {
+	// An undecodable list is flagged archived with no value, like an absent one.
+	noList := contractEntries{vals: map[string]xdr.ScVal{}, archived: map[string]bool{"list": true}}
+	if got := assemblePoolPositions(ce, noList, "list"); got.Readable || len(got.Accounts) != 0 {
 		t.Fatalf("missing ResList read as %+v", got)
 	}
 }

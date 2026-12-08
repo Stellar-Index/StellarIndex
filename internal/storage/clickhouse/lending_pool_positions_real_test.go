@@ -117,7 +117,7 @@ func TestPoolPositions_RealEntries(t *testing.T) {
 		}
 		got := assemblePoolPositions(contractEntries{
 			vals: map[string]xdr.ScVal{e.KeyXDR: v}, archived: map[string]bool{}, ledger: map[string]uint32{e.KeyXDR: modified},
-		}, reserveListVal(t, reserves...), true)
+		}, contractEntries{vals: map[string]xdr.ScVal{"list": reserveListVal(t, reserves...)}}, "list")
 		if got.Unreadable != 0 || len(got.Accounts) != 1 || got.Accounts[0].Account != w.account || got.Accounts[0].Ledger != e.Ledger {
 			t.Fatalf("%s: assembled %+v", e.Protocol, got)
 		}

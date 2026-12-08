@@ -29,7 +29,7 @@ type LendingPoolPosition struct {
 // LendingPoolPositions is every current Positions entry of one pool the lake holds, in account order. Archived entries are
 // included: they keep their value and are restorable, so they still belong to the account and to the reserve's totals.
 type LendingPoolPositions struct {
-	// Readable is false when the pool's ResList is absent, archived or undecodable; Accounts is then empty and means nothing.
+	// Readable is false when the pool's ResList is absent or undecodable; Accounts is then empty and means nothing.
 	Readable bool
 	// Reserves is the pool's ResList, in reserve-index order; empty unless Readable.
 	Reserves []string
@@ -64,17 +64,16 @@ func (r *ExplorerReader) LendingPoolPositions(ctx context.Context, pool string) 
 	if err != nil {
 		return LendingPoolPositions{}, fmt.Errorf("clickhouse: reserve list key: %w", err)
 	}
-	list, err := r.readContractData(ctx, []string{listKey})
+	// No TTL lookup on either read: an archived entry cannot change until it is restored, so its stored value is current.
+	list, _, err := r.scanContractData(ctx, contractDataVersionQuery, []string{listKey})
 	if err != nil {
 		return LendingPoolPositions{}, err
 	}
-	// No TTL lookup: an archived Positions entry is ranked at its stored value like a live one.
 	ce, n, err := r.scanContractData(ctx, poolPositionsQuery, prefix, LendingPoolPositionsLimit+1)
 	if err != nil {
 		return LendingPoolPositions{}, err
 	}
-	listVal, ok := list.vals[listKey]
-	out := assemblePoolPositions(ce, listVal, ok && !list.archived[listKey])
+	out := assemblePoolPositions(ce, list, listKey)
 	out.Truncated = n > LendingPoolPositionsLimit
 	return out, nil
 }
@@ -117,9 +116,11 @@ func positionsKeyAccount(keyB64 string) (string, bool) {
 	return account, err == nil
 }
 
-func assemblePoolPositions(ce contractEntries, listVal xdr.ScVal, listOK bool) LendingPoolPositions {
+// assemblePoolPositions maps each Positions entry through the stored ResList, archived or not; a list with no value is unreadable.
+func assemblePoolPositions(ce, resList contractEntries, listKey string) LendingPoolPositions {
 	out := LendingPoolPositions{Accounts: []LendingPoolPosition{}}
-	if !listOK {
+	listVal, ok := resList.vals[listKey]
+	if !ok {
 		return out
 	}
 	list, err := decodeReserveList(listVal)

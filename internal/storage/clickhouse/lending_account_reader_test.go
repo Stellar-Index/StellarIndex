@@ -84,6 +84,15 @@ func TestAssembleAccountPositions_AbsentArchivedAndBadIndex(t *testing.T) {
 	if got := assembleAccountPositions(vals, map[string]bool{"pos": true}, "pos", "list"); got.Readable {
 		t.Fatalf("archived entry read as %+v", got)
 	}
+	inList := mapVal(
+		xdr.ScMapEntry{Key: symVal("collateral"), Val: indexMap(t, nil)},
+		xdr.ScMapEntry{Key: symVal("liabilities"), Val: indexMap(t, nil)},
+		xdr.ScMapEntry{Key: symVal("supply"), Val: indexMap(t, map[uint32]string{0: "5"})},
+	)
+	archivedList := assembleAccountPositions(map[string]xdr.ScVal{"pos": inList, "list": list}, map[string]bool{"list": true}, "pos", "list")
+	if !archivedList.Readable || len(archivedList.Supply) != 1 {
+		t.Fatalf("entry under an archived ResList = %+v, want readable", archivedList)
+	}
 	if got := assembleAccountPositions(map[string]xdr.ScVal{"pos": pos}, map[string]bool{}, "pos", "list"); got.Readable {
 		t.Fatalf("entry without ResList read as %+v", got)
 	}

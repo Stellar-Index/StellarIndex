@@ -14,7 +14,7 @@ import (
 
 // LendingAccountPositions is an account's current Positions entry in one lending pool, by reserve asset.
 type LendingAccountPositions struct {
-	// Readable is false when the entry or the pool's reserve list is archived or undecodable; the maps are then empty and
+	// Readable is false when the entry is archived or it or the pool's reserve list is undecodable; the maps are then empty and
 	// mean nothing. An absent entry is readable and empty: the contract reads it as no position.
 	Readable bool
 	Supply   map[string]*big.Int // b-tokens: Collateral + NonCollateral, per reserve
@@ -73,7 +73,8 @@ func assembleAccountPositions(vals map[string]xdr.ScVal, archived map[string]boo
 		return out
 	}
 	listVal, ok := vals[listKey]
-	if !ok || archived[listKey] {
+	// An archived ResList cannot change until it is restored, so its stored value still maps the indexes.
+	if !ok {
 		return out
 	}
 	list, err := decodeReserveList(listVal)

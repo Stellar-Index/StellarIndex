@@ -78,3 +78,52 @@ func TestAssetListCache_UncachedRefreshIsAFailure(t *testing.T) {
 		t.Error("a successful put kept the failure")
 	}
 }
+
+// A page requested at least every 10s, over rows on their own two-minute cycle that refresh within 8s, never replays them
+// past their stale bound, whatever the phase between the two cycles. A page requested less often can still replay them
+// once per cycle: fresh rows reach it two lookups after they fall due.
+func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
+	const run = 10 * time.Minute
+	for _, every := range []time.Duration{time.Second, 10 * time.Second} {
+		for _, refreshTakes := range []time.Duration{0, 3 * time.Second, 8 * time.Second} {
+			for phase := time.Duration(0); phase < AssetCatalogueTTL; phase += time.Second {
+				c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
+				start := time.Unix(1_700_000_000, 0).UTC()
+				now := start
+				c.now = func() time.Time { return now }
+				rowsAt := start.Add(-phase)
+				var rowsLandAt time.Time // zero: no rows refresh in flight
+				build := func() {
+					if !rowsLandAt.IsZero() && !now.Before(rowsLandAt) {
+						rowsAt, rowsLandAt = rowsLandAt, time.Time{}
+					}
+					// The catalogue serves its old rows once past their TTL and refreshes them behind that read.
+					if err := c.put("k", Envelope{AsOf: WireTime(rowsAt)}, nil); err != nil {
+						t.Fatal(err)
+					}
+					if rowsLandAt.IsZero() && now.Sub(rowsAt) >= AssetCatalogueTTL {
+						rowsLandAt = now.Add(refreshTakes)
+					}
+				}
+				build()
+				rebuilds := 0
+				for now = start.Add(every); now.Before(start.Add(run)); now = now.Add(every) {
+					hit, refresh, ok := c.lookup("k")
+					if !ok || hit.stale {
+						t.Fatalf("every=%s refresh=%s phase=%s at +%s: ok=%v stale=%v, want a clean replay",
+							every, refreshTakes, phase, now.Sub(start), ok, hit.stale)
+					}
+					if refresh {
+						rebuilds++
+						build()
+					}
+				}
+				// One rebuild per page TTL, plus per rows cycle the early ones until the fresh rows land.
+				perCycle := 2 + int(refreshTakes/assetListOldRowsRetry)
+				if limit := int(run/assetListCacheTTL) + (int(run/AssetCatalogueTTL)+1)*perCycle; rebuilds > limit {
+					t.Fatalf("every=%s refresh=%s phase=%s: %d rebuilds, want at most %d", every, refreshTakes, phase, rebuilds, limit)
+				}
+			}
+		}
+	}
+}
