@@ -544,6 +544,15 @@ func TestMarketsListingGrain(t *testing.T) {
 
 	// ── pair D: one priced print and one with no trade-time usd_volume ─
 	seedGrainTrade(t, ctx, db, 50, "sdex", now.Add(-40*time.Minute), "crypto:ADA", "fiat:USD", "1", "3", "3")
+	// An unpriced print old enough for the hourly view to hold it: with the later one below, pair D is in both the view
+	// and the trades tail, and must still be one row with its volume counted once.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO trades (source, ledger, tx_hash, op_index, ts, base_asset, quote_asset, base_amount, quote_amount)
+		VALUES ('sdex', 70000052, $1, 0, $2, 'crypto:ADA', 'fiat:USD', 1, 3)`,
+		fmt.Sprintf("%064x", 700_052), now.Add(-3*time.Hour),
+	); err != nil {
+		t.Fatalf("seed early unpriced trade: %v", err)
+	}
 
 	// ── pairs E/F on one venue: E idle 3 days; F's only print 2 min inside 24h, almost always in an hour bucket that began
 	// over 24h ago.
