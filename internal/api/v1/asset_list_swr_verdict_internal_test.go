@@ -64,14 +64,14 @@ func TestAssetList_CatalogueFailureAfterBuildFlagsTheReplay(t *testing.T) {
 // A refresh that built nothing cacheable (failed read, panic) is remembered as failed.
 func TestAssetListCache_UncachedRefreshIsAFailure(t *testing.T) {
 	c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
-	if err := c.put("k", Envelope{}, nil); err != nil {
+	if err := c.put("k", Envelope{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	c.settleFlight("k")
 	if !c.entries["k"].refreshFailed {
 		t.Error("settleFlight left no failure behind")
 	}
-	if err := c.put("k", Envelope{}, nil); err != nil {
+	if err := c.put("k", Envelope{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if c.entries["k"].refreshFailed {
@@ -79,12 +79,16 @@ func TestAssetListCache_UncachedRefreshIsAFailure(t *testing.T) {
 	}
 }
 
-// A page over rows on their own two-minute cycle never replays them past their stale bound while every read is healthy,
-// whatever the phase between the two cycles, the rows' refresh time or the gap between requests.
+// A page over rows on their own two-minute cycle is never replayed stale while the catalogue holds newer rows than it was
+// built over, whatever the phase between the two cycles, the rows' refresh time or the gap between requests. When the gap,
+// the refresh and the early retry together fit the rows' refresh budget it is never replayed stale at all; past that the
+// rows are as old as the flag says and nothing newer exists (an idle key refreshes on demand).
 func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 	const run = 10 * time.Minute
-	for _, every := range []time.Duration{time.Second, 10 * time.Second} {
-		for _, refreshTakes := range []time.Duration{0, 3 * time.Second, 8 * time.Second} {
+	gaps := []time.Duration{time.Second, 10 * time.Second, 16 * time.Second, 20 * time.Second, 30 * time.Second, 45 * time.Second, time.Minute, 2 * time.Minute}
+	refreshes := []time.Duration{0, 3 * time.Second, 8 * time.Second, 22 * time.Second, 29 * time.Second}
+	for _, every := range gaps {
+		for _, refreshTakes := range refreshes {
 			for phase := time.Duration(0); phase < AssetCatalogueTTL; phase += time.Second {
 				c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
 				start := time.Unix(1_700_000_000, 0).UTC()
@@ -92,15 +96,20 @@ func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 				c.now = func() time.Time { return now }
 				rowsAt := start.Add(-phase)
 				var rowsLandAt time.Time // zero: no rows refresh in flight
-				build := func() {
+				// catalogueAt is the catalogue's own view: a refresh lands when it lands, whether or not a page reads it.
+				catalogueAt := func() time.Time {
 					if !rowsLandAt.IsZero() && !now.Before(rowsLandAt) {
 						rowsAt, rowsLandAt = rowsLandAt, time.Time{}
 					}
+					return rowsAt
+				}
+				build := func() {
 					// The catalogue serves its old rows once past their TTL and refreshes them behind that read.
-					if err := c.put("k", Envelope{AsOf: WireTime(rowsAt)}, nil); err != nil {
+					at := catalogueAt()
+					if err := c.put("k", Envelope{AsOf: WireTime(at)}, nil, catalogueAt); err != nil {
 						t.Fatal(err)
 					}
-					if rowsLandAt.IsZero() && now.Sub(rowsAt) >= AssetCatalogueTTL {
+					if rowsLandAt.IsZero() && now.Sub(at) >= AssetCatalogueTTL {
 						rowsLandAt = now.Add(refreshTakes)
 					}
 				}
@@ -108,17 +117,20 @@ func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 				rebuilds := 0
 				for now = start.Add(every); now.Before(start.Add(run)); now = now.Add(every) {
 					hit, refresh, ok := c.lookup("k")
-					if !ok || hit.stale {
-						t.Fatalf("every=%s refresh=%s phase=%s at +%s: ok=%v stale=%v, want a clean replay",
-							every, refreshTakes, phase, now.Sub(start), ok, hit.stale)
+					at := "+" + now.Sub(start).String()
+					if ok && hit.stale && catalogueAt().After(hit.env.AsOf.Time()) {
+						t.Fatalf("every=%s refresh=%s phase=%s at %s: stale replay while the catalogue holds newer rows", every, refreshTakes, phase, at)
 					}
-					if refresh {
+					if ok && hit.stale && every+refreshTakes+assetListOldRowsRetry <= assetsRefreshBudget {
+						t.Fatalf("every=%s refresh=%s phase=%s at %s: stale replay with nothing slow", every, refreshTakes, phase, at)
+					}
+					if refresh || !ok {
 						rebuilds++
 						build()
 					}
 				}
 				// One rebuild per page TTL, plus per rows cycle the early ones until the fresh rows land.
-				perCycle := 2 + int(refreshTakes/assetListOldRowsRetry)
+				perCycle := 3 + int(refreshTakes/assetListOldRowsRetry)
 				if limit := int(run/assetListCacheTTL) + (int(run/AssetCatalogueTTL)+1)*perCycle; rebuilds > limit {
 					t.Fatalf("every=%s refresh=%s phase=%s: %d rebuilds, want at most %d", every, refreshTakes, phase, rebuilds, limit)
 				}

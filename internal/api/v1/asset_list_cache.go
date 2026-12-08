@@ -48,6 +48,8 @@ type assetListEntry struct {
 	refreshFailed bool
 	// rowsFailed re-reads, at each lookup, whether the catalogue's last refresh of the page's rows failed; nil when unknown.
 	rowsFailed func() bool
+	// rowsAt re-reads, at each lookup, when the catalogue observed the rows it now holds for the page; nil when unknown.
+	rowsAt func() time.Time
 }
 
 // assetListHit is one cache replay: body to write as it is, or env to judge first.
@@ -106,11 +108,18 @@ func (c *assetListResponseCache) read(key string, claim bool) (hit assetListHit,
 	if age > c.maxAge {
 		return hit, false, false
 	}
-	if age >= e.refreshAfter && claim {
+	// The catalogue already holds newer rows than the page was built over: rebuild now, and never replay the old ones past
+	// their bound when a build would read the new ones.
+	superseded := e.rowsAt != nil && e.rowsAt().After(e.env.AsOf.Time())
+	isStale := c.staleLocked(e, now)
+	if isStale && superseded {
+		return hit, false, false
+	}
+	if (age >= e.refreshAfter || superseded) && claim {
 		refresh = !e.flight
 		e.flight = true
 	}
-	if !c.staleLocked(e, now) {
+	if !isStale {
 		return assetListHit{body: e.fresh, env: e.env}, refresh, true
 	}
 	env := e.env
@@ -153,9 +162,20 @@ func (s *Server) catalogueListingFailed(opts timescale.ListAssetsOptions) func()
 	return func() bool { return s.catalogueListingsFailed([]timescale.ListAssetsOptions{opts}) }
 }
 
-// put renders env and stores it under key, clearing any refresh flight; rowsFailed is the rows' catalogue failure, re-read at
-// every lookup.
-func (c *assetListResponseCache) put(key string, env Envelope, rowsFailed func() bool) error {
+// catalogueListingAt binds [CachedAssetsReader.listingAt] to one listing read; nil for a reader without it.
+func (s *Server) catalogueListingAt(opts timescale.ListAssetsOptions) func() time.Time {
+	c, ok := s.AssetsReader.(interface {
+		listingAt(timescale.ListAssetsOptions) time.Time
+	})
+	if !ok {
+		return nil
+	}
+	return func() time.Time { return c.listingAt(opts) }
+}
+
+// put renders env and stores it under key, clearing any refresh flight; rowsFailed and rowsAt are the rows' catalogue
+// failure and observation time, re-read at every lookup.
+func (c *assetListResponseCache) put(key string, env Envelope, rowsFailed func() bool, rowsAt func() time.Time) error {
 	if c == nil || c.ttl <= 0 {
 		return nil
 	}
@@ -180,7 +200,7 @@ func (c *assetListResponseCache) put(key string, env Envelope, rowsFailed func()
 	now := c.now()
 	rowsDueIn := AssetCatalogueTTL - now.Sub(built.AsOf.Time())
 	refreshAfter := min(c.ttl, max(rowsDueIn, assetListOldRowsRetry))
-	c.entries[key] = &assetListEntry{fresh: fresh, stale: stale, env: built, cachedAt: now, refreshAfter: refreshAfter, rowsFailed: rowsFailed}
+	c.entries[key] = &assetListEntry{fresh: fresh, stale: stale, env: built, cachedAt: now, refreshAfter: refreshAfter, rowsFailed: rowsFailed, rowsAt: rowsAt}
 	return nil
 }
 
@@ -281,7 +301,8 @@ func (s *Server) refreshAssetListPage(
 		if err != nil || ctx.Err() != nil || !assetListPageCacheable(env, rows) {
 			return false, err
 		}
-		return true, s.assetListCache.put(key, env, s.catalogueListingFailed(assetListRowsOptions(filters, cursor, limit, order)))
+		opts := assetListRowsOptions(filters, cursor, limit, order)
+		return true, s.assetListCache.put(key, env, s.catalogueListingFailed(opts), s.catalogueListingAt(opts))
 	}
 	settle := func(cached bool, err error) {
 		if err != nil {
