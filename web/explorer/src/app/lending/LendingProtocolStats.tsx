@@ -84,9 +84,16 @@ export function LendingProtocolStats({
     ? `lower bound: ${line || 'some reserves left out'}`
     : undefined;
   const t = row.token;
+  const unvalued = (row.excluded ?? []).filter(
+    (e) => e.kind === 'backstop',
+  ).length;
+  const backstopReason =
+    unvalued > 0
+      ? `${unvalued} pool backstop${unvalued === 1 ? '' : 's'} not valued`
+      : 'not valued yet';
   return (
     <div className="space-y-2">
-      <StatGrid cols={3} className="grid-cols-2">
+      <StatGrid cols={compact ? 3 : 4} className="grid-cols-2">
         <StatCell>
           <Stat
             label="Total supplied"
@@ -125,8 +132,28 @@ export function LendingProtocolStats({
             sub="Supplied minus borrowed"
           />
         </StatCell>
-        {!compact && <TokenCells t={t} />}
+        {!compact && (
+          <StatCell>
+            <Stat
+              label="Backstop"
+              value={
+                <UsdFigure
+                  value={row.backstop_total_usd}
+                  lowerBound={row.backstop_usd_lower_bound === true}
+                  reason={backstopReason}
+                  showReason
+                />
+              }
+              sub="First-loss capital, not in the totals"
+            />
+          </StatCell>
+        )}
       </StatGrid>
+      {!compact && (
+        <StatGrid cols={3} className="grid-cols-2">
+          <TokenCells t={t} />
+        </StatGrid>
+      )}
       {lb && (
         <details
           className="text-ink-muted text-xs"
