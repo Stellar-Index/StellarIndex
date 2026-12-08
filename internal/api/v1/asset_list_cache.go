@@ -25,8 +25,8 @@ const assetListCacheTTL = 30 * time.Second
 // 2-minute cache, so a replayed page is never older than its rows could be.
 const assetListCacheMaxAge = 2 * time.Minute
 
-// assetListOldRowsRetry is how soon a page built over rows already past their TTL is rebuilt: that build started the rows'
-// refresh, so the next one reads fresh rows instead of replaying the old ones for a whole page TTL, past their stale bound.
+// assetListOldRowsRetry is how soon a page is rebuilt once its rows are due: the build that meets rows past their TTL starts
+// their refresh, and the next one reads the fresh rows, so a page never replays old rows up to their stale bound.
 const assetListOldRowsRetry = 5 * time.Second
 
 // assetListCacheMaxEntries bounds the cache; the key carries free-text
@@ -41,7 +41,7 @@ type assetListEntry struct {
 	stale    []byte
 	env      Envelope
 	cachedAt time.Time
-	// refreshAfter is the age at which a lookup starts the page's rebuild: the TTL, or sooner over old rows.
+	// refreshAfter is the age at which a lookup starts the page's rebuild: the TTL, or sooner when the rows fall due first.
 	refreshAfter time.Duration
 	flight       bool
 	// refreshFailed: the last refresh errored, panicked or built nothing cacheable; only a put clears it.
@@ -177,10 +177,9 @@ func (c *assetListResponseCache) put(key string, env Envelope, rowsFailed func()
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= assetListCacheMaxEntries {
 		c.evictLocked()
 	}
-	now, refreshAfter := c.now(), c.ttl
-	if now.Sub(built.AsOf.Time()) >= AssetCatalogueTTL {
-		refreshAfter = min(refreshAfter, assetListOldRowsRetry)
-	}
+	now := c.now()
+	rowsDueIn := AssetCatalogueTTL - now.Sub(built.AsOf.Time())
+	refreshAfter := min(c.ttl, max(rowsDueIn, assetListOldRowsRetry))
 	c.entries[key] = &assetListEntry{fresh: fresh, stale: stale, env: built, cachedAt: now, refreshAfter: refreshAfter, rowsFailed: rowsFailed}
 	return nil
 }

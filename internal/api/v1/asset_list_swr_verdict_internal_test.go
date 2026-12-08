@@ -79,39 +79,50 @@ func TestAssetListCache_UncachedRefreshIsAFailure(t *testing.T) {
 	}
 }
 
-// A page rebuilt every TTL over rows that refresh every catalogue TTL never replays them past their stale bound: the build
-// that meets rows past their TTL is rebuilt within assetListOldRowsRetry, not a page TTL later.
-func TestAssetListCache_OldRowsPageIsRebuiltSoon(t *testing.T) {
-	c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
-	start := time.Unix(1_700_000_000, 0).UTC()
-	now := start
-	c.now = func() time.Time { return now }
-	// The rows are 13s old at the first build, so page rebuilds do not land on the rows' own TTL boundary.
-	rowsAt, rowsDue := start.Add(-13*time.Second), false
-	build := func() {
-		// The catalogue serves its old rows once past their TTL and refreshes them behind that read.
-		if err := c.put("k", Envelope{AsOf: WireTime(rowsAt)}, nil); err != nil {
-			t.Fatal(err)
+// A page over rows on their own two-minute cycle never replays them past their stale bound while every read is healthy,
+// whatever the phase between the two cycles, the rows' refresh time or the gap between requests.
+func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
+	const run = 10 * time.Minute
+	for _, every := range []time.Duration{time.Second, 10 * time.Second} {
+		for _, refreshTakes := range []time.Duration{0, 3 * time.Second, 8 * time.Second} {
+			for phase := time.Duration(0); phase < AssetCatalogueTTL; phase += time.Second {
+				c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
+				start := time.Unix(1_700_000_000, 0).UTC()
+				now := start
+				c.now = func() time.Time { return now }
+				rowsAt := start.Add(-phase)
+				var rowsLandAt time.Time // zero: no rows refresh in flight
+				build := func() {
+					if !rowsLandAt.IsZero() && !now.Before(rowsLandAt) {
+						rowsAt, rowsLandAt = rowsLandAt, time.Time{}
+					}
+					// The catalogue serves its old rows once past their TTL and refreshes them behind that read.
+					if err := c.put("k", Envelope{AsOf: WireTime(rowsAt)}, nil); err != nil {
+						t.Fatal(err)
+					}
+					if rowsLandAt.IsZero() && now.Sub(rowsAt) >= AssetCatalogueTTL {
+						rowsLandAt = now.Add(refreshTakes)
+					}
+				}
+				build()
+				rebuilds := 0
+				for now = start.Add(every); now.Before(start.Add(run)); now = now.Add(every) {
+					hit, refresh, ok := c.lookup("k")
+					if !ok || hit.stale {
+						t.Fatalf("every=%s refresh=%s phase=%s at +%s: ok=%v stale=%v, want a clean replay",
+							every, refreshTakes, phase, now.Sub(start), ok, hit.stale)
+					}
+					if refresh {
+						rebuilds++
+						build()
+					}
+				}
+				// One rebuild per page TTL, plus per rows cycle the early ones until the fresh rows land.
+				perCycle := 2 + int(refreshTakes/assetListOldRowsRetry)
+				if limit := int(run/assetListCacheTTL) + (int(run/AssetCatalogueTTL)+1)*perCycle; rebuilds > limit {
+					t.Fatalf("every=%s refresh=%s phase=%s: %d rebuilds, want at most %d", every, refreshTakes, phase, rebuilds, limit)
+				}
+			}
 		}
-		if rowsDue {
-			rowsAt, rowsDue = now, false
-		}
-	}
-	build()
-	rebuilds := 0
-	for now = start.Add(time.Second); now.Before(start.Add(10 * time.Minute)); now = now.Add(time.Second) {
-		rowsDue = rowsDue || now.Sub(rowsAt) >= AssetCatalogueTTL
-		hit, refresh, ok := c.lookup("k")
-		if !ok || hit.stale {
-			t.Fatalf("at +%s: ok=%v stale=%v, want a clean replay", now.Sub(start), ok, hit.stale)
-		}
-		if refresh {
-			rebuilds++
-			build()
-		}
-	}
-	// One rebuild per page TTL plus one extra per rows refresh; an unbounded retry would be one a second.
-	if limit := int(10*time.Minute/assetListCacheTTL) + int(10*time.Minute/AssetCatalogueTTL) + 2; rebuilds > limit {
-		t.Errorf("%d rebuilds in 10 minutes, want at most %d", rebuilds, limit)
 	}
 }

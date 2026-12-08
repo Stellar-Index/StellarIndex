@@ -73,8 +73,7 @@ func (r *ExplorerReader) LendingPoolPositions(ctx context.Context, pool string) 
 	if err != nil {
 		return LendingPoolPositions{}, err
 	}
-	listVal, ok := list.vals[listKey]
-	out := assemblePoolPositions(ce, listVal, ok)
+	out := assemblePoolPositions(ce, list, listKey)
 	out.Truncated = n > LendingPoolPositionsLimit
 	return out, nil
 }
@@ -117,9 +116,11 @@ func positionsKeyAccount(keyB64 string) (string, bool) {
 	return account, err == nil
 }
 
-func assemblePoolPositions(ce contractEntries, listVal xdr.ScVal, listOK bool) LendingPoolPositions {
+// assemblePoolPositions maps each Positions entry through the stored ResList, archived or not; a list with no value is unreadable.
+func assemblePoolPositions(ce, resList contractEntries, listKey string) LendingPoolPositions {
 	out := LendingPoolPositions{Accounts: []LendingPoolPosition{}}
-	if !listOK {
+	listVal, ok := resList.vals[listKey]
+	if !ok {
 		return out
 	}
 	list, err := decodeReserveList(listVal)
