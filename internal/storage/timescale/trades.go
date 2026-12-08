@@ -1277,24 +1277,30 @@ func (s *Store) LatestTradesForPair(ctx context.Context, p canonical.Pair, limit
 	// newest `limit` overall; fewer means older rows may rank, so the caller's bound decides.
 	recent := time.Now().Add(-recentTradesWindow).UTC().Truncate(24 * time.Hour)
 	if !since.Before(recent) {
-		return s.latestTradesForPair(ctx, s.db, p, limit, since)
+		return s.latestTradesForPair(ctx, s.db, p, limit, since, time.Time{})
 	}
-	out, err := s.latestTradesForPair(ctx, s.db, p, limit, recent)
+	out, err := s.latestTradesForPair(ctx, s.db, p, limit, recent, time.Time{})
 	if err != nil || len(out) >= limit {
 		return out, err
+	}
+	if len(out) == 0 {
+		if older, ok := s.latestTradesByPairDay(ctx, p, limit, since, recent); ok {
+			return older, nil
+		}
 	}
 	key := fmt.Sprintf("%s|%s|%d|%d", p.Base, p.Quote, since.Unix(), recent.Unix())
 	if s.olderTradesKnownEmpty(key) {
 		return out, nil
 	}
-	all, err := s.latestTradesForPair(ctx, s.tradeWalkDB(), p, limit, since)
+	all, err := s.latestTradesForPair(ctx, s.tradeWalkDB(), p, limit, since, time.Time{})
 	if err == nil && !slices.ContainsFunc(all, func(t canonical.Trade) bool { return t.Timestamp.Before(recent) }) {
 		s.markOlderTradesEmpty(key)
 	}
 	return all, err
 }
 
-func (s *Store) latestTradesForPair(ctx context.Context, db tradeQuerier, p canonical.Pair, limit int, since time.Time) ([]canonical.Trade, error) {
+// latestTradesForPair reads the market's newest trades with ts in [since, before); a zero bound is open.
+func (s *Store) latestTradesForPair(ctx context.Context, db tradeQuerier, p canonical.Pair, limit int, since, before time.Time) ([]canonical.Trade, error) {
 	// A LITERAL lower bound, as in latestClosedVWAP1m: TimescaleDB excludes chunks at plan time only for a constant, and planning
 	// every trades chunk is most of an unbounded miss (~325ms vs ~24ms per arm on r1 at a 400-day bound).
 	// The LIMIT is a literal too: a bound LIMIT makes the generic plan cost out worse than a custom one, so
@@ -1303,7 +1309,10 @@ func (s *Store) latestTradesForPair(ctx context.Context, db tradeQuerier, p cano
 	if !since.IsZero() {
 		lower = fmt.Sprintf("AND ts >= TIMESTAMPTZ '%s'", since.UTC().Format("2006-01-02 15:04:05-07"))
 	}
-	//nolint:gosec // G201: lower is a formatted time.Time and limit a clamped int, never caller text
+	if !before.IsZero() {
+		lower += fmt.Sprintf(" AND ts < TIMESTAMPTZ '%s'", before.UTC().Format("2006-01-02 15:04:05-07"))
+	}
+	//nolint:gosec // G201: lower is formatted time.Time values and limit a clamped int, never caller text
 	q := fmt.Sprintf(`
         (SELECT source, ledger, tx_hash, op_index, ts,
                 base_asset, quote_asset,
