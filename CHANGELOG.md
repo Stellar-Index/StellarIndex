@@ -20,6 +20,18 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.163.0] - 2026-12-08
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 249. No `pkg/*` break.
+
+### Changed
+
+- **api:** `/v1/price` answers a market with no trade in the last week from its latest recorded day in `trade_pair_days` instead of walking every `trades` chunk in the bound (#4613). It applies once `stellarindex-ops trade-pair-days-build -write` has marked the table built and while its trigger is enabled; otherwise the walk runs as before. The result is the same either way.
+
+### Added
+
+- **ops:** `scripts/ops/trade-pair-days-compare.sql` compares the full walk with the `trade_pair_days` answer for every market the table lists (#4613). Run it, and `trade-pair-days-build` without `-write`, after any load that could bypass the trigger on `trades`.
+
 ## [v0.162.0] - 2026-12-08
 
 Tested against Stellar protocol 30. Migration 0249; the schema version is 249. No `pkg/*` break.
@@ -74,13 +86,4 @@ Tested against Stellar protocol 30. No migrations; the schema version stays at 2
 
 - **api:** a `/v1/price/batch` read of many dormant pairs no longer takes 1.3-2.0 s. The store remembers for 15 minutes (was one) that a pair has no trades older than the recent window, and the restart warm asks the explorer build's price batches once. A dormant pair whose older trades are backfilled reads as having no last trade for up to 15 minutes (#4574).
 - **ci:** the container pre-push check runs on a Linux amd64 Docker host (#4573).
-
-## [v0.160.3] - 2026-12-03
-
-Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **aggregator:** a pair whose over-spread minutes hold more than 150,000 raw trades no longer serves truncated 5m, 1h and 24h VWAPs for as long as the burst stays in the window. The rows of a resolved minute are kept across ticks and served while the minute's sums are unchanged, so a tick reads only new or changed minutes; a burst larger than one tick's read budget fills over the next few ticks and is flagged `truncated` with `covered_from` until it has. A window stands on its own 150,000 rows plus a 1,000,000-row pool shared by the tick. New metrics `stellarindex_aggregator_tick_duration_seconds` and `stellarindex_aggregator_wide_minute_cache_rows` (#4571).
-- **monitoring:** the trade-source freshness check ignores the two backfill-only price sources, which never trade live (#4569).
 
