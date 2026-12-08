@@ -1096,14 +1096,14 @@ func TestLatestTradesForPair_RemembersAnEmptyOlderRange(t *testing.T) {
 	pair := dirAQUAUSDCPair(t)
 	since := time.Now().Add(-400 * 24 * time.Hour)
 	empty := scriptedResult{cols: latestTradeCols}
-	store, conn := newScriptedStore(t, empty, pairDaysNotBuilt, empty, empty)
+	store, conn := newScriptedStore(t, empty, pairDaysNotBuilt, empty, empty, pairDaysNotBuilt)
 	for range 2 {
 		if got, err := store.LatestTradesForPair(context.Background(), pair, 1, since); err != nil || len(got) != 0 {
 			t.Fatalf("LatestTradesForPair = %d rows, %v; want 0, nil", len(got), err)
 		}
 	}
-	if len(conn.stmts) != 4 {
-		t.Fatalf("issued %d statements, want recent + day lookup + wide, then recent alone", len(conn.stmts))
+	if len(conn.stmts) != 5 {
+		t.Fatalf("issued %d statements, want recent + day lookup + wide, then recent + day lookup", len(conn.stmts))
 	}
 }
 

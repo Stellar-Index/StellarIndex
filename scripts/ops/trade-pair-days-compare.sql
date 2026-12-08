@@ -1,12 +1,17 @@
 -- Compares, for every market whose latest recorded day in trade_pair_days is before the recent window, the newest trade
--- inside the API bound found by the full walk (\o before) and by the latest recorded day (\o after). The two files must be
--- identical: a market with a trade in `before` and none or an older one in `after` is missing from trade_pair_days, and the
--- built marker must be deleted. (A market whose latest day holds only zero-amount trades also differs; the reader falls back
--- to the walk for it.) Reads only; the temp tables are session-local. Run after trade-pair-days-build, and again after any load that could bypass the trigger on trades:
+-- inside the API bound found by the full walk (\o before) and by the latest recorded day (\o after), in one snapshot.
+-- A market with a NEWER trade in `before` than in `after` has a trade the table does not cover: delete the row in
+-- trade_pair_days_built and rebuild. A market with a trade in `before` and none in `after` whose recorded day is later than
+-- that trade is harmless (the day's trades were deleted, moved or zero-amount): the reader falls back to the walk for it.
+--
+-- This reads only markets the table lists. A market missing from it entirely is found by the build, not here:
+-- `stellarindex-ops trade-pair-days-build` without -write walks every trades chunk and must report 0 rows to record.
+-- Run both after the build and after any load that could bypass the trigger on trades. Reads only; the temp tables are
+-- session-local. About 20 minutes for 170,000 markets:
 --   psql -X -At -v before=/tmp/tpd-before.out -v after=/tmp/tpd-after.out -f scripts/ops/trade-pair-days-compare.sql
 --   cmp /tmp/tpd-before.out /tmp/tpd-after.out
 BEGIN ISOLATION LEVEL REPEATABLE READ;
-SET LOCAL statement_timeout = '5h';
+SET LOCAL statement_timeout = '2h';
 CREATE TEMP TABLE b AS SELECT date_trunc('day', now() AT TIME ZONE 'UTC' - interval '400 days') AT TIME ZONE 'UTC' AS since,
                               date_trunc('day', now() AT TIME ZONE 'UTC' - interval '7 days') AT TIME ZONE 'UTC' AS recent;
 CREATE TEMP TABLE m AS

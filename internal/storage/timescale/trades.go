@@ -1283,14 +1283,14 @@ func (s *Store) LatestTradesForPair(ctx context.Context, p canonical.Pair, limit
 	if err != nil || len(out) >= limit {
 		return out, err
 	}
-	key := fmt.Sprintf("%s|%s|%d|%d", p.Base, p.Quote, since.Unix(), recent.Unix())
-	if s.olderTradesKnownEmpty(key) {
-		return out, nil
-	}
 	if len(out) == 0 {
 		if older, ok := s.latestTradesByPairDay(ctx, p, limit, since, recent); ok {
 			return older, nil
 		}
+	}
+	key := fmt.Sprintf("%s|%s|%d|%d", p.Base, p.Quote, since.Unix(), recent.Unix())
+	if s.olderTradesKnownEmpty(key) {
+		return out, nil
 	}
 	all, err := s.latestTradesForPair(ctx, s.tradeWalkDB(), p, limit, since, time.Time{})
 	if err == nil && !slices.ContainsFunc(all, func(t canonical.Trade) bool { return t.Timestamp.Before(recent) }) {
