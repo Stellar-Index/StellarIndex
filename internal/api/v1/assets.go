@@ -881,8 +881,7 @@ func (s *Server) handleAssetListFromAssets(
 	// A page built on a dead context holds whatever best-effort reads
 	// landed before cancellation; it is answered, never replayed.
 	if r.Context().Err() == nil && assetListPageCacheable(env, rows) {
-		opts := assetListRowsOptions(filters, cursor, limit, order)
-		if err := s.assetListCache.put(key, env, s.catalogueListingFailed(opts), s.catalogueListingAt(opts)); err != nil {
+		if err := s.assetListCache.put(key, env, s.catalogueListingFailed(assetListRowsOptions(filters, cursor, limit, order))); err != nil {
 			s.logger.Debug("assets listing render for cache failed", "err", err)
 		}
 	}

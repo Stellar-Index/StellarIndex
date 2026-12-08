@@ -103,19 +103,6 @@ func (s *Server) catalogueListingLastGood(opts timescale.ListAssetsOptions) stri
 	return ""
 }
 
-// listingAt is when the cached listing for opts was observed; zero when there is none.
-func (c *CachedAssetsReader) listingAt(opts timescale.ListAssetsOptions) time.Time {
-	if c == nil || c.ttl <= 0 {
-		return time.Time{}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if e, ok := c.entries[listAssetsCacheKey(opts)]; ok {
-		return e.at
-	}
-	return time.Time{}
-}
-
 // catalogueListingsFailed is true when the catalogue's last refresh of any listing in reads failed.
 func (s *Server) catalogueListingsFailed(reads []timescale.ListAssetsOptions) bool {
 	c, ok := s.AssetsReader.(interface {

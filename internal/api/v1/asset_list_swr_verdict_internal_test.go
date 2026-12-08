@@ -64,14 +64,14 @@ func TestAssetList_CatalogueFailureAfterBuildFlagsTheReplay(t *testing.T) {
 // A refresh that built nothing cacheable (failed read, panic) is remembered as failed.
 func TestAssetListCache_UncachedRefreshIsAFailure(t *testing.T) {
 	c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
-	if err := c.put("k", Envelope{}, nil, nil); err != nil {
+	if err := c.put("k", Envelope{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	c.settleFlight("k")
 	if !c.entries["k"].refreshFailed {
 		t.Error("settleFlight left no failure behind")
 	}
-	if err := c.put("k", Envelope{}, nil, nil); err != nil {
+	if err := c.put("k", Envelope{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if c.entries["k"].refreshFailed {
@@ -79,16 +79,13 @@ func TestAssetListCache_UncachedRefreshIsAFailure(t *testing.T) {
 	}
 }
 
-// A page over rows on their own two-minute cycle is never replayed stale while the catalogue holds newer rows than it was
-// built over, whatever the phase between the two cycles, the rows' refresh time or the gap between requests. When the gap,
-// the refresh and the early retry together fit the rows' refresh budget it is never replayed stale at all; past that the
-// rows are as old as the flag says and nothing newer exists (an idle key refreshes on demand).
+// A page requested at least every 10s, over rows on their own two-minute cycle that refresh within 8s, never replays them
+// past their stale bound, whatever the phase between the two cycles. A page requested less often can still replay them
+// once per cycle: fresh rows reach it two lookups after they fall due.
 func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 	const run = 10 * time.Minute
-	gaps := []time.Duration{time.Second, 10 * time.Second, 16 * time.Second, 20 * time.Second, 30 * time.Second, 45 * time.Second, time.Minute, 2 * time.Minute}
-	refreshes := []time.Duration{0, 3 * time.Second, 8 * time.Second, 22 * time.Second, 29 * time.Second}
-	for _, every := range gaps {
-		for _, refreshTakes := range refreshes {
+	for _, every := range []time.Duration{time.Second, 10 * time.Second} {
+		for _, refreshTakes := range []time.Duration{0, 3 * time.Second, 8 * time.Second} {
 			for phase := time.Duration(0); phase < AssetCatalogueTTL; phase += time.Second {
 				c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
 				start := time.Unix(1_700_000_000, 0).UTC()
@@ -96,20 +93,15 @@ func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 				c.now = func() time.Time { return now }
 				rowsAt := start.Add(-phase)
 				var rowsLandAt time.Time // zero: no rows refresh in flight
-				// catalogueAt is the catalogue's own view: a refresh lands when it lands, whether or not a page reads it.
-				catalogueAt := func() time.Time {
+				build := func() {
 					if !rowsLandAt.IsZero() && !now.Before(rowsLandAt) {
 						rowsAt, rowsLandAt = rowsLandAt, time.Time{}
 					}
-					return rowsAt
-				}
-				build := func() {
 					// The catalogue serves its old rows once past their TTL and refreshes them behind that read.
-					at := catalogueAt()
-					if err := c.put("k", Envelope{AsOf: WireTime(at)}, nil, catalogueAt); err != nil {
+					if err := c.put("k", Envelope{AsOf: WireTime(rowsAt)}, nil); err != nil {
 						t.Fatal(err)
 					}
-					if rowsLandAt.IsZero() && now.Sub(at) >= AssetCatalogueTTL {
+					if rowsLandAt.IsZero() && now.Sub(rowsAt) >= AssetCatalogueTTL {
 						rowsLandAt = now.Add(refreshTakes)
 					}
 				}
@@ -117,49 +109,21 @@ func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 				rebuilds := 0
 				for now = start.Add(every); now.Before(start.Add(run)); now = now.Add(every) {
 					hit, refresh, ok := c.lookup("k")
-					at := "+" + now.Sub(start).String()
-					if ok && hit.stale && catalogueAt().After(hit.env.AsOf.Time()) {
-						t.Fatalf("every=%s refresh=%s phase=%s at %s: stale replay while the catalogue holds newer rows", every, refreshTakes, phase, at)
+					if !ok || hit.stale {
+						t.Fatalf("every=%s refresh=%s phase=%s at +%s: ok=%v stale=%v, want a clean replay",
+							every, refreshTakes, phase, now.Sub(start), ok, hit.stale)
 					}
-					if ok && hit.stale && every+refreshTakes+assetListOldRowsRetry <= assetsRefreshBudget {
-						t.Fatalf("every=%s refresh=%s phase=%s at %s: stale replay with nothing slow", every, refreshTakes, phase, at)
-					}
-					if refresh || !ok {
+					if refresh {
 						rebuilds++
 						build()
 					}
 				}
 				// One rebuild per page TTL, plus per rows cycle the early ones until the fresh rows land.
-				perCycle := 3 + int(refreshTakes/assetListOldRowsRetry)
+				perCycle := 2 + int(refreshTakes/assetListOldRowsRetry)
 				if limit := int(run/assetListCacheTTL) + (int(run/AssetCatalogueTTL)+1)*perCycle; rebuilds > limit {
 					t.Fatalf("every=%s refresh=%s phase=%s: %d rebuilds, want at most %d", every, refreshTakes, phase, rebuilds, limit)
 				}
 			}
 		}
-	}
-}
-
-// A stale page the catalogue has superseded is rebuilt on the request only when a build can help: a peek, and a page whose own
-// refresh failed, still get the stale-flagged replay.
-func TestAssetListCache_SupersededStalePageMissesOnlyForALookupThatCanBuild(t *testing.T) {
-	start := time.Unix(1_700_000_000, 0).UTC()
-	now := start
-	newer := func() time.Time { return start.Add(time.Second) }
-	c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
-	c.now = func() time.Time { return now }
-	if err := c.put("k", Envelope{AsOf: WireTime(start)}, nil, newer); err != nil {
-		t.Fatal(err)
-	}
-	// Past the page's own stale bound, inside maxAge.
-	now = start.Add(assetListCacheTTL + cacheFillBudget + assetListCacheTTL)
-	if hit, ok := c.peek("k"); !ok || !hit.stale {
-		t.Errorf("peek: ok=%v stale=%v, want the stale-flagged replay", ok, hit.stale)
-	}
-	if _, _, ok := c.lookup("k"); ok {
-		t.Error("lookup replayed a superseded stale page, want a miss")
-	}
-	c.settleFlight("k")
-	if hit, _, ok := c.lookup("k"); !ok || !hit.stale {
-		t.Errorf("lookup after a failed refresh: ok=%v stale=%v, want the stale-flagged replay", ok, hit.stale)
 	}
 }
