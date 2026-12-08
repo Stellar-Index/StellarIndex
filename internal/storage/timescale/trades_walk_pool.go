@@ -53,7 +53,7 @@ func (s *Store) WarmTradeWalkPool(ctx context.Context) error {
 	var g errgroup.Group
 	for _, c := range conns {
 		g.Go(func() error {
-			_, err := s.latestTradesForPair(ctx, c, warm, 1, since)
+			_, err := s.latestTradesForPair(ctx, c, warm, 1, since, time.Time{})
 			return err
 		})
 	}

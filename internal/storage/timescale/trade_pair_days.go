@@ -2,8 +2,11 @@ package timescale
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
+
+	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
 
 const tradePairDaysTriggerInstalled = `
@@ -64,4 +67,52 @@ func (s *Store) MarkTradePairDaysBuilt(ctx context.Context) error {
 		return fmt.Errorf("timescale: mark trade_pair_days built: %w", err)
 	}
 	return nil
+}
+
+// tradePairLatestDay reads the built marker and the market's latest recorded day in either stored direction.
+const tradePairLatestDay = `
+SELECT EXISTS (SELECT 1 FROM trade_pair_days_built),
+       (SELECT max(day) FROM (
+           (SELECT day FROM trade_pair_days WHERE base_asset = $1 AND quote_asset = $2 ORDER BY day DESC LIMIT 1)
+           UNION ALL
+           (SELECT day FROM trade_pair_days WHERE base_asset = $2 AND quote_asset = $1 ORDER BY day DESC LIMIT 1)) latest)`
+
+// latestTradesByPairDay answers a [Store.LatestTradesForPair] call whose recent window held no trade from trade_pair_days
+// instead of the long walk. ok is false when it cannot: the table is not marked built, the lookup failed, the latest
+// day reaches the recent window (a future-dated or unpriced trade raised it), or that day held fewer than limit rows.
+//
+// No trade is later than the latest recorded day, so with none in the recent window the newest trades are on that day:
+// one day is read, not the whole bound. No recorded day at or after since means no trade in the bound.
+func (s *Store) latestTradesByPairDay(ctx context.Context, p canonical.Pair, limit int, since, recent time.Time) ([]canonical.Trade, bool) {
+	var (
+		built bool
+		day   sql.NullTime
+	)
+	if err := s.db.QueryRowContext(ctx, tradePairLatestDay, p.Base.String(), p.Quote.String()).Scan(&built, &day); err != nil || !built {
+		return nil, false
+	}
+	if !day.Valid {
+		return nil, true
+	}
+	dayStart := time.Date(day.Time.Year(), day.Time.Month(), day.Time.Day(), 0, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.Add(24 * time.Hour)
+	if !dayEnd.After(since) {
+		return nil, true
+	}
+	if dayEnd.After(recent) {
+		return nil, false
+	}
+	lower := dayStart
+	if since.After(lower) {
+		lower = since
+	}
+	out, err := s.latestTradesForPair(ctx, s.db, p, limit, lower, dayEnd)
+	if err != nil {
+		return nil, false
+	}
+	// Short of limit, older days may rank, unless the read already started at the caller's bound.
+	if len(out) < limit && lower.After(since) {
+		return nil, false
+	}
+	return out, true
 }

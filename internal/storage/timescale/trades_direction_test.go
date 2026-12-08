@@ -294,6 +294,9 @@ func TestLatestTradesForPair_ServesAMarketRecordedTheOtherWayRound(t *testing.T)
 
 // TestLatestTradesForPair_ClampsLimit: the limit is both arms' LIMIT and the outer one, inlined as a literal so
 // Postgres caches the generic plan instead of re-planning every trades chunk per call; it alone sizes each walk.
+// pairDaysNotBuilt scripts the trade_pair_days lookup for a deployment whose table is not marked built: the long walk follows.
+var pairDaysNotBuilt = scriptedResult{cols: []string{"built", "day"}, rows: [][]driver.Value{{false, nil}}}
+
 func TestLatestTradesForPair_ClampsLimit(t *testing.T) {
 	pair := dirAQUAUSDCPair(t)
 	for _, tc := range []struct {
@@ -307,14 +310,14 @@ func TestLatestTradesForPair_ClampsLimit(t *testing.T) {
 		{"above cap", 1 << 30, maxLatestTradesForPair},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, scriptedResult{cols: latestTradeCols})
+			store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, pairDaysNotBuilt, scriptedResult{cols: latestTradeCols})
 			if _, err := store.LatestTradesForPair(context.Background(), pair, tc.limit, time.Time{}); err != nil {
 				t.Fatalf("LatestTradesForPair: %v", err)
 			}
-			if len(conn.stmts) != 2 {
-				t.Fatalf("an empty recent window issued %d statements, want the recent try + the fallback", len(conn.stmts))
+			if len(conn.stmts) != 3 {
+				t.Fatalf("an empty recent window issued %d statements, want the recent try, the day lookup and the fallback", len(conn.stmts))
 			}
-			for _, stmt := range conn.stmts {
+			for _, stmt := range []recordedStmt{conn.stmts[0], conn.stmts[2]} {
 				if got := strings.Count(stmt.sql, fmt.Sprintf("LIMIT %d", tc.want)); got != 3 {
 					t.Errorf("limit %d: LIMIT %d literal on %d of 3 clauses:\n%s", tc.limit, tc.want, got, stmt.sql)
 				}
@@ -330,7 +333,7 @@ func TestLatestTradesForPair_ClampsLimit(t *testing.T) {
 // its ~58-chunk plan warm; the recent try stays on the main pool.
 func TestLatestTradesForPair_LongRangeFallbackUsesTheWalkPool(t *testing.T) {
 	pair := dirAQUAUSDCPair(t)
-	store, mainConn := newScriptedStore(t, scriptedResult{cols: latestTradeCols})
+	store, mainConn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, pairDaysNotBuilt)
 	walk, walkConn := newScriptedStore(t, scriptedResult{cols: latestTradeCols})
 	store.walkDB = walk.db
 
@@ -338,8 +341,8 @@ func TestLatestTradesForPair_LongRangeFallbackUsesTheWalkPool(t *testing.T) {
 	if _, err := store.LatestTradesForPair(context.Background(), pair, 1, since); err != nil {
 		t.Fatalf("LatestTradesForPair: %v", err)
 	}
-	if len(mainConn.stmts) != 1 || len(walkConn.stmts) != 1 {
-		t.Fatalf("main pool ran %d statements, walk pool %d; want the recent try on main and the fallback on walk",
+	if len(mainConn.stmts) != 2 || len(walkConn.stmts) != 1 {
+		t.Fatalf("main pool ran %d statements, walk pool %d; want the recent try and day lookup on main and the fallback on walk",
 			len(mainConn.stmts), len(walkConn.stmts))
 	}
 	if lower := since.Format("2006-01-02 15:04:05-07"); !strings.Contains(walkConn.only(t).sql, lower) {
@@ -353,20 +356,20 @@ func TestLatestTradesForPair_SinceIsAPlanTimeLiteral(t *testing.T) {
 	pair := dirAQUAUSDCPair(t)
 	since := time.Date(2025, 9, 12, 8, 30, 0, 0, time.FixedZone("x", 3600))
 
-	store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, scriptedResult{cols: latestTradeCols})
+	store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, pairDaysNotBuilt, scriptedResult{cols: latestTradeCols})
 	if _, err := store.LatestTradesForPair(context.Background(), pair, 1, since); err != nil {
 		t.Fatalf("LatestTradesForPair: %v", err)
 	}
-	if got := strings.Count(conn.stmts[1].sql, "AND ts >= TIMESTAMPTZ '2025-09-12 07:30:00+00'"); got != 2 {
-		t.Errorf("fallback carries the literal on %d arms, want 2:\n%s", got, conn.stmts[1].sql)
+	if got := strings.Count(conn.stmts[2].sql, "AND ts >= TIMESTAMPTZ '2025-09-12 07:30:00+00'"); got != 2 {
+		t.Errorf("fallback carries the literal on %d arms, want 2:\n%s", got, conn.stmts[2].sql)
 	}
 
-	store, conn = newScriptedStore(t, scriptedResult{cols: latestTradeCols}, scriptedResult{cols: latestTradeCols})
+	store, conn = newScriptedStore(t, scriptedResult{cols: latestTradeCols}, pairDaysNotBuilt, scriptedResult{cols: latestTradeCols})
 	if _, err := store.LatestTradesForPair(context.Background(), pair, 1, time.Time{}); err != nil {
 		t.Fatalf("LatestTradesForPair unbounded: %v", err)
 	}
-	if strings.Contains(conn.stmts[1].sql, "TIMESTAMPTZ") {
-		t.Errorf("zero since must not bound the fallback walk:\n%s", conn.stmts[1].sql)
+	if strings.Contains(conn.stmts[2].sql, "TIMESTAMPTZ") {
+		t.Errorf("zero since must not bound the fallback walk:\n%s", conn.stmts[2].sql)
 	}
 }
 
@@ -552,12 +555,13 @@ func TestLatestTradeReadsTakeNoRecencyBound(t *testing.T) {
 	}
 
 	// LatestTradesForPair first tries a 7-day window (recentTradesWindow) and, finding nothing, falls back to the unbounded
-	// walk: that final probe is the statement checked, and the empty script below forces it.
+	// walk: that final probe is the statement checked, and the empty script below forces it. Where trade_pair_days is marked built
+	// the market's latest recorded day answers instead; it is kept by a trigger over all of trades, so no window narrows it.
 	for _, r := range reads {
 		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
 
-			store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, scriptedResult{cols: latestTradeCols})
+			store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, pairDaysNotBuilt, scriptedResult{cols: latestTradeCols})
 			defer func() { _ = store.db.Close() }()
 			if err := r.run(store); err != nil {
 				t.Fatalf("%s: %v", r.name, err)
@@ -1092,14 +1096,14 @@ func TestLatestTradesForPair_RemembersAnEmptyOlderRange(t *testing.T) {
 	pair := dirAQUAUSDCPair(t)
 	since := time.Now().Add(-400 * 24 * time.Hour)
 	empty := scriptedResult{cols: latestTradeCols}
-	store, conn := newScriptedStore(t, empty, empty, empty)
+	store, conn := newScriptedStore(t, empty, pairDaysNotBuilt, empty, empty)
 	for range 2 {
 		if got, err := store.LatestTradesForPair(context.Background(), pair, 1, since); err != nil || len(got) != 0 {
 			t.Fatalf("LatestTradesForPair = %d rows, %v; want 0, nil", len(got), err)
 		}
 	}
-	if len(conn.stmts) != 3 {
-		t.Fatalf("issued %d statements, want recent + wide, then recent alone", len(conn.stmts))
+	if len(conn.stmts) != 4 {
+		t.Fatalf("issued %d statements, want recent + day lookup + wide, then recent alone", len(conn.stmts))
 	}
 }
 
@@ -1111,14 +1115,39 @@ func TestLatestTradesForPair_ReReadsANonEmptyOlderRange(t *testing.T) {
 	older := scriptedResult{cols: latestTradeCols, rows: [][]driver.Value{
 		reverseStoredRow("sdex", 58_000_001, dirTxA, time.Now().Add(-30*24*time.Hour)),
 	}}
-	store, conn := newScriptedStore(t, empty, older, empty, older)
+	store, conn := newScriptedStore(t, empty, pairDaysNotBuilt, older, empty, pairDaysNotBuilt, older)
 	for range 2 {
 		got, err := store.LatestTradesForPair(context.Background(), pair, 1, since)
 		if err != nil || len(got) != 1 {
 			t.Fatalf("LatestTradesForPair = %d rows, %v; want the 30-day-old trade", len(got), err)
 		}
 	}
-	if len(conn.stmts) != 4 {
-		t.Fatalf("issued %d statements, want recent + wide on both calls", len(conn.stmts))
+	if len(conn.stmts) != 6 {
+		t.Fatalf("issued %d statements, want recent + day lookup + wide on both calls", len(conn.stmts))
+	}
+}
+
+// TestLatestTradesForPair_BuiltPairDaysReadsOneDay: with trade_pair_days marked built, an empty recent window is answered by reading
+// the market's latest recorded day alone, on the main pool, with both day bounds as plan-time literals.
+func TestLatestTradesForPair_BuiltPairDaysReadsOneDay(t *testing.T) {
+	pair := dirAQUAUSDCPair(t)
+	day := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(24 * time.Hour)
+	built := scriptedResult{cols: []string{"built", "day"}, rows: [][]driver.Value{{true, day}}}
+	onDay := scriptedResult{cols: latestTradeCols, rows: [][]driver.Value{reverseStoredRow("sdex", 58_000_001, dirTxA, day.Add(6*time.Hour))}}
+	store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, built, onDay)
+	walk, walkConn := newScriptedStore(t)
+	store.walkDB = walk.db
+
+	got, err := store.LatestTradesForPair(context.Background(), pair, 1, time.Time{})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("LatestTradesForPair = %d rows, %v; want the trade on the latest recorded day", len(got), err)
+	}
+	if len(conn.stmts) != 3 || len(walkConn.stmts) != 0 {
+		t.Fatalf("main pool ran %d statements, walk pool %d; want recent + day lookup + one day on main", len(conn.stmts), len(walkConn.stmts))
+	}
+	const layout = "2006-01-02 15:04:05-07"
+	bounds := fmt.Sprintf("AND ts >= TIMESTAMPTZ '%s' AND ts < TIMESTAMPTZ '%s'", day.Format(layout), day.Add(24*time.Hour).Format(layout))
+	if n := strings.Count(conn.stmts[2].sql, bounds); n != 2 {
+		t.Errorf("day read carries %q on %d arms, want 2:\n%s", bounds, n, conn.stmts[2].sql)
 	}
 }
