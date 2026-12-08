@@ -20,6 +20,19 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.164.0] - 2026-12-08
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 249. No `pkg/*` break.
+
+### Fixed
+
+- **api:** `/v1/assets` no longer carries `flags.stale` between cache cycles when nothing failed (#4618). A cached page is rebuilt when its rows fall due instead of a full page TTL later, so a page requested at least every 10s is not replayed over rows past their stale bound. A page requested less often can still carry the flag once per rows cycle.
+- **api:** `/v1/lending/pools/{pool}/top-accounts` and the account-position reads behind earnings, bad debt and rates use a pool's reserve list when that ledger entry is TTL-archived (#4618). Ten Blend pools answered `reserve_list_unreadable` with no rows; an archived entry keeps its stored value until restored. An absent or undecodable list is still unreadable.
+
+### Added
+
+- **explorer:** the Blend and BLNT lending pages show the backstop in USD, marked as a lower bound when the API says so, and say how many pool backstops are left out where it is not valued (#4617).
+
 ## [v0.163.0] - 2026-12-08
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 249. No `pkg/*` break.
@@ -77,13 +90,4 @@ Operator action after deploy: `projector-replay -source aquarius -from 65856480`
 - **explorer:** a rate-limit answer (429) is retried once, like a shed 503 (#4577).
 - **ops:** the aggregator soft memory limit is 6G (#4581).
 - **ci:** the unit-test binaries get 20 minutes (#4582).
-
-## [v0.160.4] - 2026-12-04
-
-Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **api:** a `/v1/price/batch` read of many dormant pairs no longer takes 1.3-2.0 s. The store remembers for 15 minutes (was one) that a pair has no trades older than the recent window, and the restart warm asks the explorer build's price batches once. A dormant pair whose older trades are backfilled reads as having no last trade for up to 15 minutes (#4574).
-- **ci:** the container pre-push check runs on a Linux amd64 Docker host (#4573).
 
