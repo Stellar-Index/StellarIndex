@@ -25,6 +25,10 @@ const assetListCacheTTL = 30 * time.Second
 // 2-minute cache, so a replayed page is never older than its rows could be.
 const assetListCacheMaxAge = 2 * time.Minute
 
+// assetListOldRowsRetry is how soon a page built over rows already past their TTL is rebuilt: that build started the rows'
+// refresh, so the next one reads fresh rows instead of replaying the old ones for a whole page TTL, past their stale bound.
+const assetListOldRowsRetry = 5 * time.Second
+
 // assetListCacheMaxEntries bounds the cache; the key carries free-text
 // `q` and cursors, so without a cap a crawler grows it without limit.
 const assetListCacheMaxEntries = 512
@@ -37,7 +41,9 @@ type assetListEntry struct {
 	stale    []byte
 	env      Envelope
 	cachedAt time.Time
-	flight   bool
+	// refreshAfter is the age at which a lookup starts the page's rebuild: the TTL, or sooner over old rows.
+	refreshAfter time.Duration
+	flight       bool
 	// refreshFailed: the last refresh errored, panicked or built nothing cacheable; only a put clears it.
 	refreshFailed bool
 	// rowsFailed re-reads, at each lookup, whether the catalogue's last refresh of the page's rows failed; nil when unknown.
@@ -100,7 +106,7 @@ func (c *assetListResponseCache) read(key string, claim bool) (hit assetListHit,
 	if age > c.maxAge {
 		return hit, false, false
 	}
-	if age >= c.ttl && claim {
+	if age >= e.refreshAfter && claim {
 		refresh = !e.flight
 		e.flight = true
 	}
@@ -171,7 +177,11 @@ func (c *assetListResponseCache) put(key string, env Envelope, rowsFailed func()
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= assetListCacheMaxEntries {
 		c.evictLocked()
 	}
-	c.entries[key] = &assetListEntry{fresh: fresh, stale: stale, env: built, cachedAt: c.now(), rowsFailed: rowsFailed}
+	now, refreshAfter := c.now(), c.ttl
+	if now.Sub(built.AsOf.Time()) >= AssetCatalogueTTL {
+		refreshAfter = min(refreshAfter, assetListOldRowsRetry)
+	}
+	c.entries[key] = &assetListEntry{fresh: fresh, stale: stale, env: built, cachedAt: now, refreshAfter: refreshAfter, rowsFailed: rowsFailed}
 	return nil
 }
 
