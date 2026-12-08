@@ -136,4 +136,13 @@ func TestTradePairDays_ReaderMatchesTheFullWalk(t *testing.T) {
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("market with no recorded day: %d rows, %v; want none", len(rows), err)
 	}
+
+	// Without the trigger the table can fall behind, so the marker alone is not trusted: the long walk answers again.
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER trade_pair_days_track ON trades`); err != nil {
+		t.Fatalf("drop the trigger: %v", err)
+	}
+	rows, err = fresh.LatestTradesForPair(ctx, market(oneOld), 1, time.Time{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("with the trigger gone: %d rows, %v; want the long walk's trade", len(rows), err)
+	}
 }

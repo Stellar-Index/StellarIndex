@@ -1151,3 +1151,25 @@ func TestLatestTradesForPair_BuiltPairDaysReadsOneDay(t *testing.T) {
 		t.Errorf("day read carries %q on %d arms, want 2:\n%s", bounds, n, conn.stmts[2].sql)
 	}
 }
+
+// TestLatestTradesForPair_BuiltPairDaysAnswersEmptyWithoutTheWalk: no recorded day, or a latest day wholly before the caller's
+// bound, means no trade in the bound; neither reads trades again.
+func TestLatestTradesForPair_BuiltPairDaysAnswersEmptyWithoutTheWalk(t *testing.T) {
+	pair := dirAQUAUSDCPair(t)
+	since := time.Now().UTC().Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour)
+	for name, day := range map[string]driver.Value{"no recorded day": nil, "day before the bound": since.Add(-24 * time.Hour)} {
+		t.Run(name, func(t *testing.T) {
+			built := scriptedResult{cols: []string{"built", "day"}, rows: [][]driver.Value{{true, day}}}
+			store, conn := newScriptedStore(t, scriptedResult{cols: latestTradeCols}, built)
+			walk, walkConn := newScriptedStore(t)
+			store.walkDB = walk.db
+			got, err := store.LatestTradesForPair(context.Background(), pair, 1, since)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("LatestTradesForPair = %d rows, %v; want none", len(got), err)
+			}
+			if len(conn.stmts) != 2 || len(walkConn.stmts) != 0 {
+				t.Fatalf("main pool ran %d statements, walk pool %d; want recent + day lookup only", len(conn.stmts), len(walkConn.stmts))
+			}
+		})
+	}
+}
