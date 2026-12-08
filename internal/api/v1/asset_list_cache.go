@@ -108,11 +108,12 @@ func (c *assetListResponseCache) read(key string, claim bool) (hit assetListHit,
 	if age > c.maxAge {
 		return hit, false, false
 	}
-	// The catalogue already holds newer rows than the page was built over: rebuild now, and never replay the old ones past
-	// their bound when a build would read the new ones.
+	// The catalogue already holds newer rows than the page was built over: rebuild now, and let this request build over them
+	// instead of replaying the old ones past their bound. A page whose own refresh failed is replayed all the same, so a
+	// failing overlay read costs one background build and not one per request; so is a peek, which cannot build.
 	superseded := e.rowsAt != nil && e.rowsAt().After(e.env.AsOf.Time())
 	isStale := c.staleLocked(e, now)
-	if isStale && superseded {
+	if isStale && superseded && claim && !e.refreshFailed {
 		return hit, false, false
 	}
 	if (age >= e.refreshAfter || superseded) && claim {

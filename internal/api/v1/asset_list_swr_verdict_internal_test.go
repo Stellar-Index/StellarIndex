@@ -138,3 +138,28 @@ func TestAssetListCache_NoStaleReplayBetweenCacheCycles(t *testing.T) {
 		}
 	}
 }
+
+// A stale page the catalogue has superseded is rebuilt on the request only when a build can help: a peek, and a page whose own
+// refresh failed, still get the stale-flagged replay.
+func TestAssetListCache_SupersededStalePageMissesOnlyForALookupThatCanBuild(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0).UTC()
+	now := start
+	newer := func() time.Time { return start.Add(time.Second) }
+	c := newAssetListResponseCache(assetListCacheTTL, assetListCacheMaxAge)
+	c.now = func() time.Time { return now }
+	if err := c.put("k", Envelope{AsOf: WireTime(start)}, nil, newer); err != nil {
+		t.Fatal(err)
+	}
+	// Past the page's own stale bound, inside maxAge.
+	now = start.Add(assetListCacheTTL + cacheFillBudget + assetListCacheTTL)
+	if hit, ok := c.peek("k"); !ok || !hit.stale {
+		t.Errorf("peek: ok=%v stale=%v, want the stale-flagged replay", ok, hit.stale)
+	}
+	if _, _, ok := c.lookup("k"); ok {
+		t.Error("lookup replayed a superseded stale page, want a miss")
+	}
+	c.settleFlight("k")
+	if hit, _, ok := c.lookup("k"); !ok || !hit.stale {
+		t.Errorf("lookup after a failed refresh: ok=%v stale=%v, want the stale-flagged replay", ok, hit.stale)
+	}
+}
