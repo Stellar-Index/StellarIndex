@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
@@ -126,7 +127,11 @@ func (s *Store) latestTradesByPairDay(ctx context.Context, p canonical.Pair, lim
 
 // warnPairDayRead logs a failed trade_pair_days read: the long walk still answers, so nothing else shows the fast path is off.
 func warnPairDayRead(ctx context.Context, step string, err error) {
-	if ctx.Err() == nil {
+	now := time.Now().Unix()
+	// At most one line a minute: a failure that persists repeats on every dormant-market read.
+	if last := pairDayWarnedAt.Load(); ctx.Err() == nil && now-last >= 60 && pairDayWarnedAt.CompareAndSwap(last, now) {
 		slog.Default().Warn("timescale: trade_pair_days read failed; using the long walk", "step", step, "err", err)
 	}
 }
+
+var pairDayWarnedAt atomic.Int64
