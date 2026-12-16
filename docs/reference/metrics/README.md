@@ -2320,7 +2320,7 @@ Gauge, no label. Networks with an unexpired `auto-*.caddy` throttle entry.
 
 ### `stellarindex_crawl_guard_peak_accounts`
 
-Gauge, no label. The most distinct accounts one network requested in the last ten minutes; the headroom under the rule's 200.
+Gauge, no label. The most distinct items (accounts, contracts, assets and the other per-item routes) one network requested in the last ten minutes, counted as the rule that would flag it counts them; the headroom under the narrow rule's 200.
 
 ### `stellarindex_crawl_guard_enforcing`
 

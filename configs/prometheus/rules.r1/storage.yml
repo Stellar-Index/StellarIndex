@@ -1371,7 +1371,7 @@ groups:
         expr: |
           (
             time() - node_textfile_mtime_seconds{
-              file!~".*/ops_job_.*\\.pid[0-9]+\\.prom$|.*/ops_job_(backfill|ch_backfill|usd_volume_restamp|tag_tx_index|supply_seed_sac_balances|supply_seed_claimable_balances|projected_rebuild_[a-z0-9_]+)\\.prom$|.*/restore_drill.*\\.prom$|.*/verify_archive_tier_d\\.prom$|.*/alertmanager_receivers\\.prom$|.*/heavy_job_.*\\.prom$|.*/ch_lake_backup\\.prom$|.*/galexie_archive_upstream\\.prom$|.*/ops_job_ch_entry_history_lending_interest_prove_full\\.prom$"
+              file!~".*/ops_job_.*\\.pid[0-9]+\\.prom$|.*/ops_job_(backfill|ch_backfill|usd_volume_restamp|tag_tx_index|supply_seed_sac_balances|supply_seed_claimable_balances|trade_pair_days_build|projected_rebuild_[a-z0-9_]+)\\.prom$|.*/restore_drill.*\\.prom$|.*/verify_archive_tier_d\\.prom$|.*/alertmanager_receivers\\.prom$|.*/heavy_job_.*\\.prom$|.*/ch_lake_backup\\.prom$|.*/galexie_archive_upstream\\.prom$|.*/ops_job_ch_entry_history_lending_interest_prove_full\\.prom$"
             } > 86400
           )
           unless on (instance, file) (

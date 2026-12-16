@@ -52,7 +52,8 @@ check "peak accounts is the crawler's" "$(metric log peak_accounts)" 300
 guard enforce --mode enforce < "$CRAWL"
 check "enforce writes one entry" "$(snippets enforce)" 1
 check "the entry names the network" "$(grep -c 'client_ip 11.22.33.0/24' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 1
-check "the entry covers account routes only" "$(grep -c 'path /v1/accounts/\*' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 1
+check "the entry covers the per-item routes and spares the fixed ones" \
+  "$(grep -cF 'path /v1/accounts/* /v1/contracts/* /v1/assets/* /v1/issuers/* /v1/ledgers/* /v1/tx/* /v1/lending/accounts/*' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")-$(grep -c 'not path .*/v1/assets/verified' "$WORK/enforce/d/auto-11-22-33-0-24.caddy")" 1-1
 check "enforce validates then reloads" "$([ -e "$WORK/enforce/validated" ] && [ -e "$WORK/enforce/reloaded" ] && echo yes || echo no)" yes
 check "enforce counts the throttled network" "$(metric enforce throttled_networks)" 1
 
@@ -95,7 +96,45 @@ gen 11.22.33. 19 200 > "$WORK/edge19.jsonl"
 guard edge19 < "$WORK/edge19.jsonl"
 gen 11.22.33. 20 199 > "$WORK/edge199.jsonl"
 guard edge199 < "$WORK/edge199.jsonl"
-check "19 addresses, or 199 accounts, is not" "$(metric edge19 flagged_networks)-$(metric edge199 flagged_networks)" 0-0
+check "19 addresses is not; 20 addresses short of 200 accounts meet only the wide rule" \
+  "$(metric edge19 flagged_networks)-$(metric edge199 flagged_networks)-$(grep -c '11.22.32.0/20' "$WORK/edge199/out")" 0-1-1
+
+# genw <addresses> <path of item i, as a python format of i>: one request per address, the addresses spread over a /20's /24s.
+genw() {
+  python3 - "$1" "$2" "$NOW" <<'PY'
+import json, sys
+addrs, shape, now = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+for i in range(addrs):
+    msg = {"remote_ip": f"11.22.{i % 16}.{i // 16 + 1}", "path": shape.format(i=i), "status": 200}
+    print(json.dumps({"__REALTIME_TIMESTAMP": str((now - 60) * 1000000), "MESSAGE": json.dumps(msg)}))
+PY
+}
+
+genw 20 '/v1/contracts/C{i:055d}/interactions' > "$WORK/w20.jsonl"
+guard w20 --mode enforce < "$WORK/w20.jsonl"
+check "one item per address over a /20 is flagged and throttled as the /20" \
+  "$(metric w20 flagged_networks)-$(grep -c 'client_ip 11.22.0.0/20' "$WORK"/w20/d/auto-*.caddy)" 1-1
+genw 19 '/v1/contracts/C{i:055d}' > "$WORK/w19.jsonl"
+guard w19 < "$WORK/w19.jsonl"
+check "19 addresses over a /20 are not flagged" "$(metric w19 flagged_networks)" 0
+{ genw 7 '/v1/assets/A{i}'; genw 20 '/v1/tx/{i:064x}' | tail -13; } > "$WORK/wmix.jsonl"
+guard wmix < "$WORK/wmix.jsonl"
+check "items of different kinds count together" "$(metric wmix flagged_networks)" 1
+genw 40 '/v1/assets/USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN' > "$WORK/wsame.jsonl"
+guard wsame < "$WORK/wsame.jsonl"
+check "many addresses reading one item are not flagged" "$(metric wsame flagged_networks)" 0
+{ genw 40 '/v1/assets/verified?n={i}'; genw 40 '/v1/contracts/stats'; genw 40 '/v1/assets?cursor={i}'; } > "$WORK/wfixed.jsonl"
+guard wfixed < "$WORK/wfixed.jsonl"
+check "fixed and list routes are not items" "$(metric wfixed flagged_networks)-$(metric wfixed peak_accounts)" 0-0
+{ gen 11.22.3.9 1 900; genw 19 '/v1/accounts/GSAME'; } > "$WORK/wbusy.jsonl"
+guard wbusy < "$WORK/wbusy.jsonl"
+check "one busy address among neighbours reading one item is not flagged" "$(metric wbusy flagged_networks)" 0
+{ gen 11.22.3.9 1 900; genw 19 '/v1/accounts/G{i:055d}' | tail -16; } > "$WORK/wbusy2.jsonl"
+guard wbusy2 < "$WORK/wbusy2.jsonl"
+check "a busy address counts three items, not all of them" "$(metric wbusy2 flagged_networks)" 0
+{ gen 11.22.33. 30 300; genw 20 '/v1/contracts/C{i:055d}' | tail -4; } > "$WORK/wnarrow.jsonl"
+guard wnarrow < "$WORK/wnarrow.jsonl"
+check "a crawl the narrow rule explains does not also flag its /20" "$(metric wnarrow flagged_networks)-$(grep -c '11.22.33.0/24' "$WORK/wnarrow/out")" 1-1
 
 guard exempt --mode enforce --exempt 11.22.33.0/24 < "$CRAWL"
 check "an exempt range is never flagged" "$(metric exempt flagged_networks)" 0
@@ -145,6 +184,9 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   check "live: an X-API-Key passes" "$(code -H 'X-API-Key: abc')" 200
   check "live: a pre-flight passes" "$(code -X OPTIONS)" 200
   check "live: another route passes" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/status")" 200
+  check "live: a contract route is throttled" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/contracts/C/wasm")" 429
+  check "live: a fixed route beside the items passes" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/assets/verified?limit=5")" 200
+  check "live: a list route passes" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/assets?limit=5")" 200
   kill "$CADDY_PID" 2>/dev/null
   wait "$CADDY_PID" 2>/dev/null || true
 else
