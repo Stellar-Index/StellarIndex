@@ -133,13 +133,13 @@ tests:
               instance: r1:9100
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_crawl_detected
-              summary: "A network is crawling account routes from many addresses on r1:9100"
+              summary: "A network is crawling per-item routes from many addresses on r1:9100"
               description: |
                 crawl-guard counts 1 network(s) whose addresses
-                together requested hundreds of distinct accounts in ten
-                minutes. In enforce mode each is answered 429 on
-                /v1/accounts/* for six hours; in log mode nothing is
-                throttled.
+                together requested many distinct accounts, contracts,
+                assets or other items in ten minutes. In enforce mode each
+                is answered 429 on the per-item routes for six hours; in
+                log mode nothing is throttled.
       - eval_time: 6m
         alertname: stellarindex_account_crawl_detected
         exp_alerts: []
