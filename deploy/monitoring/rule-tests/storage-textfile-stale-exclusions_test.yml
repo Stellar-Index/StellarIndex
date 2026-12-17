@@ -71,6 +71,8 @@ tests:
         values: '0x50600'
       - series: 'node_textfile_mtime_seconds{file="/var/lib/node_exporter/textfile_collector/ops_job_tag_tx_index.prom",instance="r1:9100",job="node_exporter"}'
         values: '0x50600'
+      - series: 'node_textfile_mtime_seconds{file="/var/lib/node_exporter/textfile_collector/ops_job_trade_pair_days_build.prom",instance="r1:9100",job="node_exporter"}'
+        values: '0x50600'
       - series: 'node_textfile_mtime_seconds{file="/var/lib/node_exporter/textfile_collector/ops_job_projected_rebuild_cctp.prom",instance="r1:9100",job="node_exporter"}'
         values: '0x50600'
       - series: 'node_textfile_mtime_seconds{file="/var/lib/node_exporter/textfile_collector/ops_job_projected_rebuild_soroswap_router.prom",instance="r1:9100",job="node_exporter"}'

@@ -1257,7 +1257,7 @@ public_allow_ports_primary_core:
 # True only on a host whose API hostname Cloudflare proxies.
 caddy_trust_cloudflare_client_ip: false
 
-# crawl-guard: "log" reports a network crawling account routes from many
+# crawl-guard: "log" reports a network crawling per-item routes from many
 # addresses; "enforce" also answers it 429 on those routes for six hours.
 crawl_guard_mode: "log"
 

@@ -61,14 +61,14 @@ If the grant is there, look for Redis refusing writes (`used_memory` against `ma
 ## stellarindex_account_crawl_detected
 
 **Severity** P3 (ticket).
-**Trigger** `stellarindex_crawl_guard_flagged_networks > 0`. `crawl-guard` (a two-minute timer on the API host) found a network, an IPv4 /24 or IPv6 /48, where at least 20 sources (an IPv4 address or an IPv6 /64) each requested two or more accounts, and at least 200 distinct accounts between them, in ten minutes. Cloudflare's ranges are never counted.
+**Trigger** `stellarindex_crawl_guard_flagged_networks > 0`. `crawl-guard` (a two-minute timer on the API host) found a network crawling per-item routes in ten minutes. An item is one account, contract, asset, issuer, ledger, transaction or lending account; the fixed routes beside them (`/v1/assets/verified`, `/v1/accounts/stats` and the like) and list routes are not items. A source is an IPv4 address or an IPv6 /64. Two rules flag. Repeat: an IPv4 /24 or IPv6 /48 where at least 20 sources each requested two or more items, and at least 200 distinct items between them. Lone: a network where at least 20 sources each requested an item no other source of that network requested, which is the shape of a crawl taking one item per address; it is tried on the /24 (or /48) first and then, for IPv4 only, on the /20 over the sources no flagged or throttled network holds, where one /24 supplies at most five of the twenty, so a /20 is flagged for a crawl spread over it and never for one /24 and a neighbour. A /20 that holds an exempt range is not flagged. Ledgers are not lone items. Items several sources read never count and a busy address is one source, but twenty visitors of one network who each read only their own account inside ten minutes would meet the rule; a hand-written entry carrying the `# crawl-guard expires=… cidr=…` first line is treated as throttled like an automatic one. The log line does not say whether a request carried a key, so keyed requests count toward both rules even though the throttle never answers them. Cloudflare's ranges are never counted.
 
-`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network's requests without an API key 429 on `/v1/accounts/*` for six hours (a request carrying a key the API would read, `Authorization: Bearer <token>` or a non-empty `X-API-Key`, goes to the API and its own limits), and reloads Caddy; the alert then clears as the crawl stops reaching the API.
+`crawl_guard_mode` (archival-node role) decides what happens next. `log` only reports. `enforce` writes `/etc/caddy/throttle.d/auto-<network>.caddy`, which answers that network's requests without an API key 429 on the per-item routes (not the fixed or list routes) for six hours, with a body that says keyed requests are not limited (a request carrying a key the API would read, `Authorization: Bearer <token>` or a non-empty `X-API-Key`, goes to the API and its own limits), and reloads Caddy; the alert then clears as the crawl stops reaching the API.
 
 **Diagnose**
 
 ```sh
-journalctl -u crawl-guard --since -30min --no-pager | grep 'crawl-guard:'   # network, addresses, accounts, action
+journalctl -u crawl-guard --since -30min --no-pager | grep 'crawl-guard:'   # network, addresses, items, action
 ls -l /etc/caddy/throttle.d/                                                # entries in force
 curl -fs http://localhost:9100/metrics | grep stellarindex_crawl_guard_
 ```

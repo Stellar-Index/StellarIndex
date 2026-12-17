@@ -71,7 +71,7 @@ groups:
             Check first that the redis-sentinel role was applied after the
             binary: the ACL must grant ~apikey-lineage:*.
 
-      # Many addresses of one network walking account routes together. In log mode the guard only reports, so the
+      # Many addresses of one network walking per-item routes together. In log mode the guard only reports, so the
       # alert stays up while the crawl lasts; in enforce mode it clears once the throttle starves the crawl.
       - alert: stellarindex_account_crawl_detected
         expr: |
@@ -82,13 +82,13 @@ groups:
           component: api
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/api-security.md#stellarindex_account_crawl_detected
-          summary: "A network is crawling account routes from many addresses on {{ $labels.instance }}"
+          summary: "A network is crawling per-item routes from many addresses on {{ $labels.instance }}"
           description: |
             crawl-guard counts {{ $value }} network(s) whose addresses
-            together requested hundreds of distinct accounts in ten
-            minutes. In enforce mode each is answered 429 on
-            /v1/accounts/* for six hours; in log mode nothing is
-            throttled.
+            together requested many distinct accounts, contracts,
+            assets or other items in ten minutes. In enforce mode each
+            is answered 429 on the per-item routes for six hours; in
+            log mode nothing is throttled.
 
       # A week of normal traffic peaks near 0.5 account requests a second; a crawl spread too thin for the guard's
       # per-network rule still shows here.
