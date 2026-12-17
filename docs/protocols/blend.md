@@ -1,6 +1,6 @@
 ---
 title: Blend — contract & event verification
-last_verified: 2026-06-12
+last_verified: 2026-12-16
 status: current
 ---
 
@@ -270,7 +270,7 @@ differently (`TestAccountHealth_OracleDecimalsMatterAtBoundary`).
 | After a borrow, withdraw or other health-checked request | Refused with `InvalidHf` when the account has liabilities and `HF < floor(oracle_scalar · 1.0000100)`; also `MinCollateralNotMet` when `collateral_base < min_collateral` (`v2:pool/submit.rs:186-194`, `is_hf_under` at `v2:pool/health_factor.rs:101-110`) | Same `InvalidHf` rule, no `min_collateral` (`v1:pool/submit.rs:41-49`, `v1:pool/health_factor.rs:106-118`) |
 | Post-liquidation size bounds | A full liquidation (all positions, percent > 95; `:97`) only fails `InvalidLiqTooLarge` when `est_withdrawn < collateral_raw` and HF would end above 1.15, with no 1.03 check (`v2:auctions/user_liquidation_auction.rs:180-191`); otherwise HF must end at most 1.15 and at least 1.03 (`:193-201`) | At 100% only `InvalidLiqTooLarge` when `est_withdrawn < collateral_raw` (`v1:auctions/user_liquidation_auction.rs:95-100`); below 100%, at most 1.15 and at least 1.03 (`:109-117`) |
 
-`health.go`'s `Classify` returns `liquidatable` only from the health gate and the bad-debt rule. Before publishing an
+`health.go`'s `Classify` returns `liquidatable` only from the health gate; zero raw collateral with debt is `StatusBadDebt`. Before publishing an
 account as liquidatable the caller must also exclude accounts already in a user-liquidation auction, the pool contract
 and its backstop. `AccountHealth` already refuses stale prices.
 
@@ -401,10 +401,10 @@ named by `apy_convention`. Which one the API serves for a model rate is decided 
 
 - **Emissions APR**, as `/v1/lending/pools/{pool}/emissions` serves it: `eps·31536000 / 10^(7+d) · P ÷ USD(side)`,
   where the side is the supplied underlying for a supply stream and the borrowed one for a borrow stream, `d` and `P`
-  the emission token's decimals and price; exact until 4 dp (`lending_emissions_usd.go:40`, `:169-217`). A thin,
-  unverified or missing price gives no APR (`:45-74`), nor does an unread, unpriced, empty or sub-$1 side (`:24-36`).
+  the emission token's decimals and price; exact until 4 dp (`lending_emissions_usd.go:174-223`). A thin,
+  unverified or missing price gives no APR (`:63-78`), nor does an unread, unpriced, empty or sub-$1 side (`:206-223`).
 - **Tokens per 1000 USD per year** is `eps·31536000 / 10^(7+d) · 1000 ÷ USD(side)`: free of the emission token's
-  price, so it stays true when that price is thin (`:222`).
+  price, so it stays true when that price is thin (`:225-243`).
 - **Net yield** (`ComposeNetYield`), higher is better on both sides: supply = base + emissions; borrow = emissions −
   borrow rate. The base is a model or a realised rate.
 
@@ -831,21 +831,21 @@ here is served as a historical emission figure yet. BLNT's equivalent is in
 
 | Contract | Event | Topics | Body | Identifies | Does not identify |
 |---|---|---|---|---|---|
-| V2 pool | `reserve_emission_update` | `[sym]` | `(res_token_id u32, eps u64, expiration u64)` (`internal/sources/blend/decode_money_market.go:260`) | pool (emitter); reserve and side through `res_token_id`: `2·i` is reserve `i`'s dToken (borrow), `2·i+1` its bToken (supply), resolved against the pool's `ResList` (`internal/storage/clickhouse/lending_emissions_reader.go:222`) | the stream's start time other than the event's ledger; whether any supply/borrow exists to receive it |
+| V2 pool | `reserve_emission_update` | `[sym]` | `(res_token_id u32, eps u64, expiration u64)` (`internal/sources/blend/decode_money_market.go:260`) | pool (emitter); reserve and side through `res_token_id`: `2·i` is reserve `i`'s dToken (borrow), `2·i+1` its bToken (supply), resolved against the pool's `ResList` (`internal/storage/clickhouse/lending_emissions_reader.go:249`) | the stream's start time other than the event's ledger; whether any supply/borrow exists to receive it |
 | V2 pool | `gulp_emissions` | `[sym]` | `i128 emissions` (`decode_money_market.go:299`) | pool; the allocation it received | the split across reserves |
 | V2 pool | `claim` | `[sym, from]` | `(reserve_token_ids Vec<u32>, amount_claimed i128)` (`decode_money_market.go:213`) | pool, claimer, the set of reserve token ids | the amount per reserve when the set has more than one id |
 | V1 pool | `reserve_emission_update` | `[sym]` | the V2 shape (`res_token_id u32, eps u64, expiration u64`); lake body-shape census 2026-11-27 | as V2 | as V2; the eps scale (see Still open) |
 | V1 pool | `claim` | `[sym, from]` | the V2 shape (`reserve_token_ids Vec<u32>, amount_claimed i128`); lake body-shape census 2026-11-27 | as V2 | as V2 |
-| V1 pool | `update_emissions` | `[sym]` | bare `i128` (`decode_money_market.go:646`; lake-verified at ledger 51,524,668, `internal/sources/blend/README.md:194`) | pool; one pool-wide total | reserve, side, rate, duration |
-| V2 backstop | `gulp_emissions` | `[sym, pool]` | `(new_backstop_emissions i128, new_pool_emissions i128)` (`internal/sources/blend_backstop/README.md:33`) | pool; the backstop's and the pool's share of the cycle | — |
-| V1 backstop | `gulp_emissions` | `[sym]` | bare `i128` (`README.md:34`) | an amount | the pool (stored NULL, never guessed) |
-| V2 backstop | `distribute` | `[sym]` | `i128` (`README.md:32`) | an amount | the pool |
+| V1 pool | `update_emissions` | `[sym]` | bare `i128` (`decode_money_market.go:646`; lake-verified at ledger 51,524,668, `internal/sources/blend/README.md:200`) | pool; one pool-wide total | reserve, side, rate, duration |
+| V2 backstop | `gulp_emissions` | `[sym, pool]` | `(new_backstop_emissions i128, new_pool_emissions i128)` (`internal/sources/blend_backstop/README.md:34`) | pool; the backstop's and the pool's share of the cycle | — |
+| V1 backstop | `gulp_emissions` | `[sym]` | bare `i128` (`README.md:35`) | an amount | the pool (stored NULL, never guessed) |
+| V2 backstop | `distribute` | `[sym]` | `i128` (`README.md:33`) | an amount | the pool |
 | V1, V2 backstop | `claim` | `[sym, user]` | `i128` (`internal/sources/blend_backstop/decode.go:164`) | the claimer; on V2 the amount is LP tokens, with the per-pool split in same-tx `deposit` events | the pool; the V1 unit |
 | Emitter | `distribute` | `[sym]` | `(backstop_id, amount)` ([`blend_emitter.md`](blend_emitter.md)) | which backstop received BLND | anything below the backstop |
 | Emitter | `drop` | `[sym]` | list of `(recipient, amount)` | recipients of the one-off drops | — |
 
 Storage: each pool holds `EmisData(res_token_id)` with `eps`, `expiration`
-and `last_time` (`lending_emissions_reader.go:238`), and the backstop holds
+and `last_time` (`lending_emissions_reader.go:262`), and the backstop holds
 `BEmisData(pool)`. The API reads only their current values. Their history is
 not in `lending_state_hourly` (`deploy/clickhouse/lending_state.sql:8`), but
 every write is a raw `stellar.ledger_entry_changes` row.
@@ -856,7 +856,7 @@ every write is a raw `stellar.ledger_entry_changes` row.
   attributed per reserve and must be excluded, never split.
 - A backstop `claim` names no pool, so backstop emissions claimed cannot be
   attributed per pool. `/emissions` refuses it as
-  `blend_backstop_claim_names_no_pool` (`internal/api/v1/lending_emissions.go:269`).
+  `blend_backstop_claim_names_no_pool` (`internal/api/v1/lending_emissions.go:132`).
   On V2 the per-pool LP is in the same transaction's backstop `deposit`
   events (their sum may be 1 below the claim); BLND appears only as the
   claim's total transfer to the Comet pool `CAS3FL6T…`.
@@ -866,7 +866,7 @@ every write is a raw `stellar.ledger_entry_changes` row.
 - V1 pools emit `reserve_emission_update` (5 pools, 2,804 events) beside
   the pool-wide `update_emissions`, but V1 eps is absent from `EmisData` (24 of 24 sampled keys) and its
   scale is unverified. V1 emission storage is refused as
-  `blend_v1_emission_storage_unverified` (`lending_emissions.go:162`).
+  `blend_v1_emission_storage_unverified` (`lending_emissions.go:129`).
 - The pool decoders dispatch on topic and arity within the gated pool set, not
   on WASM hash. A `claim` or `reserve_emission_update` in any other body shape
   fails decode and is never written (`decode_money_market.go:213`, `:260`).

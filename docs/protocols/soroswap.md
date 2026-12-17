@@ -1,6 +1,6 @@
 ---
 title: Soroswap — contract & event verification
-last_verified: 2026-06-12
+last_verified: 2026-12-16
 status: current
 ---
 
