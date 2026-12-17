@@ -169,6 +169,53 @@ check "IPv6 sources spread over many /48s are not flagged" "$(metric wv6 flagged
 v6 '2a01:aaaa:bbbb:{i:x}::1' > "$WORK/wv6n.jsonl"
 guard wv6n --mode enforce < "$WORK/wv6n.jsonl"
 check "IPv6 lone readers inside one /48 are throttled as the /48" "$(grep -c 'client_ip 2a01:aaaa:bbbb::/48' "$WORK"/wv6n/d/auto-*.caddy)" 1
+# gen2 <addresses> <accounts>: every account read by two addresses of 11.22.33.0/24, so no item has a lone reader.
+gen2() {
+  python3 - "$1" "$2" "$NOW" <<'PY'
+import json, sys
+addrs, accounts, now = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+for i in range(accounts):
+    for n in (i % addrs, (i + 7) % addrs):
+        msg = {"remote_ip": f"11.22.33.{n + 1}", "path": "/v1/accounts/G" + format(i, "055d"), "status": 200}
+        print(json.dumps({"__REALTIME_TIMESTAMP": str((now - 60) * 1000000), "MESSAGE": json.dumps(msg)}))
+PY
+}
+gen2 20 200 > "$WORK/rep.jsonl"
+guard rep --mode enforce < "$WORK/rep.jsonl"
+gen2 19 200 > "$WORK/rep19.jsonl"
+guard rep19 < "$WORK/rep19.jsonl"
+gen2 20 199 > "$WORK/rep199.jsonl"
+guard rep199 < "$WORK/rep199.jsonl"
+check "accounts each read by two addresses meet only the repeat rule, at 20 addresses and 200 accounts exactly" \
+  "$(metric rep flagged_networks)-$(grep -c 'client_ip 11.22.33.0/24' "$WORK"/rep/d/auto-*.caddy)-$(metric rep19 flagged_networks)-$(metric rep199 flagged_networks)" 1-1-0-0
+{ gen 11.22.33. 19 19; printf '{"__REALTIME_TIMESTAMP":"%s","MESSAGE":"{\\"remote_ip\\":\\"11.22.40.5\\",\\"path\\":\\"/v1/accounts/GNEIGHBOUR\\"}"}\n' "$(((NOW - 60) * 1000000))"; } > "$WORK/wramp.jsonl"
+guard wramp --mode enforce < "$WORK/wramp.jsonl"
+check "a crawl still one address short in its /24 does not flag the /20 through a neighbour" "$(metric wramp flagged_networks)-$(snippets wramp)" 0-0
+python3 - "$NOW" > "$WORK/wfour.jsonl" <<'PY'
+import json, sys
+for i in range(24):
+    msg = {"remote_ip": f"11.22.{i // 6}.{i % 6 + 1}", "path": f"/v1/contracts/C{i:055d}", "status": 200}
+    print(json.dumps({"__REALTIME_TIMESTAMP": str((int(sys.argv[1]) - 60) * 1000000), "MESSAGE": json.dumps(msg)}))
+PY
+guard wfour < "$WORK/wfour.jsonl"
+sed -e 's/"11\.22\.3\./"11.22.2.1/' "$WORK/wfour.jsonl" > "$WORK/wthree.jsonl"
+guard wthree < "$WORK/wthree.jsonl"
+check "a /24 adds at most five sources to its /20: 24 addresses in four /24s flag, in three they do not" \
+  "$(metric wfour flagged_networks)-$(grep -c '11.22.0.0/20' "$WORK/wfour/out")-$(metric wthree flagged_networks)" 1-1-0
+genw 40 '/v1/ledgers/{i}/transactions' > "$WORK/wledger.jsonl"
+guard wledger < "$WORK/wledger.jsonl"
+check "many addresses each reading a different ledger are not flagged" "$(metric wledger flagged_networks)" 0
+mkdir -p "$WORK/wmanual/d"
+printf '# crawl-guard expires=%s cidr=11.22.3.0/24\n' "$((NOW + 600))" > "$WORK/wmanual/d/manual-keep.caddy"
+{ genw 20 '/v1/contracts/C{i:055d}'; python3 -c "
+import json
+for i in range(8):
+    print(json.dumps({'__REALTIME_TIMESTAMP': str(($NOW - 60) * 1000000), 'MESSAGE': json.dumps({'remote_ip': f'11.22.3.{i + 50}', 'path': f'/v1/tx/{i:064x}'})}))"; } > "$WORK/wmanual.jsonl"
+guard wmanual < "$WORK/wmanual.jsonl"
+check "sources inside a hand-written entry do not count toward the /20" "$(metric wmanual flagged_networks)" 0
+genw 20 '/v1/contracts/C{i:055d}' > "$WORK/wex.jsonl"
+guard wex --mode enforce --exempt 11.22.9.0/28 < "$WORK/wex.jsonl"
+check "a /20 that holds an exempt range is not throttled" "$(metric wex flagged_networks)-$(snippets wex)" 0-0
 { gen 11.22.33. 30 300; genw 20 '/v1/contracts/C{i:055d}' | tail -4; } > "$WORK/wnarrow.jsonl"
 guard wnarrow < "$WORK/wnarrow.jsonl"
 check "a crawl the narrow rule explains does not also flag its /20" "$(metric wnarrow flagged_networks)-$(grep -c '11.22.33.0/24' "$WORK/wnarrow/out")" 1-1

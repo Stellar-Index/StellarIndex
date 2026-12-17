@@ -9,7 +9,10 @@ Two rules flag a network inside the window:
 - lone: a network where at least --lone-min-addrs sources each requested an item no other source
   of the network requested, which is a crawl that takes one item per address. It is tried on the
   narrow network first and then, for IPv4 only, on the /20 over the sources no flagged or
-  throttled network holds. Visitors who read the same items never meet it.
+  throttled network holds, where one /24 supplies at most a quarter of the sources needed: a /20
+  is flagged for a crawl spread over it, never for one /24 and a neighbour. Ledgers are not lone
+  items, since every reader of the latest ledger reads a different one. Items several sources
+  read never count, but twenty visitors who each read only their own account do.
 In enforce mode each flagged network gets a Caddy snippet in --dir answering 429 on the per-item
 routes to requests that carry no API key, until it expires; log mode only reports. Only
 auto-*.caddy files are managed; anything else in --dir is left alone.
@@ -95,24 +98,33 @@ def crawl_size(sources, min_each):
     return crawling, len(accounts)
 
 
-def lone_readers(sources, covered):
-    """Sources outside the `covered` networks that requested an item none of the others did, and how many such items."""
+def lone_readers(sources, covered, per_narrow=None):
+    """Sources outside the `covered` networks that requested an item none of the others did, and how many such items.
+
+    With per_narrow, one narrow network adds at most that many sources to the count.
+    """
     readers = collections.Counter()
     kept = {}
     for source, wanted in sources.items():
         first = source if isinstance(source, ipaddress.IPv4Address) else source.network_address
         if not any(first.version == net.version and first in net for net in covered):
-            kept[source] = wanted
-            readers.update(wanted)
-    alone = [sum(1 for item in wanted if readers[item] == 1) for wanted in kept.values()]
-    return sum(1 for n in alone if n), sum(alone)
+            kept[first] = {item for item in wanted if item[0] != "ledgers"}
+            readers.update(kept[first])
+    inside = collections.Counter()
+    items = 0
+    for first, wanted in kept.items():
+        alone = sum(1 for item in wanted if readers[item] == 1)
+        if alone:
+            inside[network_of(first, NARROW)] += 1
+            items += alone
+    return sum(min(n, per_narrow or n) for n in inside.values()), items
 
 
 def throttled_networks(directory, now):
-    """Networks with an unexpired automatic entry: their requests are answered before the API can log them."""
+    """Networks with an unexpired entry, automatic or by hand: their requests are answered before the API can log them."""
     nets = set()
     for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
-        if name.startswith("auto-") and name.endswith(".caddy"):
+        if name.endswith(".caddy"):
             match = ENTRY.match(read_text(os.path.join(directory, name)).split("\n")[0])
             if match and int(match.group(1)) > now:
                 try:
@@ -194,9 +206,11 @@ def main():
     for prefixes in (NARROW, WIDE):
         found = {}
         for net, sources in seen[prefixes].items():
-            if net in covered or (prefixes is WIDE and net.version == 6):
+            wide = prefixes is WIDE
+            # A wide entry must not reach into an exempt range, which a /24 inside a /22 never could.
+            if net in covered or (wide and (net.version == 6 or any(net.version == e.version and net.overlaps(e) for e in exempt))):
                 continue
-            size = lone_readers(sources, covered)
+            size = lone_readers(sources, covered, max(1, a.lone_min_addrs // 4) if wide else None)
             if size[0] >= a.lone_min_addrs:
                 found[net] = size
         sizes.update(found)
