@@ -96,15 +96,16 @@ gen 11.22.33. 19 200 > "$WORK/edge19.jsonl"
 guard edge19 < "$WORK/edge19.jsonl"
 gen 11.22.33. 20 199 > "$WORK/edge199.jsonl"
 guard edge199 < "$WORK/edge199.jsonl"
-check "19 addresses is not; 20 addresses short of 200 accounts meet only the wide rule" \
-  "$(metric edge19 flagged_networks)-$(metric edge199 flagged_networks)-$(grep -c '11.22.32.0/20' "$WORK/edge199/out")" 0-1-1
+check "19 addresses is not; 20 addresses short of 200 accounts meet the wide rule and are named as their /24" \
+  "$(metric edge19 flagged_networks)-$(metric edge199 flagged_networks)-$(grep -c '11.22.33.0/24' "$WORK/edge199/out")" 0-1-1
 
-# genw <addresses> <path of item i, as a python format of i>: one request per address, the addresses spread over a /20's /24s.
+# genw <addresses> <path of item i, as a python format of i> [first address index]: one request per address, the
+# addresses spread over a /20's /24s.
 genw() {
-  python3 - "$1" "$2" "$NOW" <<'PY'
+  python3 - "$1" "$2" "$NOW" "${3:-0}" <<'PY'
 import json, sys
-addrs, shape, now = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
-for i in range(addrs):
+addrs, shape, now, start = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+for i in range(start, start + addrs):
     msg = {"remote_ip": f"11.22.{i % 16}.{i // 16 + 1}", "path": shape.format(i=i), "status": 200}
     print(json.dumps({"__REALTIME_TIMESTAMP": str((now - 60) * 1000000), "MESSAGE": json.dumps(msg)}))
 PY
@@ -129,9 +130,28 @@ check "fixed and list routes are not items" "$(metric wfixed flagged_networks)-$
 { gen 11.22.3.9 1 900; genw 19 '/v1/accounts/GSAME'; } > "$WORK/wbusy.jsonl"
 guard wbusy < "$WORK/wbusy.jsonl"
 check "one busy address among neighbours reading one item is not flagged" "$(metric wbusy flagged_networks)" 0
-{ gen 11.22.3.9 1 900; genw 19 '/v1/accounts/G{i:055d}' | tail -16; } > "$WORK/wbusy2.jsonl"
+{ gen 11.22.3.9 1 900; genw 15 '/v1/accounts/G{i:055d}'; genw 4 '/v1/accounts/GSAME' 15; } > "$WORK/wbusy2.jsonl"
 guard wbusy2 < "$WORK/wbusy2.jsonl"
 check "a busy address counts three items, not all of them" "$(metric wbusy2 flagged_networks)" 0
+{ genw 19 '/v1/tx/{i:064x}'; genw 1 '/v1/tx/0000000000000000000000000000000000000000000000000000000000000000' 19; } > "$WORK/w19items.jsonl"
+guard w19items < "$WORK/w19items.jsonl"
+check "20 addresses reading 19 items are not flagged" "$(metric w19items flagged_networks)" 0
+{ genw 20 '/v1/contracts/C{i:055d}'; genw 20 '/v1/assets/native'; genw 20 '/v1/assets/USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'; genw 20 '/v1/accounts/GSHARED'; } > "$WORK/wshared.jsonl"
+guard wshared < "$WORK/wshared.jsonl"
+check "items every address shares do not hide the one each reads alone" "$(metric wshared flagged_networks)" 1
+mkdir -p "$WORK/wdecay/d"
+printf '# crawl-guard expires=%s cidr=11.22.33.0/24\n' "$((NOW + 600))" > "$WORK/wdecay/d/auto-11-22-33-0-24.caddy"
+gen 11.22.33. 30 90 > "$WORK/wdecay.jsonl"
+guard wdecay --mode enforce < "$WORK/wdecay.jsonl"
+check "the last logged requests of a throttled network do not flag the /20 around it" "$(metric wdecay flagged_networks)-$(snippets wdecay)" 0-1
+python3 - "$NOW" > "$WORK/wv6.jsonl" <<'PY'
+import json, sys
+for i in range(20):
+    msg = {"remote_ip": f"2a01:aaaa:bb{i:02x}::1", "path": f"/v1/tx/{i:064x}", "status": 200}
+    print(json.dumps({"__REALTIME_TIMESTAMP": str((int(sys.argv[1]) - 60) * 1000000), "MESSAGE": json.dumps(msg)}))
+PY
+guard wv6 --mode enforce < "$WORK/wv6.jsonl"
+check "IPv6 sources spread over a /40 are throttled as the /40" "$(grep -c 'client_ip 2a01:aaaa:bb00::/40' "$WORK"/wv6/d/auto-*.caddy)" 1
 { gen 11.22.33. 30 300; genw 20 '/v1/contracts/C{i:055d}' | tail -4; } > "$WORK/wnarrow.jsonl"
 guard wnarrow < "$WORK/wnarrow.jsonl"
 check "a crawl the narrow rule explains does not also flag its /20" "$(metric wnarrow flagged_networks)-$(grep -c '11.22.33.0/24' "$WORK/wnarrow/out")" 1-1

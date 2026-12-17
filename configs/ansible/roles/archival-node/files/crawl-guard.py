@@ -31,6 +31,7 @@ FIXED = ("/v1/accounts/creators", "/v1/accounts/sponsors", "/v1/accounts/stats",
 NARROW, WIDE = (24, 48), (20, 40)
 WIDE_EACH = 3
 EXPIRES = re.compile(r"^# crawl-guard expires=(\d+) ")
+ENTRY = re.compile(r"^# crawl-guard expires=(\d+) cidr=(\S+)")
 # A request passes the entry only with a key the API would read: a header that is merely present is served anonymously.
 # The key must start with a visible ASCII character: the API trims Unicode whitespace, which \s does not cover.
 SNIPPET = """# crawl-guard expires={expires} cidr={cidr}
@@ -92,20 +93,36 @@ def crawl_size(sources, min_each):
     return crawling, len(accounts)
 
 
-def wide_size(sources, narrow):
-    """Sources outside the already-flagged narrow networks, and the items they requested between them.
+def wide_size(sources, covered):
+    """Sources outside the `covered` networks, the items they requested between them, and the narrow networks they sit in.
 
-    A source counts at most WIDE_EACH items, so one busy address cannot carry its neighbours over the line.
+    A source adds at most WIDE_EACH items nobody before it added, so one busy address cannot carry its neighbours
+    over the line and items every source shares cannot crowd out the ones each reads alone.
     """
-    items = set()
+    items, inside = set(), set()
     count = 0
-    for source, wanted in sources.items():
+    for source in sorted(sources, key=str):
         first = source if isinstance(source, ipaddress.IPv4Address) else source.network_address
-        if network_of(first, NARROW) in narrow:
+        if any(first.version == net.version and first in net for net in covered):
             continue
         count += 1
-        items.update(sorted(wanted)[:WIDE_EACH])
-    return count, len(items)
+        inside.add(network_of(first, NARROW))
+        items.update(sorted(sources[source] - items)[:WIDE_EACH])
+    return count, len(items), inside
+
+
+def throttled_networks(directory, now):
+    """Networks with an unexpired automatic entry: their requests are answered before the API can log them."""
+    nets = set()
+    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+        if name.startswith("auto-") and name.endswith(".caddy"):
+            match = ENTRY.match(read_text(os.path.join(directory, name)).split("\n")[0])
+            if match and int(match.group(1)) > now:
+                try:
+                    nets.add(ipaddress.ip_network(match.group(2), strict=False))
+                except ValueError:
+                    pass
+    return nets
 
 
 def snippet_path(directory, net):
@@ -175,11 +192,15 @@ def main():
     seen = observe(sys.stdin, now - a.window, exempt)
     sizes = {net: crawl_size(sources, a.min_each) for net, sources in seen[NARROW].items()}
     flagged = {n for n, (srcs, accts) in sizes.items() if srcs >= a.min_addrs and accts >= a.min_accounts}
-    narrow = frozenset(flagged)
+    # A throttled network's sources stop reaching the log, so without this its last logged requests would flag the wide
+    # network around it as the narrow count decays.
+    covered = frozenset(flagged) | throttled_networks(a.dir, now)
     for net, sources in seen[WIDE].items():
-        size = wide_size(sources, narrow)
-        if size[0] >= a.wide_min_addrs and size[1] >= a.wide_min_items:
-            sizes[net] = size
+        addrs, items, inside = wide_size(sources, covered)
+        if addrs >= a.wide_min_addrs and items >= a.wide_min_items:
+            # Sources that all sit in one narrow network are throttled as that network, not the wide one around it.
+            net = next(iter(inside)) if len(inside) == 1 else net
+            sizes[net] = (addrs, items)
             flagged.add(net)
     flagged = sorted(flagged, key=str)
     peak = max((accts for _, accts in sizes.values()), default=0)
