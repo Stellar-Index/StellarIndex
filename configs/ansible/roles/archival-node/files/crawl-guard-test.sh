@@ -96,7 +96,7 @@ gen 11.22.33. 19 200 > "$WORK/edge19.jsonl"
 guard edge19 < "$WORK/edge19.jsonl"
 gen 11.22.33. 20 199 > "$WORK/edge199.jsonl"
 guard edge199 < "$WORK/edge199.jsonl"
-check "19 addresses is not; 20 addresses short of 200 accounts meet the wide rule and are named as their /24" \
+check "19 addresses is not; 20 addresses short of 200 accounts, each reading its own, meet the lone rule as their /24" \
   "$(metric edge19 flagged_networks)-$(metric edge199 flagged_networks)-$(grep -c '11.22.33.0/24' "$WORK/edge199/out")" 0-1-1
 
 # genw <addresses> <path of item i, as a python format of i> [first address index]: one request per address, the
@@ -130,28 +130,45 @@ check "fixed and list routes are not items" "$(metric wfixed flagged_networks)-$
 { gen 11.22.3.9 1 900; genw 19 '/v1/accounts/GSAME'; } > "$WORK/wbusy.jsonl"
 guard wbusy < "$WORK/wbusy.jsonl"
 check "one busy address among neighbours reading one item is not flagged" "$(metric wbusy flagged_networks)" 0
-{ gen 11.22.3.9 1 900; genw 15 '/v1/accounts/G{i:055d}'; genw 4 '/v1/accounts/GSAME' 15; } > "$WORK/wbusy2.jsonl"
+{ gen 11.22.3.9 1 900; genw 18 '/v1/accounts/G{i:055d}'; } > "$WORK/wbusy2.jsonl"
 guard wbusy2 < "$WORK/wbusy2.jsonl"
-check "a busy address counts three items, not all of them" "$(metric wbusy2 flagged_networks)" 0
-{ genw 19 '/v1/tx/{i:064x}'; genw 1 '/v1/tx/0000000000000000000000000000000000000000000000000000000000000000' 19; } > "$WORK/w19items.jsonl"
-guard w19items < "$WORK/w19items.jsonl"
-check "20 addresses reading 19 items are not flagged" "$(metric w19items flagged_networks)" 0
+check "a busy address is one source however many items it reads" "$(metric wbusy2 flagged_networks)" 0
+{ genw 19 '/v1/tx/{i:064x}'; genw 1 '/v1/tx/0000000000000000000000000000000000000000000000000000000000000000' 19; } > "$WORK/wpair.jsonl"
+guard wpair < "$WORK/wpair.jsonl"
+check "an item two addresses read counts for neither" "$(metric wpair flagged_networks)" 0
 { genw 20 '/v1/contracts/C{i:055d}'; genw 20 '/v1/assets/native'; genw 20 '/v1/assets/USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'; genw 20 '/v1/accounts/GSHARED'; } > "$WORK/wshared.jsonl"
 guard wshared < "$WORK/wshared.jsonl"
 check "items every address shares do not hide the one each reads alone" "$(metric wshared flagged_networks)" 1
+for k in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do genw 20 "/v1/assets/TOK$k-GISSUER"; done > "$WORK/wlist.jsonl"
+guard wlist < "$WORK/wlist.jsonl"
+check "many addresses reading the same 25 items are not flagged" "$(metric wlist flagged_networks)" 0
+{ genw 7 '/v1/accounts/GA{i}'; genw 7 '/v1/accounts/GB{i}'; genw 7 '/v1/accounts/GC{i}'; genw 13 '/v1/assets/native' 7; } > "$WORK/wfew.jsonl"
+guard wfew < "$WORK/wfew.jsonl"
+check "seven visitors with their own accounts among thirteen on a shared asset are not flagged" "$(metric wfew flagged_networks)" 0
+{ gen 11.22.33. 20 20; printf '{"__REALTIME_TIMESTAMP":"%s","MESSAGE":"{\\"remote_ip\\":\\"11.22.40.5\\",\\"path\\":\\"/v1/accounts/GNEIGHBOUR\\"}"}\n' "$(((NOW - 60) * 1000000))"; } > "$WORK/wstray.jsonl"
+guard wstray --mode enforce < "$WORK/wstray.jsonl"
+check "a crawl inside one /24 stays that /24 when a neighbour in its /20 reads something" \
+  "$(metric wstray flagged_networks)-$(snippets wstray)-$(grep -c 'client_ip 11.22.33.0/24' "$WORK"/wstray/d/auto-*.caddy)" 1-1-1
 mkdir -p "$WORK/wdecay/d"
 printf '# crawl-guard expires=%s cidr=11.22.33.0/24\n' "$((NOW + 600))" > "$WORK/wdecay/d/auto-11-22-33-0-24.caddy"
 gen 11.22.33. 30 90 > "$WORK/wdecay.jsonl"
 guard wdecay --mode enforce < "$WORK/wdecay.jsonl"
-check "the last logged requests of a throttled network do not flag the /20 around it" "$(metric wdecay flagged_networks)-$(snippets wdecay)" 0-1
-python3 - "$NOW" > "$WORK/wv6.jsonl" <<'PY'
+check "the last logged requests of a throttled network flag neither it again nor the /20 around it" "$(metric wdecay flagged_networks)-$(snippets wdecay)" 0-1
+# v6 <address as a python format of i>: 20 IPv6 sources, one transaction each.
+v6() {
+  python3 - "$NOW" "$1" <<'PY'
 import json, sys
 for i in range(20):
-    msg = {"remote_ip": f"2a01:aaaa:bb{i:02x}::1", "path": f"/v1/tx/{i:064x}", "status": 200}
+    msg = {"remote_ip": sys.argv[2].format(i=i), "path": f"/v1/tx/{i:064x}", "status": 200}
     print(json.dumps({"__REALTIME_TIMESTAMP": str((int(sys.argv[1]) - 60) * 1000000), "MESSAGE": json.dumps(msg)}))
 PY
+}
+v6 '2a01:aaaa:bb{i:02x}::1' > "$WORK/wv6.jsonl"
 guard wv6 --mode enforce < "$WORK/wv6.jsonl"
-check "IPv6 sources spread over a /40 are throttled as the /40" "$(grep -c 'client_ip 2a01:aaaa:bb00::/40' "$WORK"/wv6/d/auto-*.caddy)" 1
+check "IPv6 sources spread over many /48s are not flagged" "$(metric wv6 flagged_networks)-$(snippets wv6)" 0-0
+v6 '2a01:aaaa:bbbb:{i:x}::1' > "$WORK/wv6n.jsonl"
+guard wv6n --mode enforce < "$WORK/wv6n.jsonl"
+check "IPv6 lone readers inside one /48 are throttled as the /48" "$(grep -c 'client_ip 2a01:aaaa:bbbb::/48' "$WORK"/wv6n/d/auto-*.caddy)" 1
 { gen 11.22.33. 30 300; genw 20 '/v1/contracts/C{i:055d}' | tail -4; } > "$WORK/wnarrow.jsonl"
 guard wnarrow < "$WORK/wnarrow.jsonl"
 check "a crawl the narrow rule explains does not also flag its /20" "$(metric wnarrow flagged_networks)-$(grep -c '11.22.33.0/24' "$WORK/wnarrow/out")" 1-1

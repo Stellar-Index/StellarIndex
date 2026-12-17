@@ -2,11 +2,14 @@
 """Throttle a network that crawls per-item routes from many addresses at once.
 
 Reads the API unit's journal (journalctl -o json) on stdin. An item is one account, contract,
-asset, issuer, ledger, transaction or lending account. Two rules flag a network inside the window:
-- narrow (IPv4 /24, IPv6 /48): at least --min-addrs sources (an IPv4 address or an IPv6 /64) each
-  requested at least --min-each items and at least --min-accounts between them;
-- wide (IPv4 /20, IPv6 /40): at least --wide-min-addrs sources requested at least --wide-min-items
-  items between them, which catches a crawl that takes one item per address.
+asset, issuer, ledger, transaction or lending account; a source is an IPv4 address or an IPv6 /64.
+Two rules flag a network inside the window:
+- repeat: a narrow network (IPv4 /24, IPv6 /48) where at least --min-addrs sources each requested
+  at least --min-each items and at least --min-accounts between them;
+- lone: a network where at least --lone-min-addrs sources each requested an item no other source
+  of the network requested, which is a crawl that takes one item per address. It is tried on the
+  narrow network first and then, for IPv4 only, on the /20 over the sources no flagged or
+  throttled network holds. Visitors who read the same items never meet it.
 In enforce mode each flagged network gets a Caddy snippet in --dir answering 429 on the per-item
 routes to requests that carry no API key, until it expires; log mode only reports. Only
 auto-*.caddy files are managed; anything else in --dir is left alone.
@@ -29,7 +32,6 @@ ITEM = re.compile(r"^/v1/(" + "|".join(FAMILIES) + r")/([^/?]+)")
 # Fixed routes that sit beside the per-item ones: never counted, never throttled.
 FIXED = ("/v1/accounts/creators", "/v1/accounts/sponsors", "/v1/accounts/stats", "/v1/assets/verified", "/v1/contracts/stats", "/v1/ledgers/at")
 NARROW, WIDE = (24, 48), (20, 40)
-WIDE_EACH = 3
 EXPIRES = re.compile(r"^# crawl-guard expires=(\d+) ")
 ENTRY = re.compile(r"^# crawl-guard expires=(\d+) cidr=(\S+)")
 # A request passes the entry only with a key the API would read: a header that is merely present is served anonymously.
@@ -93,22 +95,17 @@ def crawl_size(sources, min_each):
     return crawling, len(accounts)
 
 
-def wide_size(sources, covered):
-    """Sources outside the `covered` networks, the items they requested between them, and the narrow networks they sit in.
-
-    A source adds at most WIDE_EACH items nobody before it added, so one busy address cannot carry its neighbours
-    over the line and items every source shares cannot crowd out the ones each reads alone.
-    """
-    items, inside = set(), set()
-    count = 0
-    for source in sorted(sources, key=str):
+def lone_readers(sources, covered):
+    """Sources outside the `covered` networks that requested an item none of the others did, and how many such items."""
+    readers = collections.Counter()
+    kept = {}
+    for source, wanted in sources.items():
         first = source if isinstance(source, ipaddress.IPv4Address) else source.network_address
-        if any(first.version == net.version and first in net for net in covered):
-            continue
-        count += 1
-        inside.add(network_of(first, NARROW))
-        items.update(sorted(sources[source] - items)[:WIDE_EACH])
-    return count, len(items), inside
+        if not any(first.version == net.version and first in net for net in covered):
+            kept[source] = wanted
+            readers.update(wanted)
+    alone = [sum(1 for item in wanted if readers[item] == 1) for wanted in kept.values()]
+    return sum(1 for n in alone if n), sum(alone)
 
 
 def throttled_networks(directory, now):
@@ -178,8 +175,7 @@ def main():
     p.add_argument("--min-addrs", type=int, default=20)
     p.add_argument("--min-accounts", type=int, default=200)
     p.add_argument("--min-each", type=int, default=2)
-    p.add_argument("--wide-min-addrs", type=int, default=20)
-    p.add_argument("--wide-min-items", type=int, default=20)
+    p.add_argument("--lone-min-addrs", type=int, default=20)
     p.add_argument("--exempt", action="append", default=[])
     p.add_argument("--ttl", type=int, default=6 * 3600)
     p.add_argument("--max-auto", type=int, default=50)
@@ -192,16 +188,20 @@ def main():
     seen = observe(sys.stdin, now - a.window, exempt)
     sizes = {net: crawl_size(sources, a.min_each) for net, sources in seen[NARROW].items()}
     flagged = {n for n, (srcs, accts) in sizes.items() if srcs >= a.min_addrs and accts >= a.min_accounts}
-    # A throttled network's sources stop reaching the log, so without this its last logged requests would flag the wide
-    # network around it as the narrow count decays.
-    covered = frozenset(flagged) | throttled_networks(a.dir, now)
-    for net, sources in seen[WIDE].items():
-        addrs, items, inside = wide_size(sources, covered)
-        if addrs >= a.wide_min_addrs and items >= a.wide_min_items:
-            # Sources that all sit in one narrow network are throttled as that network, not the wide one around it.
-            net = next(iter(inside)) if len(inside) == 1 else net
-            sizes[net] = (addrs, items)
-            flagged.add(net)
+    # A throttled network's sources stop reaching the log, so without this its last logged requests would flag the
+    # network around it as its own count decays.
+    covered = set(flagged) | throttled_networks(a.dir, now)
+    for prefixes in (NARROW, WIDE):
+        found = {}
+        for net, sources in seen[prefixes].items():
+            if net in covered or (prefixes is WIDE and net.version == 6):
+                continue
+            size = lone_readers(sources, covered)
+            if size[0] >= a.lone_min_addrs:
+                found[net] = size
+        sizes.update(found)
+        flagged.update(found)
+        covered.update(found)
     flagged = sorted(flagged, key=str)
     peak = max((accts for _, accts in sizes.values()), default=0)
 
