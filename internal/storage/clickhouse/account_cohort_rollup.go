@@ -33,8 +33,9 @@ const cohortScanSettings = "SETTINGS max_threads = 6, max_memory_usage = 8589934
 	"join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 16, " +
 	"do_not_merge_across_partitions_select_final = 1"
 
-// cohortWalkSettings bounds each window of the movements walk.
-const cohortWalkSettings = cohortScanSettings + ", max_execution_time = 1800"
+// cohortWalkSettings bounds each window of the movements walk. query_plan_join_swap_table = 0 pins the hash build side to the membership:
+// on a partly filled window the planner builds from the movements instead, and that side grows with the window.
+const cohortWalkSettings = cohortScanSettings + ", query_plan_join_swap_table = 0, max_execution_time = 1800"
 
 // cohortJoinSettings is cohortScanSettings with more time, for the one-shot (non-windowed) joins against ledger_entries_current and
 // account_activity.
