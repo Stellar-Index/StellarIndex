@@ -76,6 +76,15 @@ func TestCohortRollupWalksMovementsOnceIntoParts(t *testing.T) {
 	if strings.Contains(step.sql, "argMax(") {
 		t.Error("the movements window must not de-duplicate with an argMax GROUP BY; it does not fit the memory budget")
 	}
+	// Left to the planner, a partly filled window builds the hash table from
+	// the movements, whose size follows the window, and passes the budget.
+	if !strings.Contains(step.sql, "query_plan_join_swap_table = 0") {
+		t.Error("the movements window must pin the join build side to the membership")
+	}
+	// The pin builds from the join's right side, so the membership must stay there.
+	if !strings.Contains(step.sql, ") AS m\n\t INNER JOIN stellar.account_cohort_members AS c ON m.address = c.member") {
+		t.Error("the membership must be the right side of the movements join, the side the pin builds from")
+	}
 	if !strings.Contains(step.sql, "do_not_merge_across_partitions_select_final = 1") {
 		t.Error("FINAL must be told not to merge across partitions — a window is one partition")
 	}
