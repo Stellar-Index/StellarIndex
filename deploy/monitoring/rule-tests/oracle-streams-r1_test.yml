@@ -32,6 +32,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: pricing-coverage
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
               summary: "Oracle redstone publishes 11 stream(s) we cannot map yet"
@@ -62,6 +63,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: pricing-coverage
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
               summary: "Oracle redstone publishes 3 stream(s) we cannot map yet"
@@ -80,6 +82,7 @@ tests:
               severity: ticket
               team: stellarindex
               component: pricing-coverage
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
               summary: "Oracle redstone publishes 3 stream(s) we cannot map yet"
@@ -123,6 +126,7 @@ tests:
               severity: informational
               team: stellarindex
               component: pricing-coverage
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped
               summary: "Oracle reflector started publishing a stream we map"
@@ -151,6 +155,7 @@ tests:
               severity: informational
               team: stellarindex
               component: pricing-coverage
+              scope: observation
             exp_annotations:
               runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped
               summary: "Oracle pyth started publishing a stream we map"

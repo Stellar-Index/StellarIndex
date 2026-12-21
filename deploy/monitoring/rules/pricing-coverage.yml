@@ -131,6 +131,7 @@ groups:
           severity: ticket
           team: stellarindex
           component: pricing-coverage
+          scope: observation
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_unmapped
           summary: "Oracle {{ $labels.source }} publishes {{ $value }} stream(s) we cannot map yet"
@@ -160,6 +161,7 @@ groups:
           severity: informational
           team: stellarindex
           component: pricing-coverage
+          scope: observation
         annotations:
           runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ingestion-events.md#stellarindex_oracle_stream_new_mapped
           summary: "Oracle {{ $labels.source }} started publishing a stream we map"
