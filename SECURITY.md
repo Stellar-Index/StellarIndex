@@ -119,5 +119,6 @@ the monthly review.
 
 Our service depends on Stellar-network correctness. Vulnerabilities
 in the Stellar protocol itself belong to the Stellar Development
-Foundation — report via <https://stellar.org/halborn> or the SDF
-security contact on <https://stellar.org/foundation/security>.
+Foundation — report through the SDF bug bounty programme,
+<https://stellar.org/grants-and-funding/bug-bounty>, which takes
+submissions at <https://hackerone.com/stellar>.
