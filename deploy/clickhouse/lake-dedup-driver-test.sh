@@ -144,7 +144,7 @@ run() {
   shift   # the --
   LOG_STMT="$TMP/stmt.$name.log"; : > "$LOG_STMT"
   LOG="$TMP/log.$name"; : > "$LOG"
-  env -u ONLY_PARTITION -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
+  env -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
       -u ZERO_DUP_PARTS -u DUP_ROWS -u HOT_PARTS -u HOT_FAIL \
       PATH="$TMP/bin:$PATH" CH="$TMP/bin/fake-ch" CH_LOG="$LOG_STMT" \
       OUT="$LOG" STOP="$TMP/stop.$name" TEXTFILE_DIR=/dev/null \
@@ -319,25 +319,50 @@ else
   sed 's/^/       /' "$LOG"
 fi
 
-# ── 5a''. ONLY_PARTITION merges that partition and no other ──
-run only_one ENUM_PARTS=$'5\n54\n154\n' ONLY_PARTITION=54 -- operations
+# ── 5a''. named partition merges that partition and no other ──
+run only_one ENUM_PARTS=$'5\n54\n154\n' -- operations:54
 if [ "$RC" -eq 0 ] && [ "$(grep -c 'OPTIMIZE TABLE' "$LOG_STMT")" -eq 1 ] && grep -q "PARTITION '54' FINAL" "$LOG_STMT"; then
-  ok "ONLY_PARTITION ⇒ exactly that partition is merged"
+  ok "named partition ⇒ exactly that partition is merged"
 else
-  bad "ONLY_PARTITION ⇒ rc=$RC; wrong set of partitions merged"
+  bad "named partition ⇒ rc=$RC; wrong set of partitions merged"
   sed 's/^/       /' "$LOG_STMT"
 fi
-run only_absent ENUM_PARTS=$'5\n154\n' ONLY_PARTITION=54 -- operations
-if [ "$RC" -ne 0 ] && grep -q 'ONLY_PARTITION=54 is not an active partition' "$LOG"; then
-  no_optimize only_absent "absent ONLY_PARTITION"
+run only_absent ENUM_PARTS=$'5\n154\n' -- operations:54
+if [ "$RC" -ne 0 ] && grep -q 'named partition 54 is not an active partition' "$LOG"; then
+  no_optimize only_absent "absent named partition"
 else
-  bad "absent ONLY_PARTITION ⇒ rc=$RC; did not abort"
+  bad "absent named partition ⇒ rc=$RC; did not abort"
 fi
-run only_garbage ENUM_PARTS=$'54\n' ONLY_PARTITION='5.' -- operations
+run only_garbage ENUM_PARTS=$'54\n' -- operations:5.
 if [ "$RC" -eq 2 ]; then
-  no_optimize only_garbage "non-numeric ONLY_PARTITION"
+  no_optimize only_garbage "non-numeric named partition"
 else
-  bad "non-numeric ONLY_PARTITION ⇒ rc=$RC, want 2"
+  bad "non-numeric named partition ⇒ rc=$RC, want 2"
+fi
+run only_empty ENUM_PARTS=$'5\n54\n' -- operations:
+if [ "$RC" -eq 2 ]; then
+  no_optimize only_empty "empty named partition"
+else
+  bad "empty named partition ⇒ rc=$RC, want 2"
+fi
+run only_hot ENUM_PARTS=$'5\n54\n' HOT_PARTS=54 -- operations:54
+if [ "$RC" -eq 1 ] && grep -q 'named partition 54 not merged' "$LOG"; then
+  no_optimize only_hot "hot named partition"
+else
+  bad "hot named partition ⇒ rc=$RC; reported as success"
+fi
+run lec_whole ENUM_PARTS=$'5\n54\n' -- ledger_entry_changes
+if [ "$RC" -eq 2 ]; then
+  no_optimize lec_whole "ledger_entry_changes without a partition"
+else
+  bad "ledger_entry_changes without a partition ⇒ rc=$RC, want 2"
+fi
+touch "$TMP/stop.only_stop"
+run only_stop ENUM_PARTS=$'54\n' -- operations:54
+if [ "$RC" -eq 1 ]; then
+  no_optimize only_stop "named partition with a STOP file"
+else
+  bad "named partition with a STOP file ⇒ rc=$RC; reported as success"
 fi
 
 # ── 5b. the duplicate probe is per partition, never a whole-table scan ──
@@ -519,7 +544,7 @@ fi
 # with the client killed and the gauges reporting failure.
 LOG="$TMP/log.metrics_sigterm"; : > "$LOG"
 OPT_STARTED="$TMP/opt-started"; rm -f "$OPT_STARTED"
-env -u ONLY_PARTITION -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
+env -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
     -u ZERO_DUP_PARTS -u DUP_ROWS \
     PATH="$TMP/bin:$PATH" CH="$TMP/bin/fake-ch" CH_LOG="$TMP/stmt.metrics_sigterm.log" \
     OUT="$LOG" STOP="$TMP/stop.metrics_sigterm" TEXTFILE_DIR="$PROMDIR" \

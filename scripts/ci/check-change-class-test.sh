@@ -143,7 +143,7 @@ run integration "internal/ops/runbook.go"
 expect "internal/ops outside archive/ does not trigger integration" 1
 
 for f in go.sum Makefile scripts/ci/integration-shard.sh .github/workflows/ci.yml \
-  deploy/clickhouse/account_activity.sql configs/ansible/roles/redis-sentinel/templates/users.acl.j2; do
+  deploy/clickhouse/account_activity.sql deploy/clickhouse/lake-slice-check.sh configs/ansible/roles/redis-sentinel/templates/users.acl.j2; do
   run integration "$f"
   expect "$f triggers integration (shard script / integration test input)" 0
 done

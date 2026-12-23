@@ -4,7 +4,8 @@
 # docs/operations/lake-dedup.md.
 #
 # WHY. The lake was ingested twice (a partial backfill, then a full one); copies
-# are value-identical (only ingested_at differs). RMT dedups ONLY when parts
+# are value-identical (only ingested_at differs), except in
+# ledger_entry_changes, whose copies can differ in content. RMT dedups ONLY when parts
 # merge, and old write-cold partitions (5-9 active parts) never attract
 # background merges, so ~34% of rows (~3 TiB of ~14 TiB) stay duplicated forever
 # without an explicit OPTIMIZE ... FINAL. Measured dup mass:
@@ -14,8 +15,8 @@
 #   operation_results  ~32% of 2.03 TiB   (~0.66 TiB)
 #   contract_events    ~28% of 772 GiB    (~0.21 TiB)
 #   ledgers            ~49% of 23.6 GiB   (small)
-#   ledger_entry_changes: ~1.4% of 6.17 TiB - EXCLUDED by default: rewriting
-#     6.17 TiB to reclaim ~90 GiB is poor ROI.
+#   ledger_entry_changes: concentrated in nine partitions. One named partition
+#     at a time, and only after lake-slice-check.sh has passed on it.
 #
 # SAFETY. OPTIMIZE ... FINAL is the engine's own merge, forced: it deletes only
 # RMT-duplicate rows (same ORDER BY key, keeps max ingested_at), is atomic per
@@ -26,13 +27,13 @@
 # below the heavy-job floor (HEAVY_MIN_DATA_KB).
 #
 # USAGE (on r1):
-#   ./lake-dedup-driver.sh <table> [max_partitions]
+#   ./lake-dedup-driver.sh <table>[:<partition>] [max_partitions]
 #   DRY_RUN=1 ./lake-dedup-driver.sh transactions 1    # plan only
 #   A re-run after a partial dedup still FINAL-counts each already-clean
 #   partition before reaching max_partitions candidates, and DRY_RUN=1 runs
 #   those counts too: run it through /usr/local/sbin/run-heavy-job.sh like the
 #   real run, and plan with "<table> 1" first.
-#   ONLY_PARTITION=54 ./lake-dedup-driver.sh ledger_entry_changes 1   # just that partition
+#   ./lake-dedup-driver.sh ledger_entry_changes:54      # just that partition
 #   touch /tmp/lake-dedup.stop                          # graceful stop
 #
 # Table order (biggest reclaim first): transactions, operations,
@@ -52,12 +53,24 @@
 # TEXTFILE_DIR=/dev/null opts out.
 set -uo pipefail
 
-T="${1:?usage: lake-dedup-driver.sh <table> [max_partitions]}"
+T="${1:?usage: lake-dedup-driver.sh <table>[:<partition>] [max_partitions]}"
+ONLY_PARTITION=""
+case "$T" in
+  *:*)
+    ONLY_PARTITION="${T#*:}"; T="${T%%:*}"
+    case "$ONLY_PARTITION" in
+      ''|*[!0-9]*) echo "lake-dedup-driver: refusing partition '$ONLY_PARTITION' — not a non-negative integer" >&2; exit 2 ;;
+    esac ;;
+esac
 # $T is spliced into SQL and into the log path below: accept only the lake tables named above.
 case "$T" in
   transactions|operations|operation_results|contract_events|ledgers|ledger_entry_changes) ;;
   *) echo "lake-dedup-driver: refusing table '$T' — not one of the lake tables this driver dedups" >&2; exit 2 ;;
 esac
+if [ "$T" = ledger_entry_changes ] && [ -z "$ONLY_PARTITION" ]; then
+  echo "lake-dedup-driver: $T needs a named partition ($T:<partition>): its copies can differ, see docs/operations/lake-dedup.md" >&2
+  exit 2
+fi
 MAXP="${2:-9999}"
 DRY_RUN="${DRY_RUN:-0}"
 # Both bound real OPTIMIZE work, so a value `[ -gt ]` or `= "1"` cannot read must refuse, not run unbounded.
@@ -67,10 +80,6 @@ esac
 case "$DRY_RUN" in
   0|1) ;;
   *) echo "lake-dedup-driver: refusing DRY_RUN='$DRY_RUN' — must be 0 or 1" >&2; exit 2 ;;
-esac
-ONLY_PARTITION="${ONLY_PARTITION:-}"
-case "$ONLY_PARTITION" in
-  *[!0-9]*) echo "lake-dedup-driver: refusing ONLY_PARTITION '$ONLY_PARTITION' — not a non-negative integer" >&2; exit 2 ;;
 esac
 CH="${CH:-clickhouse-client --port 9300}"
 OUT="${OUT:-/var/log/lake-dedup-${T}.log}"
@@ -182,7 +191,7 @@ require_number() {
   esac
 }
 
-log "=== lake-dedup start table=$T max_partitions=$MAXP dry_run=$DRY_RUN ==="
+log "=== lake-dedup start table=$T partition=${ONLY_PARTITION:-all} max_partitions=$MAXP dry_run=$DRY_RUN ==="
 
 # Active partitions come from part metadata, never a table scan. Oldest first:
 # coldest data, and failures surface before the big recent partitions.
@@ -199,7 +208,7 @@ fi
 if [ -n "$ONLY_PARTITION" ]; then
   # A named partition that is absent is an operator mistake, never a quiet success.
   PARTS=$(printf '%s\n' "$PARTS" | grep -x -- "$ONLY_PARTITION") || {
-    log "ABORT: ONLY_PARTITION=$ONLY_PARTITION is not an active partition of $T"
+    log "ABORT: named partition $ONLY_PARTITION is not an active partition of $T"
     exit 1
   }
 fi
@@ -241,12 +250,17 @@ fi
 
 n=0
 for p in $PARTS; do
+  if [ -n "$ONLY_PARTITION" ] && [ -f "$STOP" ]; then
+    log "ABORT: named partition $p not merged — STOP file present"
+    exit 1
+  fi
   [ -f "$STOP" ] && { log "STOP file present — exiting cleanly after $n partitions"; break; }
   [ "$n" -ge "$MAXP" ] && { log "max_partitions reached"; break; }
   hot=0
   for h in $HOT; do [ "$h" = "$p" ] && hot=1; done
   if [ "$hot" -eq 1 ]; then
     log "skip partition=$p hot (a part was written in the last hour)"
+    [ -z "$ONLY_PARTITION" ] || { log "ABORT: named partition $p not merged"; exit 1; }
     continue
   fi
 

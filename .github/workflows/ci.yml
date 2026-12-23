@@ -338,6 +338,7 @@ jobs:
               - 'scripts/ci/lint-migrations.sh'
               - '.github/workflows/ci.yml'
               - 'deploy/clickhouse/*.sql'
+              - 'deploy/clickhouse/lake-*.sh'
               - 'configs/ansible/roles/redis-sentinel/templates/users.acl.j2'
               - 'configs/ansible/roles/archival-node/tasks/10-observability.yml'
             go:
@@ -727,6 +728,11 @@ jobs:
         # and the job timeout above is its ceiling. Shard 0 also runs the
         # non-sharded INT_TEST_PKGS packages (seconds).
         run: ./scripts/ci/integration-shard.sh "${{ matrix.shard }}" 8
+      - name: lake slice check against a real ClickHouse
+        if: matrix.shard == 0
+        env:
+          CH_IMAGE: mirror.gcr.io/clickhouse/clickhouse-server:26.5
+        run: bash deploy/clickhouse/lake-slice-check-test.sh
 
   integration-test:
     # Aggregate of the shard matrix. This is the job whose NAME branch

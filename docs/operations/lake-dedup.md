@@ -34,7 +34,7 @@ tail -f /var/log/lake-dedup-transactions.log
 - A re-run after a partial dedup therefore still `FINAL`-counts every already-clean partition before it reaches
   `max_partitions` candidates, and `DRY_RUN=1` runs those same counts. Run the plan through the heavy-job wrapper like
   the real run, and start with `DRY_RUN=1 ... <table> 1`.
-- Never run `ledger_entry_changes` whole: most partitions hold no duplicates. See the next section.
+- The driver refuses `ledger_entry_changes` without a named partition. See the next section.
 - Scratch guard: aborts if free space < 3x the next partition (20-40 GB each) or below the heavy-job pool floor (`HEAVY_MIN_DATA_KB`).
 - The wrapper holds the shared heavy-job lock and its pool watchdog. ZFS snapshots pin the rewritten parts: wait for a
   `data/clickhouse` snapshot rotation before starting the next table.
@@ -47,16 +47,29 @@ Partitions 38, 39, 54 and 59-64 hold about two copies of most rows, and outside 
 content (an older load lacks `intra_ledger_seq` or a later correction). The merge keeps the newest `ingested_at`, so
 prove that is the right survivor before running it.
 
+No deploy installs either script. Copy both from the release checkout first, and compare the checksums:
+
+```sh
+install -m 755 deploy/clickhouse/lake-dedup-driver.sh /usr/local/bin/lake-dedup-driver
+install -m 755 deploy/clickhouse/lake-slice-check.sh /usr/local/bin/lake-slice-check
+sha256sum deploy/clickhouse/lake-{dedup-driver,slice-check}.sh /usr/local/bin/lake-{dedup-driver,slice-check}
+```
+
 ```sh
 W=/usr/local/sbin/run-heavy-job.sh
-$W lake-slice-before /usr/local/bin/lake-slice-check before 54     # resumable; re-run to continue
-HEAVY_MIN_DATA_KB=1503238554 $W lake-slice-dedup \
-  env ONLY_PARTITION=54 /usr/local/bin/lake-dedup-driver ledger_entry_changes 1   # stops below 1.4 TiB free
-$W lake-slice-after /usr/local/bin/lake-slice-check after 54
+$W lake-slice-before /usr/local/bin/lake-slice-check before 54   # hours; resumable, re-run to continue
+# Then as one chain. The repeated `before` is instant and refuses if the partition changed since.
+$W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
+  HEAVY_MIN_DATA_KB=1503238554 $W lake-slice-dedup /usr/local/bin/lake-dedup-driver ledger_entry_changes:54 &&  # stops below 1.4 TiB free
+  $W lake-slice-after /usr/local/bin/lake-slice-check after 54
 ```
 
 - `before` exits 0 when every repeated key is identical. Exit 3 means copies differ: read the counts. A non-zero
-  `newest_lost_seq` or `ambiguous` means the newest copy is not a safe survivor; re-derive the partition instead.
+  `newest_lost_value` (the newest copy lacks a sequence, owner, asset, balance or entry an older copy has) or
+  `ambiguous` means the newest copy is not a safe survivor; re-derive the partition instead. Zero in both is not
+  proof: compare the differing columns before merging.
+- `STALE` means the partition's parts changed after the record was written. Move the record away and check again,
+  unless the change was the merge itself: then the record is the prediction `after` needs.
 - `after` exits 0 only when no duplicate remains and every survivor is the row `before` predicted, chunk by chunk.
 - The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days.
   Take a backup restore check (`runbooks/ch-lake-backup.md`) before the first partition.
