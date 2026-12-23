@@ -112,7 +112,7 @@ describe('legal pages', () => {
         /a country code where the request carries one \(empty in production\)/,
         // The edge terminates TLS for a proxied API host; auth and account answers are private, no-store.
         /API traffic passes through its proxy where an API host is behind it/,
-        /including any API key, sign-in link or code, email address, session cookie or account export they carry/,
+        /including any API key, webhook secret, sign-in link or code, email address, session cookie or account export they carry/,
         /answers to sign-in and account requests are not stored there/,
         /decrypting them in transit to filter abuse and cache public answers/,
         /An erasure does not reach .*Cloudflare.s edge request logs/,

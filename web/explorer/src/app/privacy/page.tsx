@@ -134,15 +134,15 @@ export default function PrivacyPage() {
           under its data-processing agreement with us (section 5), and API
           traffic passes through its proxy where an API host is behind it. The
           edge sees your IP address and, decrypted, both your requests and our
-          answers in transit, including any API key, sign-in link or code, email
-          address, session cookie or account export they carry. It keeps request
-          logs, which can include the full address requested, under
-          Cloudflare&rsquo;s own retention, which we do not set. It holds copies
-          of public API answers for a short time so they load faster; answers to
-          sign-in and account requests are not stored there. If a page fails to
-          render, the explorer sends an error report (the error message, a
-          digest, the page section and the page path — no account data) to
-          Cloudflare, where it lands in our function logs.
+          answers in transit, including any API key, webhook secret, sign-in
+          link or code, email address, session cookie or account export they
+          carry. It keeps request logs, which can include the full address
+          requested, under Cloudflare&rsquo;s own retention, which we do not
+          set. It holds copies of public API answers for a short time so they
+          load faster; answers to sign-in and account requests are not stored
+          there. If a page fails to render, the explorer sends an error report
+          (the error message, a digest, the page section and the page path — no
+          account data) to Cloudflare, where it lands in our function logs.
         </p>
         {/* source: web/explorer/public/_headers (img-src), web/explorer/functions/icon.js */}
         <p>
@@ -247,7 +247,7 @@ export default function PrivacyPage() {
             },
             {
               term: 'Legitimate interests',
-              def: 'Our legitimate interest in keeping the Service secure and available, and enforcing fair use (Art. 6(1)(f)): the audit log, anonymous request logs, per-IP rate-limit counters (IPv6 per /64), invalid-API-key counters, the sign-in device cookie, the sign-in request records, the CDN edge logs, client error reports, the POST /v1/signup email hash, and the proxied asset-icon requests.',
+              def: 'Our legitimate interest in keeping the Service secure and available, and enforcing fair use (Art. 6(1)(f)): the audit log, anonymous request logs, per-IP rate-limit counters (IPv6 per /64), invalid-API-key counters, the sign-in device cookie, the sign-in request records, the CDN edge logs, abuse filtering and caching of public answers at the CDN edge, client error reports, the POST /v1/signup email hash, and the proxied asset-icon requests.',
             },
             {
               term: 'Legal obligation',

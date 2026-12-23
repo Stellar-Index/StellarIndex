@@ -266,6 +266,7 @@ func TestCaddyAccessLogFilterIsGlobalNotJustTheSite(t *testing.T) {
 			`regexp "sip_[0-9A-Za-z]+" "sip_<redacted>"`,
 			"request>headers>X-Api-Key delete",
 			"request>headers>Referer delete",
+			"request>headers>Cf-Ipcountry delete",
 			"request>headers>X-Reason delete",
 			"resp_headers>Location delete",
 		} {
@@ -503,6 +504,7 @@ var hostLogFilterFields = []string{
 	`regexp "sip_[0-9A-Za-z]+" "sip_<redacted>"`,
 	"request>headers>X-Api-Key delete",
 	"request>headers>Referer delete",
+	"request>headers>Cf-Ipcountry delete",
 	"request>headers>X-Reason delete",
 	"resp_headers>Location delete",
 }
@@ -625,7 +627,7 @@ func TestHostCaddyfileForwardsTheCloudflareClient(t *testing.T) {
 
 // Behind Cloudflare a sign-in would store the visitor's country from this header; the privacy page says we hold none.
 func TestCaddyfilesDropTheCountryHeader(t *testing.T) {
-	for _, path := range []string{hostCaddyfile, filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node", "templates", "Caddyfile.j2")} {
+	for _, path := range []string{hostCaddyfile, filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node", "templates", "Caddyfile.j2"), filepath.Join("..", "..", "configs", "caddy", "Caddyfile.api")} {
 		src := readCaddyfile(t, path)
 		forwards, drops := strings.Count(src, "header_up X-Forwarded-For {client_ip}"), strings.Count(src, "header_up -CF-IPCountry")
 		if forwards == 0 || drops != forwards {
