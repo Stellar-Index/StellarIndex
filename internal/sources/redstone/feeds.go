@@ -41,6 +41,8 @@ var (
 	// quoteUSDC denominates bare earnUSDC_FUNDAMENTAL: its `/USD` sibling divided by it tracks
 	// RedStone's USDC price (0.999828 vs 0.999829 at ledger 64486186).
 	quoteUSDC = mustCrypto("USDC")
+	// quoteAvUSD denominates bare savUSD_FUNDAMENTAL: it stays about 2 bps above its `/USD` sibling.
+	quoteAvUSD = mustCrypto("avUSD")
 )
 
 // earnUSDCVaultContract is the Gami earnUSDC vault (the contract IS the share token). It aliases
@@ -52,7 +54,7 @@ var earnUSDCVault = mustSoroban(earnUSDCVaultContract)
 // earnUSDCFeedHandoverLedger is the last ledger earnUSDC_FUNDAMENTAL/USD was written at.
 const earnUSDCFeedHandoverLedger = 65767677
 
-// feedRegistry maps each EXACT on-chain feed_id() to its canonical (base, quote): the 34 RedStone Stellar mainnet feeds, no two sharing a
+// feedRegistry maps each EXACT on-chain feed_id() to its canonical (base, quote): the 35 RedStone Stellar mainnet feeds, no two sharing a
 // pair at one ledger (one batch would interleave two quantities into one series). The quote is per-feed, so a ticker allow-list like
 // canonical.IsKnownCrypto would drop 5 feeds.
 var feedRegistry = map[string]feedEntry{
@@ -105,7 +107,9 @@ var feedRegistry = map[string]feedEntry{
 	"sUSDe": {Base: mustCrypto("sUSDe"), Quote: quoteUSD},
 
 	// Avant staked USD: a crypto-native yield vault like sUSDe, not an ADR-0028 rwa.
-	"savUSD_FUNDAMENTAL": {Base: mustCrypto("savUSD_FUNDAMENTAL"), Quote: quoteUSD},
+	// The bare feed is NAV in the avUSD reserve; the `/USD` sibling is the same NAV in dollars.
+	"savUSD_FUNDAMENTAL":     {Base: mustCrypto("savUSD_FUNDAMENTAL"), Quote: quoteAvUSD},
+	"savUSD_FUNDAMENTAL/USD": {Base: mustCrypto("savUSD_FUNDAMENTAL"), Quote: quoteUSD},
 
 	// USD-quoted SolvBTC NAV feeds: a different quantity from the unsuffixed ratio feeds, so
 	// distinct base codes (`/` → `_`, see canonical.knownCryptoCodes) and quotes.

@@ -78,11 +78,11 @@ in the regression fixture.
 Every feed publishes at `DECIMALS = 8`, so price-scale handling
 is uniform. The asset modelling is an explicit registry.
 
-`feeds.go` holds `feedRegistry` — all 34 mainnet feeds keyed on the
+`feeds.go` holds `feedRegistry` — all 35 mainnet feeds keyed on the
 **exact** on-chain `feed_id()` string, each mapped to a canonical
 `(base, quote)` pair (19 captured on-chain 2026-05-22 + 11 from
 the 2026-07-24 relayer expansion at ledger 63624934, + `USDT0`
-(2026-08-31, #439) and `earnUSDC_FUNDAMENTAL` (2026-09-08) since
+(2026-08-31, #439) and `earnUSDC_FUNDAMENTAL` (2026-09-08) and later `/USD` siblings since
 — see `docs/protocols/redstone.md` for the per-feed evidence). The
 feed_ids are NOT always the display name —
 `EUROC` is `EUROC/EUR`, `BENJI` is `BENJI_ETHEREUM_FUNDAMENTAL`,
@@ -137,7 +137,7 @@ in the token's **reserve asset**, so `SolvBTC_FUNDAMENTAL` is quoted
 `/v1/oracle/streams` row for a token its own
 `SolvBTC_FUNDAMENTAL/USD` sibling priced at `$78,313.02974310`. The
 `_FUNDAMENTAL` feeds whose reserve genuinely is dollars (`BENJI`,
-`iBENJI`, `USST`, `savUSD`) keep `fiat:USD`, each attested with
+`iBENJI`, `USST`) keep `fiat:USD`, each attested with
 evidence in `decode_test.go`;
 `TestFeedRegistry_NAVFeedsQuoteTheirReserveAsset` fails CI for any
 new bare `_FUNDAMENTAL` feed given a fiat quote without it. See

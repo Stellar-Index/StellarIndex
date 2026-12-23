@@ -6,17 +6,17 @@ status: current
 
 # RedStone — contract & event verification
 
-> **For the RedStone team:** this is the Adapter contract and the 34-feed
+> **For the RedStone team:** this is the Adapter contract and the 35-feed
 > registry Stellar Index ingests. Please confirm the Adapter address and
 > tell us if new feeds have been added since our 2026-07-24 capture (a
 > feed we don't have in the registry is skipped, not mis-attributed —
 > see Q3).
 >
 > - **Enumeration method:** single Adapter contract (pinned by ID) + an
->   in-code registry of the 34 mainnet `feed_id` strings (19 captured
+>   in-code registry of the 35 mainnet `feed_id` strings (19 captured
 >   2026-05-22, 11 from the 2026-07-24 relayer expansion, then USDT0,
->   `earnUSDC_FUNDAMENTAL`, its `/USD` sibling and
->   `earnUSDC_PPS_FUNDAMENTAL/USD`), each mapped
+>   `earnUSDC_FUNDAMENTAL`, its `/USD` sibling,
+>   `earnUSDC_PPS_FUNDAMENTAL/USD` and `savUSD_FUNDAMENTAL/USD`), each mapped
 >   to a canonical `(base, quote)` pair.
 > - **Last verified:** 2026-07-27 (source: `internal/sources/redstone`;
 >   feed_ids captured on-chain 2026-05-22 + 2026-07-24; WASM audit
@@ -106,11 +106,11 @@ destructuring.
 
 ## Feed registry (ADR-0028)
 
-`feeds.go` holds all 34 mainnet feeds keyed on the **exact** on-chain
+`feeds.go` holds all 35 mainnet feeds keyed on the **exact** on-chain
 `feed_id()` string (19 captured 2026-05-22, 11 more from the
 2026-07-24 relayer expansion — see below — then USDT0,
-`earnUSDC_FUNDAMENTAL`, its `/USD` sibling and
-`earnUSDC_PPS_FUNDAMENTAL/USD`). The feed_id is not always
+`earnUSDC_FUNDAMENTAL`, its `/USD` sibling,
+`earnUSDC_PPS_FUNDAMENTAL/USD` and `savUSD_FUNDAMENTAL/USD`). The feed_id is not always
 the display name — `EUROC` is `EUROC/EUR`, `BENJI` is
 `BENJI_ETHEREUM_FUNDAMENTAL`, SolvBTC variants carry `_FUNDAMENTAL`
 suffixes. Two correctness consequences:
@@ -188,7 +188,8 @@ magnitude cross-checks:
 | `EUROC` (bare) | `crypto:EUROC` | **USD** | 1.1398 ≈ EUR/USD (CG euro-coin 1.14) — distinct series from the EUR-quoted `EUROC/EUR` feed (1.0003) |
 | `USDe` | `crypto:USDe` | USD | 0.9998 (CG ethena-usde 0.99957) — Ethena synthetic dollar, crypto per ADR-0014 |
 | `sUSDe` | `crypto:sUSDe` | USD | 1.2407 (CG ethena-staked-usde 1.24) — staked, value-accruing |
-| `savUSD_FUNDAMENTAL` | `crypto:savUSD_FUNDAMENTAL` | USD | 1.1877 — Avant staked USD, crypto-native yield vault (same class as sUSDe, NOT rwa) |
+| `savUSD_FUNDAMENTAL` | `crypto:savUSD_FUNDAMENTAL` | **avUSD** | 1.1877 — Avant staked USD, crypto-native yield vault (same class as sUSDe, NOT rwa). NAV in its avUSD reserve |
+| `savUSD_FUNDAMENTAL/USD` | `crypto:savUSD_FUNDAMENTAL` | USD | 1.2261 (2026-12-23) — first seen at ledger 65923232, about 2 bps below the bare feed, so the bare value is not dollars. The USD series starts there |
 | `SolvBTC_FUNDAMENTAL/USD` | `crypto:SolvBTC_FUNDAMENTAL_USD` | USD | 65,430 — NAV **in USD**; the unsuffixed feed publishes the NAV **ratio** vs BTC (1.0029, confirmed in our stored rows), so the two get distinct codes. Feed_id `/` normalized to `_` (URL-path safety) |
 | `SolvBTC.BBN_FUNDAMENTAL/USD` | `crypto:SolvBTC.BBN_FUNDAMENTAL_USD` | USD | 65,430 — byte-identical to the SolvBTC leg on every capture, which is what identifies SolvBTC (not BTC) as SolvBTC.BBN's reserve |
 | `earnUSDC_FUNDAMENTAL/USD` | earnUSDC vault contract | USD | 1.0175 (2026-10-16) — first seen 2026-09-18 in the same batches as the bare feed. Dividing it by the bare value gives RedStone's USDC price (0.999829 vs 0.999828), so the bare `earnUSDC_FUNDAMENTAL` is NAV in USDC and is quoted `crypto:USDC`. Mapped up to ledger 65767677 |
@@ -232,8 +233,8 @@ captures (lake ledger 60104689, 2026-07-27, 2026-08-29) with a NAV_USD
 equal to SolvBTC's ⇒ SolvBTC.BBN is 1:1 with SolvBTC and its ratio is
 SolvBTC-denominated.
 
-The four RWA/crypto `_FUNDAMENTAL` feeds whose reserve genuinely is
-dollars — `BENJI`, `iBENJI`, `USST`, `savUSD` — keep `fiat:USD`, each
+The three RWA `_FUNDAMENTAL` feeds whose reserve genuinely is
+dollars — `BENJI`, `iBENJI`, `USST` — keep `fiat:USD`, each
 with its evidence recorded in `feeds_test.go`'s attestation list.
 `TestFeedRegistry_NAVFeedsQuoteTheirReserveAsset` fails CI for any
 future bare `_FUNDAMENTAL` feed registered against a fiat quote
