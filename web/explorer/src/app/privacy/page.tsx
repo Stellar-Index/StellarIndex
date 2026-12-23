@@ -23,9 +23,15 @@ export const metadata: Metadata = {
   alternates: { canonical: '/privacy' },
 };
 
-const LAST_UPDATED = '2026-09-30';
+const LAST_UPDATED = '2026-12-24';
 
-const POLICY_HISTORY = [{ date: '2026-09-30', note: 'first published' }];
+const POLICY_HISTORY = [
+  { date: '2026-09-30', note: 'first published' },
+  {
+    date: '2026-12-24',
+    note: 'the API is served through Cloudflare as well as the web site (sections 2 and 5); a sign-in session can record a country code',
+  },
+];
 
 export default function PrivacyPage() {
   return (
@@ -124,13 +130,17 @@ export default function PrivacyPage() {
         </p>
         {/* source: web/explorer/wrangler.toml, web/explorer/functions/client-errors.js, web/explorer/src/components/RouteError.tsx */}
         <p>
-          The explorer web site is served by Cloudflare, a processor acting
-          under its data-processing agreement with us (section 5). Its edge sees
-          your IP address and requests to the site in transit and keeps request
-          logs under Cloudflare&rsquo;s own retention, which we do not set. If a
-          page fails to render, the explorer sends an error report (the error
-          message, a digest, the page section and the page path — no account
-          data) to Cloudflare, where it lands in our function logs.
+          The explorer web site and the API are served through Cloudflare, a
+          processor acting under its data-processing agreement with us (section
+          5). Its edge sees your IP address and your requests in transit,
+          including any API key, email address or session cookie they carry, and
+          keeps request logs under Cloudflare&rsquo;s own retention, which we do
+          not set. It holds copies of public API answers for a short time so
+          they load faster; answers to sign-in and account requests are not
+          stored there. If a page fails to render, the explorer sends an error
+          report (the error message, a digest, the page section and the page
+          path — no account data) to Cloudflare, where it lands in our function
+          logs.
         </p>
         {/* source: web/explorer/public/_headers (img-src), web/explorer/functions/icon.js */}
         <p>
@@ -198,7 +208,7 @@ export default function PrivacyPage() {
               // api.* is DNS-only), so CF-IPCountry is a client-reachable header that
               // is empty in production (handlers.go).
               term: 'Sessions',
-              def: 'For each dashboard session: creation time, last-seen time, the first and most recent IP address, the user agent, and a country code where the request carries one (empty in production).',
+              def: 'For each dashboard session: creation time, last-seen time, the first and most recent IP address, the user agent, and the two-letter country code Cloudflare derives from your IP address, where the request came through it.',
             },
             {
               term: 'Audit log',
@@ -294,7 +304,7 @@ export default function PrivacyPage() {
           rows={[
             {
               term: 'Cloudflare',
-              def: 'Serves this explorer web site from its edge network (CDN), keeps edge request logs, and receives the client error reports described in section 2. United States; data-processing agreement with standard contractual clauses.',
+              def: 'Serves this explorer web site and carries API requests over its edge network (CDN), decrypting them in transit to filter abuse and cache public answers, keeps edge request logs, and receives the client error reports described in section 2. United States; data-processing agreement with standard contractual clauses.',
             },
             {
               term: 'Resend',
@@ -507,16 +517,15 @@ export default function PrivacyPage() {
           by our staff keep the staff member&rsquo;s), and with the account
           name, email address, account identifiers, key labels, passkey names,
           webhook receiver hostnames and suspension reasons stripped from their
-          details; daily usage counts
-          are re-labelled with a random identifier and age out after 12 months;
-          and a hash of the account name is kept so the name cannot be reused.
-          An erasure does not reach database backups and snapshots, which are
-          kept for the periods in section 6; server logs, which age out after
-          about ten weeks; or copies of sent email held by our email provider
-          under its own retention. Erased accounts are not re-created from a
-          backup restore: our restore runbook is required to re-apply erasures
-          before the API serves; if a restore predates your erasure request,
-          tell us and we will erase again.
+          details; daily usage counts are re-labelled with a random identifier
+          and age out after 12 months; and a hash of the account name is kept so
+          the name cannot be reused. An erasure does not reach database backups
+          and snapshots, which are kept for the periods in section 6; server
+          logs, which age out after about ten weeks; or copies of sent email
+          held by our email provider under its own retention. Erased accounts
+          are not re-created from a backup restore: our restore runbook is
+          required to re-apply erasures before the API serves; if a restore
+          predates your erasure request, tell us and we will erase again.
         </p>
         <p>
           You also have the right to complain to a supervisory authority. The UK

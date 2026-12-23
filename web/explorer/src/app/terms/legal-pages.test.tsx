@@ -108,8 +108,10 @@ describe('legal pages', () => {
         // Storage: only the one-shot sessionStorage reload flag
         // (assets/[slug]/AssetClientFallback.tsx); nothing writes localStorage.
         /It sets one sessionStorage flag/,
-        // api.* is not behind Cloudflare, so CF-IPCountry is never populated.
-        /a country code where the request carries one \(empty in production\)/,
+        // Behind Cloudflare, CF-IPCountry reaches the session record (dashboardauth/handlers.go) and the edge decrypts API requests.
+        /the two-letter country code Cloudflare derives from your IP address, where the request came through it/,
+        /The explorer web site and the API are served through Cloudflare/,
+        /including any API key, email address or session cookie they carry/,
         // Client error beacon (functions/client-errors.js) and the issuer icon proxy.
         /sends an error report/,
         /loads them from our own .*\/icon.* endpoint/,
