@@ -43,9 +43,9 @@ tail -f /var/log/lake-dedup-transactions.log
 
 ## `ledger_entry_changes`, one partition at a time
 
-Partitions 38, 39, 54 and 59-64 hold about two copies of most rows, and outside 54 the sampled copies differ in
-content (an older load lacks `intra_ledger_seq` or a later correction). The merge keeps the newest `ingested_at`, so
-prove that is the right survivor before running it.
+Partitions 38, 39, 54 and 59-64 hold about two copies of most rows. Outside 54 the loads numbered a ledger's changes
+differently, so half or more of the repeated keys carry two different changes. The merge keeps the newest
+`ingested_at`, so prove that those rows still hold every change before running it.
 
 No deploy installs either script. Copy both from the release checkout first, and compare the checksums:
 
@@ -64,15 +64,21 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
   $W lake-slice-after /usr/local/bin/lake-slice-check after 54
 ```
 
-- `before` exits 0 when every repeated key is identical. Exit 3 means copies differ: read the counts. A non-zero
-  `newest_lost_value` (the newest copy lacks a sequence, owner, asset, balance or entry an older copy has) or
-  `ambiguous` means the newest copy is not a safe survivor; re-derive the partition instead. Zero in both is not
-  proof: compare the differing columns. Once a person has judged the newest copy right, run the chain with `accept`
-  in place of `before`: it exits 0 on differing copies, never when either count is non-zero, and still refuses a stale record.
+- `before` exits 0 when every change any copy holds survives, at whatever position, as often as a load wrote it.
+  Exit 3 is a refusal: `lost` counts changes the newest copies do not hold (or hold fewer times, or without an owner,
+  asset or balance) plus ledgers whose survivors have no `intra_ledger_seq`; `ambiguous` counts keys with two contents
+  in the newest load. Re-derive those ledgers, or restore them from the raw archive, and check again.
+- `copies_differ` alone is expected. `kept_twice` counts changes that remain at an old position beside the new one: the
+  merge neither causes nor removes them, `runbooks/entry-walk-renumbering.md` does.
+- Nothing else may load the partition between `before` and `after`: a load during the merge is not predicted.
 - `STALE` means the partition's parts changed after the record was written. Move the record away and check again,
   unless the change was the merge itself: then the record is the prediction `after` needs, so
   keep it and run `after` alone. `NOTHING PROVED` means the record was retaken after the merge.
 - `after` exits 0 only when no duplicate remains and every survivor is the row `before` predicted, chunk by chunk.
+  It compares rows by key, so changes counted in `kept_twice` are still there twice.
+- A merge outlives its client. The driver cancels it in the server when it is stopped, times out (8 h) or hits the disk
+  floor, and logs `no merge left running`. After a `WARNING`, or a driver killed outright, follow
+  `runbooks/ops-job-stalled.md` before anything else. A cancelled merge changes nothing: run the chain again.
 - The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days.
   Take a backup restore check (`runbooks/ch-lake-backup.md`) before the first partition.
 

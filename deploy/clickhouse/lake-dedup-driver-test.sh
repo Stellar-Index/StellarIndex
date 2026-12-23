@@ -106,6 +106,7 @@ case "$sql" in
       exec sleep "$OPT_BLOCK"
     fi
     ;;
+  *"FROM system.merges"*) echo 0 ;;
   *"SELECT sum(rows) FROM system.parts"*)
     if [ -n "${AFTER_FAIL:-}" ]; then
       echo "Code: 210. DB::NetException: Connection refused." >&2
@@ -580,6 +581,11 @@ if [ -n "$opt_pid" ] && ! kill -0 "$opt_pid" 2>/dev/null; then
 else
   bad "metrics sigterm run: clickhouse-client pid ${opt_pid:-?} outlived the driver"
   [ -n "$opt_pid" ] && kill -KILL "$opt_pid" 2>/dev/null
+fi
+if [ "$(grep -o 'SYSTEM ST[A-Z]* MERGES stellar.operations' "$TMP/stmt.metrics_sigterm.log" | tr '\n' ',')" = "SYSTEM STOP MERGES stellar.operations,SYSTEM START MERGES stellar.operations," ]; then
+  ok "metrics sigterm run: the server's merge is cancelled and merges are allowed again"
+else
+  bad "metrics sigterm run: merges were not stopped once and started again"
 fi
 if grep -qE '^stellarindex_lake_dedup_last_exit_ok\{table="operations"\} 0$' "$PROM_FILE" 2>/dev/null; then
   ok "metrics sigterm run: last_exit_ok=0"

@@ -143,6 +143,27 @@ emit_metrics() {
   fi
 }
 
+# cancel_merge: the merge runs in the server and outlives its client, so an abort that only drops the client leaves
+# it filling the pool with no watchdog. Waits for the server to let go, then always lets merges run again.
+cancel_merge() {
+  local left="" _
+  $CH -q "SYSTEM STOP MERGES stellar.${T}" < /dev/null 2>>"$OUT"
+  for _ in $(seq 120); do
+    left=$($CH -q "
+      SELECT (SELECT count() FROM system.merges WHERE database='stellar' AND table='${T}' AND partition_id='${p}')
+           + (SELECT count() FROM system.processes WHERE query_id='${opt_qid}')" < /dev/null 2>>"$OUT")
+    [ "$left" = 0 ] && break
+    sleep 1
+  done
+  if [ "$left" = 0 ]; then log "partition=$p: no merge left running in the server"
+  else log "WARNING partition=$p: the merge may STILL BE RUNNING in the server — see docs/operations/runbooks/ops-job-stalled.md"; fi
+  for _ in 1 2 3 4 5; do
+    $CH -q "SYSTEM START MERGES stellar.${T}" < /dev/null 2>>"$OUT" && return 0
+    sleep 1
+  done
+  log "WARNING: merges on stellar.${T} are STILL STOPPED — run: SYSTEM START MERGES stellar.${T}"
+}
+
 # finish_metrics <rc>: stop the heartbeat ticker and any in-flight OPTIMIZE
 # client, then write the terminal state. The EXIT trap, so it also covers the
 # enumeration ABORT before `total` is known.
@@ -151,6 +172,7 @@ finish_metrics() {
   if [ -n "${opt_pid:-}" ]; then
     kill "$opt_pid" 2>/dev/null
     wait "$opt_pid" 2>/dev/null
+    cancel_merge
   fi
   if [ -n "${hb_pid:-}" ]; then
     kill "$hb_pid" 2>/dev/null
@@ -317,13 +339,16 @@ for p in $PARTS; do
 
   t0=$(date +%s)
   # Backgrounded and waited on so a signal is handled now, not after a merge that
-  # can run up to --receive_timeout.
-  $CH --receive_timeout 7200 -q "OPTIMIZE TABLE stellar.${T} PARTITION '${p}' FINAL SETTINGS optimize_throw_if_noop = 1" < /dev/null 2>>"$OUT" &
+  # can run up to --receive_timeout: the server is silent while it merges, and the
+  # largest partitions take about two hours.
+  opt_qid="lake-dedup-${T}-${p}-$$-$t0"
+  $CH --receive_timeout 28800 --query_id "$opt_qid" -q "OPTIMIZE TABLE stellar.${T} PARTITION '${p}' FINAL SETTINGS optimize_throw_if_noop = 1" < /dev/null 2>>"$OUT" &
   opt_pid=$!
   wait "$opt_pid"
   rc=$?
   opt_pid=""
   if [ "$rc" -ne 0 ]; then
+    cancel_merge
     log "ABORT partition=$p: OPTIMIZE FAILED rc=$rc — see $OUT for clickhouse-client's stderr"
     exit 1
   fi
