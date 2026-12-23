@@ -464,6 +464,8 @@
   # with 'invalid local state' — an 11h lake stall. MemoryLow makes
   # the kernel reclaim galexie LAST; the weights outrank batch jobs
   # for CPU/IO under contention.
+  # Restart=always: galexie exits 0 after a failed upload. Set here because
+  # an edit to the unit template would restart a healthy exporter.
   ansible.builtin.copy:
     dest: /etc/systemd/system/galexie.service.d/resources.conf
     owner: root
@@ -474,6 +476,7 @@
       MemoryLow=16G
       CPUWeight=500
       IOWeight=500
+      Restart=always
   notify: Reload systemd
 
 - name: heavy-job host-wide lock file (tmpfiles.d)
