@@ -74,6 +74,7 @@ Measured on r1; re-measure before quoting.
 | Loki | API logs with `account_id` (emails masked), Caddy logs with client IPs | 720 hours |
 | journald | same, on host | `MaxRetentionSec=14d`, `SystemMaxUse=500M` |
 | Resend | confirmation and past sign-in emails | Resend's retention |
+| Cloudflare edge logs | web-site requests, and API requests where the API host is proxied: client IP, address requested | Cloudflare's retention |
 
 Until repo2 WAL expiry is applied, never say backups expire.
 
