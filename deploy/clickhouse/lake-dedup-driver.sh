@@ -32,6 +32,7 @@
 #   partition before reaching max_partitions candidates, and DRY_RUN=1 runs
 #   those counts too: run it through /usr/local/sbin/run-heavy-job.sh like the
 #   real run, and plan with "<table> 1" first.
+#   ONLY_PARTITION=54 ./lake-dedup-driver.sh ledger_entry_changes 1   # just that partition
 #   touch /tmp/lake-dedup.stop                          # graceful stop
 #
 # Table order (biggest reclaim first): transactions, operations,
@@ -66,6 +67,10 @@ esac
 case "$DRY_RUN" in
   0|1) ;;
   *) echo "lake-dedup-driver: refusing DRY_RUN='$DRY_RUN' — must be 0 or 1" >&2; exit 2 ;;
+esac
+ONLY_PARTITION="${ONLY_PARTITION:-}"
+case "$ONLY_PARTITION" in
+  *[!0-9]*) echo "lake-dedup-driver: refusing ONLY_PARTITION '$ONLY_PARTITION' — not a non-negative integer" >&2; exit 2 ;;
 esac
 CH="${CH:-clickhouse-client --port 9300}"
 OUT="${OUT:-/var/log/lake-dedup-${T}.log}"
@@ -189,6 +194,14 @@ enum_rc=$?
 if [ "$enum_rc" -ne 0 ]; then
   log "ABORT: partition-enumeration query FAILED rc=$enum_rc — NOT reporting success on an unknown partition list"
   exit 1
+fi
+
+if [ -n "$ONLY_PARTITION" ]; then
+  # A named partition that is absent is an operator mistake, never a quiet success.
+  PARTS=$(printf '%s\n' "$PARTS" | grep -x -- "$ONLY_PARTITION") || {
+    log "ABORT: ONLY_PARTITION=$ONLY_PARTITION is not an active partition of $T"
+    exit 1
+  }
 fi
 
 # A legitimate zero (query succeeded, no partitions) is logged here; a failed

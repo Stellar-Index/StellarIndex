@@ -144,7 +144,7 @@ run() {
   shift   # the --
   LOG_STMT="$TMP/stmt.$name.log"; : > "$LOG_STMT"
   LOG="$TMP/log.$name"; : > "$LOG"
-  env -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
+  env -u ONLY_PARTITION -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
       -u ZERO_DUP_PARTS -u DUP_ROWS -u HOT_PARTS -u HOT_FAIL \
       PATH="$TMP/bin:$PATH" CH="$TMP/bin/fake-ch" CH_LOG="$LOG_STMT" \
       OUT="$LOG" STOP="$TMP/stop.$name" TEXTFILE_DIR=/dev/null \
@@ -317,6 +317,27 @@ if [ "$RC" -ne 0 ] && grep -q 'ABORT: hot-partition query FAILED' "$LOG"; then
 else
   bad "hot-partition query failure ⇒ rc=$RC; did not abort"
   sed 's/^/       /' "$LOG"
+fi
+
+# ── 5a''. ONLY_PARTITION merges that partition and no other ──
+run only_one ENUM_PARTS=$'5\n54\n154\n' ONLY_PARTITION=54 -- operations
+if [ "$RC" -eq 0 ] && [ "$(grep -c 'OPTIMIZE TABLE' "$LOG_STMT")" -eq 1 ] && grep -q "PARTITION '54' FINAL" "$LOG_STMT"; then
+  ok "ONLY_PARTITION ⇒ exactly that partition is merged"
+else
+  bad "ONLY_PARTITION ⇒ rc=$RC; wrong set of partitions merged"
+  sed 's/^/       /' "$LOG_STMT"
+fi
+run only_absent ENUM_PARTS=$'5\n154\n' ONLY_PARTITION=54 -- operations
+if [ "$RC" -ne 0 ] && grep -q 'ONLY_PARTITION=54 is not an active partition' "$LOG"; then
+  no_optimize only_absent "absent ONLY_PARTITION"
+else
+  bad "absent ONLY_PARTITION ⇒ rc=$RC; did not abort"
+fi
+run only_garbage ENUM_PARTS=$'54\n' ONLY_PARTITION='5.' -- operations
+if [ "$RC" -eq 2 ]; then
+  no_optimize only_garbage "non-numeric ONLY_PARTITION"
+else
+  bad "non-numeric ONLY_PARTITION ⇒ rc=$RC, want 2"
 fi
 
 # ── 5b. the duplicate probe is per partition, never a whole-table scan ──
@@ -498,7 +519,7 @@ fi
 # with the client killed and the gauges reporting failure.
 LOG="$TMP/log.metrics_sigterm"; : > "$LOG"
 OPT_STARTED="$TMP/opt-started"; rm -f "$OPT_STARTED"
-env -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
+env -u ONLY_PARTITION -u ENUM_FAIL -u STATS_FAIL -u OPT_FAIL -u AFTER_FAIL -u DF_GARBAGE -u PROBE_FAIL \
     -u ZERO_DUP_PARTS -u DUP_ROWS \
     PATH="$TMP/bin:$PATH" CH="$TMP/bin/fake-ch" CH_LOG="$TMP/stmt.metrics_sigterm.log" \
     OUT="$LOG" STOP="$TMP/stop.metrics_sigterm" TEXTFILE_DIR="$PROMDIR" \
