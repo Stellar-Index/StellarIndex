@@ -357,6 +357,12 @@ if [ "$RC" -eq 2 ]; then
 else
   bad "ledger_entry_changes without a partition ⇒ rc=$RC, want 2"
 fi
+run only_max0 ENUM_PARTS=$'54\n' -- operations:54 0
+if [ "$RC" -eq 1 ]; then
+  no_optimize only_max0 "named partition with max_partitions 0"
+else
+  bad "named partition with max_partitions 0 ⇒ rc=$RC; reported as success"
+fi
 touch "$TMP/stop.only_stop"
 run only_stop ENUM_PARTS=$'54\n' -- operations:54
 if [ "$RC" -eq 1 ]; then

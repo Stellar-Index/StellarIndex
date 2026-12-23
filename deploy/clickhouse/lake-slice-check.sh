@@ -3,24 +3,36 @@
 # around lake-dedup-driver.sh. Read-only. Runbook: docs/operations/lake-dedup.md.
 #
 #   lake-slice-check.sh before <partition>   # what would OPTIMIZE FINAL drop, and is it safe
+#   lake-slice-check.sh accept <partition>   # the same, after a person has compared the differing copies
 #   lake-slice-check.sh after  <partition>   # do exactly the predicted survivors remain
 #
 # `before` exits 0 only when every repeated key carries identical content, 3 when copies differ.
+# `accept` also exits 0 on differing copies, never on a tie or when the newest copy lost a value.
 # `after` compares each chunk with the `before` record and exits 0 only when all match.
 # Chunks append to OUT, so an interrupted run resumes at the next chunk. The record is tied to the
 # partition's active parts: when those change, `before` refuses the old record and `after` restarts.
 set -euo pipefail
 
 MODE="${1:-}"; P="${2:-}"
-case "$MODE" in before|after) ;; *) echo "usage: lake-slice-check.sh before|after <partition>" >&2; exit 2 ;; esac
+case "$MODE" in before|accept|after) ;; *) echo "usage: lake-slice-check.sh before|accept|after <partition>" >&2; exit 2 ;; esac
 case "$P" in ''|0?*|*[!0-9]*) echo "lake-slice-check: partition '$P' is not a plain number" >&2; exit 2 ;; esac
 STEP="${STEP:-2000}"
 case "$STEP" in ''|0*|*[!0-9]*) echo "lake-slice-check: STEP '$STEP' is not a positive number" >&2; exit 2 ;; esac
 [ $((1000000 % STEP)) -eq 0 ] || { echo "lake-slice-check: STEP must divide 1000000" >&2; exit 2; }
 CH="${CH:-clickhouse-client --port 9300}"
 DIR="${DIR:-/var/lib/stellarindex/lake-slice-check}"
-OUT="$DIR/p$P.$MODE.$STEP.tsv"
-mkdir -p "$DIR"; touch "$OUT"
+BEFORE="$DIR/p$P.before.$STEP.tsv"
+OUT="$BEFORE"; [ "$MODE" != after ] || OUT="$DIR/p$P.after.$STEP.tsv"
+want=$((1000000 / STEP))
+complete() { [ "$(cut -f1 "$1" | sort -u | wc -l)" -eq "$want" ] && [ "$(wc -l < "$1")" -eq "$want" ]; }
+has_copies() { [ "$(awk -F'\t' '{d+=$2-$3} END {printf "%.0f", d}' "$1")" -gt 0 ]; }
+mkdir -p "$DIR"
+if [ "$MODE" = after ]; then
+  { [ -s "$BEFORE" ] && complete "$BEFORE"; } || { echo "lake-slice-check: no complete before record at $BEFORE" >&2; exit 1; }
+  # A record without copies was taken after the merge, or there was nothing to merge: it predicts nothing.
+  has_copies "$BEFORE" || { echo "NOTHING PROVED: $BEFORE was taken when partition $P held no duplicates" >&2; exit 1; }
+fi
+touch "$OUT"
 
 parts() {
   $CH --query "SELECT count(), sum(rows), groupBitXor(cityHash64(name, hash_of_all_files)) FROM system.parts
@@ -30,7 +42,7 @@ state="$(parts)"
 [[ "$state" =~ ^[0-9]+[[:space:]][0-9]+[[:space:]][0-9]+$ ]] || { echo "lake-slice-check: could not read the parts of partition $P" >&2; exit 1; }
 if [ -s "$OUT" ] && [ "$(cat "$OUT.parts" 2>/dev/null)" != "$state" ]; then
   # A `before` record is the only prediction `after` can be held to, so it is never dropped here.
-  [ "$MODE" = after ] || { echo "STALE: partition $P changed since $OUT was written; move that file away to check it afresh" >&2; exit 1; }
+  [ "$MODE" = after ] || { echo "STALE: partition $P changed since $OUT was written. If it was merged, keep that file and run: after $P. Otherwise move it away and check again" >&2; exit 1; }
   : > "$OUT"
 fi
 printf '%s\n' "$state" > "$OUT.parts"
@@ -72,20 +84,19 @@ for ((lo = P * 1000000; lo < (P + 1) * 1000000; lo += STEP)); do
 done
 [ "$(parts)" = "$state" ] || { echo "STALE: partition $P changed while it was being checked" >&2; exit 1; }
 
-want=$((1000000 / STEP))
-[ "$(cut -f1 "$OUT" | sort -u | wc -l)" -eq "$want" ] && [ "$(wc -l < "$OUT")" -eq "$want" ] ||
-  { echo "lake-slice-check: $OUT does not hold exactly $want chunks" >&2; exit 1; }
+complete "$OUT" || { echo "lake-slice-check: $OUT does not hold exactly $want chunks" >&2; exit 1; }
 read -r rows keys single differ lost ambiguous < <(awk -F'\t' '
   {r+=$2; k+=$3; s+=$4; d+=$5; l+=$6; a+=$7} END {printf "%.0f %.0f %.0f %.0f %.0f %.0f\n", r, k, s, d, l, a}' "$OUT")
 echo "partition=$P mode=$MODE rows=$rows keys=$keys single_copy=$single copies_differ=$differ newest_lost_value=$lost ambiguous=$ambiguous"
+total="$($CH --query "SELECT count() FROM stellar.ledger_entry_changes WHERE intDiv(ledger_seq, 1000000) = $P" < /dev/null)"
+[ "$rows" = "$total" ] || { echo "lake-slice-check: read $rows rows but partition $P holds $total" >&2; exit 1; }
 [ "$rows" -gt 0 ] || { echo "lake-slice-check: partition $P is empty" >&2; exit 1; }
 
-if [ "$MODE" = before ]; then
+if [ "$MODE" != after ]; then
   [ "$differ" -eq 0 ] && [ "$ambiguous" -eq 0 ] && { echo "PASS: every repeated key is identical"; exit 0; }
+  [ "$MODE" = accept ] && [ "$ambiguous" -eq 0 ] && [ "$lost" -eq 0 ] && { echo "ACCEPTED: $differ keys differ; the newest copy of each will remain"; exit 0; }
   echo "DIFFERS: copies are not identical; do not dedupe on this check alone"; exit 3
 fi
-BEFORE="$DIR/p$P.before.$STEP.tsv"
-[ -s "$BEFORE" ] || { echo "lake-slice-check: no before record at $BEFORE" >&2; exit 1; }
 [ "$rows" -eq "$keys" ] || { echo "FAIL: $((rows - keys)) duplicate rows remain" >&2; exit 1; }
 diff <(sort -n "$BEFORE" | cut -f1,3,8,9) <(sort -n "$OUT" | cut -f1,3,8,9) > /dev/null ||
   { echo "FAIL: surviving rows are not the ones predicted" >&2; exit 1; }

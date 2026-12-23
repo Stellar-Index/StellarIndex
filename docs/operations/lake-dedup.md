@@ -67,9 +67,11 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
 - `before` exits 0 when every repeated key is identical. Exit 3 means copies differ: read the counts. A non-zero
   `newest_lost_value` (the newest copy lacks a sequence, owner, asset, balance or entry an older copy has) or
   `ambiguous` means the newest copy is not a safe survivor; re-derive the partition instead. Zero in both is not
-  proof: compare the differing columns before merging.
+  proof: compare the differing columns. Once a person has judged the newest copy right, run the chain with `accept`
+  in place of `before`: it exits 0 on differing copies, never when either count is non-zero, and still refuses a stale record.
 - `STALE` means the partition's parts changed after the record was written. Move the record away and check again,
-  unless the change was the merge itself: then the record is the prediction `after` needs.
+  unless the change was the merge itself: then the record is the prediction `after` needs, so
+  keep it and run `after` alone. `NOTHING PROVED` means the record was retaken after the merge.
 - `after` exits 0 only when no duplicate remains and every survivor is the row `before` predicted, chunk by chunk.
 - The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days.
   Take a backup restore check (`runbooks/ch-lake-backup.md`) before the first partition.

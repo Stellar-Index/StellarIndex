@@ -36,23 +36,50 @@ load() { # <partition> <ingested_at> <entry_xdr expression> <intra expression> [
      FROM numbers(1000) WHERE ${5:-1}"
 }
 # 5: identical copies. 6: contents differ. 7: untouched by any run, must keep its copies.
-# 8: two contents at one ingested_at. 9: newest copy lost only its owner.
+# 8: two contents at one ingested_at. 9: newest copy lost only its owner. 10: contents differ, nothing lost.
 load 5 '2026-06-01 00:00:00' "'e'" 7;  load 5 '2026-07-01 00:00:00' "'e'" 7
 load 6 '2026-06-01 00:00:00' "'old'" 7; load 6 '2026-07-01 00:00:00' "'new'" 0
 load 7 '2026-06-01 00:00:00' "'e'" 7;  load 7 '2026-07-01 00:00:00' "'e'" 7
 load 8 '2026-06-01 00:00:00' "'a'" 7;  load 8 '2026-06-01 00:00:00' "'b'" 7
 load 9 '2026-06-01 00:00:00' "'e'" 7;  load 9 '2026-07-01 00:00:00' "'e'" 7 1 "''"
+load 10 '2026-06-01 00:00:00' "'old'" 7; load 10 '2026-07-01 00:00:00' "'new'" 7
+
+# 11: differing copies on the first and last ledger of every chunk.
+for v in "old 06" "new 07"; do
+  q "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash, entry_xdr, ingested_at)
+     SELECT 11000000 + intDiv(number, 2) * 250000 + (number % 2) * 249999, 'edge', '${v% *}', '2026-${v#* }-01 00:00:00' FROM numbers(8)"
+done
+load 12 '2026-06-01 00:00:00' "'e'" 7
 
 echo "lake-slice-check-test:"
+q "SELECT arrayStringConcat(groupArray(name), ', ') FROM (SELECT name FROM system.columns
+   WHERE database = 'stellar' AND table = 'ledger_entry_changes' AND name != 'ingested_at' ORDER BY position)" > "$TMP/out"
+want "every column but the version is hashed" 0 "^$(sed -n 's/^H="cityHash64(tuple(\(.*\)))"$/\1/p' deploy/clickhouse/lake-slice-check.sh)\$" $? "$TMP/out"
+check before 11; want "chunk edges are read" 3 'rows=16 keys=8 single_copy=0 copies_differ=8' $? "$TMP/out"
+# shellcheck disable=SC2016 # the script's own text
+sed 's/ledger_seq < \$2/ledger_seq < $2 - 1/' deploy/clickhouse/lake-slice-check.sh > "$TMP/short.sh"
+CH="$TMP/ch" DIR="$TMP/short" STEP=250000 bash "$TMP/short.sh" before 11 > "$TMP/out" 2>&1
+want "a check that skips ledgers is caught" 1 'read 8 rows but partition 11 holds 16' $? "$TMP/out"
+
+# A load that lands while the first chunk of partition 12 is being read.
+printf '#!/bin/sh\ncase "$*" in *"SELECT 12000000,"*) "%s/ch" --query "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash) VALUES (12999999, 0)" </dev/null ;; esac\nexec "%s/ch" "$@"\n' "$TMP" "$TMP" > "$TMP/ch-load"; chmod +x "$TMP/ch-load"
+CH="$TMP/ch-load" DIR="$TMP/state" STEP=250000 bash deploy/clickhouse/lake-slice-check.sh before 12 > "$TMP/out" 2>&1
+want "a load during the check is refused" 1 'changed while it was being checked' $? "$TMP/out"
+
 check before 5; want "identical copies pass" 0 'rows=2000 keys=1000 single_copy=0 copies_differ=0' $? "$TMP/out"
 check before 6; want "different copies are refused" 3 'copies_differ=1000 newest_lost_value=1000' $? "$TMP/out"
 check before 8; want "a tie on the newest load is ambiguous" 3 'ambiguous=1000' $? "$TMP/out"
 check before 9; want "a newest copy without its owner is counted" 3 'newest_lost_value=1000' $? "$TMP/out"
+check accept 10; want "reviewed differing copies are accepted" 0 'ACCEPTED: 1000 keys differ' $? "$TMP/out"
+check accept 9; want "a newest copy that lost a value is never accepted" 3 'newest_lost_value=1000' $? "$TMP/out"
+check accept 8; want "a tie is never accepted" 3 'ambiguous=1000' $? "$TMP/out"
+check after 99; want "after needs a before record" 1 'no complete before record' $? "$TMP/out"
 check before 05; want "a leading zero is refused" 2 'not a plain number' $? "$TMP/out"
 check after 5;  want "after, before any merge, reports duplicates" 1 'duplicate rows remain' $? "$TMP/out"
 
 rec="$TMP/state/p5.before.250000.tsv"; cp "$rec" "$TMP/full"
 head -2 "$TMP/full" > "$rec"
+check after 5; want "after refuses half a prediction" 1 'no complete before record' $? "$TMP/out"
 check before 5; want "an interrupted run resumes" 0 'rows=2000 keys=1000' $? "$TMP/out"
 cmp -s "$rec" "$TMP/full"; want "the resumed record equals the full one" 0 '' $? "$TMP/out"
 
@@ -60,6 +87,7 @@ load 7 '2026-08-01 00:00:00' "'e'" 7
 check before 7; want "a third copy is counted" 0 'rows=3000 keys=1000' $? "$TMP/out"
 load 7 '2026-09-01 00:00:00' "'x'" 0
 check before 7; want "a record older than the partition is refused" 1 'STALE: partition 7' $? "$TMP/out"
+check accept 7; want "accept refuses it too" 1 'STALE: partition 7' $? "$TMP/out"
 
 drive() { # <only-partition>
   mkdir -p "$TMP/bin"; printf '#!/bin/sh\nprintf "Avail\\n9000000000000\\n"\n' > "$TMP/bin/df"; chmod +x "$TMP/bin/df"
@@ -84,6 +112,10 @@ q "ALTER TABLE stellar.ledger_entry_changes UPDATE entry_xdr = 'z' WHERE ledger_
 check after 6; want "a changed survivor fails" 1 'not the ones predicted' $? "$TMP/out"
 q "ALTER TABLE stellar.ledger_entry_changes DELETE WHERE ledger_seq = 5000997 SETTINGS mutations_sync = 2"
 check after 5; want "a lost row fails" 1 'not the ones predicted' $? "$TMP/out"
+
+mv "$rec" "$TMP/moved"
+check before 5; want "a record retaken after the merge is clean" 0 'rows=999 keys=999' $? "$TMP/out"
+check after 5; want "and proves nothing" 1 'NOTHING PROVED' $? "$TMP/out"
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

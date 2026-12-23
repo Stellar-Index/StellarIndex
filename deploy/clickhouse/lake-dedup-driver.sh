@@ -16,7 +16,7 @@
 #   contract_events    ~28% of 772 GiB    (~0.21 TiB)
 #   ledgers            ~49% of 23.6 GiB   (small)
 #   ledger_entry_changes: concentrated in nine partitions. One named partition
-#     at a time, and only after lake-slice-check.sh has passed on it.
+#     at a time, and only behind lake-slice-check.sh before (identical copies) or accept (reviewed).
 #
 # SAFETY. OPTIMIZE ... FINAL is the engine's own merge, forced: it deletes only
 # RMT-duplicate rows (same ORDER BY key, keeps max ingested_at), is atomic per
@@ -255,7 +255,11 @@ for p in $PARTS; do
     exit 1
   fi
   [ -f "$STOP" ] && { log "STOP file present — exiting cleanly after $n partitions"; break; }
-  [ "$n" -ge "$MAXP" ] && { log "max_partitions reached"; break; }
+  if [ "$n" -ge "$MAXP" ]; then
+    log "max_partitions reached"
+    [ -z "$ONLY_PARTITION" ] || { log "ABORT: named partition $p not merged"; exit 1; }
+    break
+  fi
   hot=0
   for h in $HOT; do [ "$h" = "$p" ] && hot=1; done
   if [ "$hot" -eq 1 ]; then
