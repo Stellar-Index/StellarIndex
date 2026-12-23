@@ -6,7 +6,7 @@
 #   lake-slice-check.sh after  <partition>   # do exactly the predicted survivors remain
 #
 # `before` exits 0 only when every ledger change any copy holds is still held by the newest copies, else 3.
-# `after` compares each chunk with the `before` record and exits 0 only when all match.
+# `after` compares each chunk with the `before` record and exits 0 only when all match, 3 when they match a record `before` refused.
 # Chunks append to OUT, so an interrupted run resumes at the next chunk. The record is tied to the
 # partition's active parts: when those change, `before` refuses the old record and `after` restarts.
 set -euo pipefail
@@ -71,29 +71,24 @@ keys() {
     )
     FORMAT TSV" < /dev/null
 }
-# <lo> <hi exclusive>: changes that survive fewer times than some load wrote them, plus ledgers whose survivors
-# carry no intra_ledger_seq although a copy did; changes that survive more often than any load wrote them.
+# <lo> <hi exclusive>: changes that survive fewer times, or with an intra_ledger_seq fewer times, than some load
+# wrote them; changes that survive more often than any load wrote them.
 changes() {
   $CH --max_threads "${THREADS:-4}" --max_memory_usage 12000000000 --max_bytes_before_external_group_by 4000000000 --query "
-    SELECT sum(short) + countIf(had_order > 0 AND has_order = 0), sum(over)
+    SELECT countIf(kept < wrote OR kept_pos < wrote_pos), countIf(kept > wrote)
     FROM (
-      SELECT ledger_seq, countIf(kept < wrote) AS short, countIf(kept > wrote) AS over,
-             max(q_any) AS had_order, max(q_kept) AS has_order
+      SELECT ledger_seq, h, max(n) AS wrote, sum(k) AS kept, max(np) AS wrote_pos, sum(kp) AS kept_pos
       FROM (
-        SELECT ledger_seq, h, max(n) AS wrote, sum(k) AS kept, max(qa) AS q_any, max(qk) AS q_kept
+        SELECT ledger_seq, c.2 AS h, c.1 AS at, count() AS n, countIf(at = newest) AS k,
+               countIf(c.3 > 0) AS np, countIf(c.3 > 0 AND at = newest) AS kp
         FROM (
-          SELECT ledger_seq, c.2 AS h, c.1 AS at, count() AS n, countIf(at = newest) AS k,
-                 max(c.3) AS qa, maxIf(c.3, at = newest) AS qk
-          FROM (
-            SELECT ledger_seq, max(ingested_at) AS newest, arrayJoin(groupUniqArray((ingested_at, $C, intra_ledger_seq))) AS c
-            FROM stellar.ledger_entry_changes WHERE ledger_seq >= $1 AND ledger_seq < $2
-            GROUP BY ledger_seq, tx_hash, op_index, change_index
-          )
-          GROUP BY ledger_seq, h, at
+          SELECT ledger_seq, max(ingested_at) AS newest, arrayJoin(groupUniqArray((ingested_at, $C, intra_ledger_seq))) AS c
+          FROM stellar.ledger_entry_changes WHERE ledger_seq >= $1 AND ledger_seq < $2
+          GROUP BY ledger_seq, tx_hash, op_index, change_index
         )
-        GROUP BY ledger_seq, h
+        GROUP BY ledger_seq, h, at
       )
-      GROUP BY ledger_seq
+      GROUP BY ledger_seq, h
     )
     FORMAT TSV" < /dev/null
 }
@@ -104,9 +99,9 @@ mv "$OUT.tmp" "$OUT"
 
 for ((lo = P * 1000000; lo < (P + 1) * 1000000; lo += STEP)); do
   grep -q "^$lo	" "$OUT" && continue
-  row="$(keys "$lo" $((lo + STEP)))"; moved="0	0"
+  row="$(keys "$lo" $((lo + STEP)))"
   [[ "$row" =~ ^[0-9]+(	[0-9]+){6}$ ]] || { echo "lake-slice-check: chunk $lo returned an unreadable row" >&2; exit 1; }
-  [ "$(cut -f4 <<< "$row")" = 0 ] || moved="$(changes "$lo" $((lo + STEP)))"
+  moved="$(changes "$lo" $((lo + STEP)))"
   [[ "$moved" =~ ^[0-9]+(	[0-9]+){1}$ ]] || { echo "lake-slice-check: chunk $lo returned an unreadable change count" >&2; exit 1; }
   printf '%s\t%s\t%s\n' "$lo" "$row" "$moved" >> "$OUT"
 done
@@ -127,4 +122,6 @@ fi
 [ "$rows" -eq "$keys" ] || { echo "FAIL: $((rows - keys)) duplicate rows remain" >&2; exit 1; }
 diff <(sort -n "$BEFORE" | cut -f1,3,7,8) <(sort -n "$OUT" | cut -f1,3,7,8) > /dev/null ||
   { echo "FAIL: surviving rows are not the ones predicted" >&2; exit 1; }
+refused="$(awk -F'\t' '{r+=$6+$9} END {printf "%.0f", r}' "$BEFORE")"
+[ "$refused" -eq 0 ] || { echo "REFUSED: exactly the predicted rows remain, but $BEFORE predicted a loss" >&2; exit 3; }
 echo "PASS: exactly the predicted rows remain"

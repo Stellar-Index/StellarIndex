@@ -66,7 +66,7 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
 
 - `before` exits 0 when every change any copy holds survives, at whatever position, as often as a load wrote it.
   Exit 3 is a refusal: `lost` counts changes the newest copies do not hold (or hold fewer times, or without an owner,
-  asset or balance) plus ledgers whose survivors have no `intra_ledger_seq`; `ambiguous` counts keys with two contents
+  asset, balance or `intra_ledger_seq`); `ambiguous` counts keys with two contents
   in the newest load. Re-derive those ledgers, or restore them from the raw archive, and check again.
 - `copies_differ` alone is expected. `kept_twice` counts changes that remain at an old position beside the new one: the
   merge neither causes nor removes them, `runbooks/entry-walk-renumbering.md` does.
@@ -75,9 +75,9 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
   unless the change was the merge itself: then the record is the prediction `after` needs, so
   keep it and run `after` alone. `NOTHING PROVED` means the record was retaken after the merge.
 - `after` exits 0 only when no duplicate remains and every survivor is the row `before` predicted, chunk by chunk.
-  It compares rows by key, so changes counted in `kept_twice` are still there twice.
+  Exit 3 means the predicted rows remain but `before` had refused. It compares rows by key, so changes counted in `kept_twice` are still there twice.
 - A merge outlives its client. The driver cancels it in the server when it is stopped, times out (8 h) or hits the disk
-  floor, and logs `no merge left running`. After a `WARNING`, or a driver killed outright, follow
+  floor, and logs `no merge left running`, then `merges are on again`. After a `WARNING`, or when either line is missing, follow
   `runbooks/ops-job-stalled.md` before anything else. A cancelled merge changes nothing: run the chain again.
 - The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days.
   Take a backup restore check (`runbooks/ch-lake-backup.md`) before the first partition.

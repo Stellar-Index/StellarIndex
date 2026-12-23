@@ -16,7 +16,7 @@
 #   contract_events    ~28% of 772 GiB    (~0.21 TiB)
 #   ledgers            ~49% of 23.6 GiB   (small)
 #   ledger_entry_changes: concentrated in nine partitions. One named partition
-#     at a time, and only behind lake-slice-check.sh before (identical copies) or accept (reviewed).
+#     at a time, and only behind a passing lake-slice-check.sh before.
 #
 # SAFETY. OPTIMIZE ... FINAL is the engine's own merge, forced: it deletes only
 # RMT-duplicate rows (same ORDER BY key, keeps max ingested_at), is atomic per
@@ -144,11 +144,13 @@ emit_metrics() {
 }
 
 # cancel_merge: the merge runs in the server and outlives its client, so an abort that only drops the client leaves
-# it filling the pool with no watchdog. Waits for the server to let go, then always lets merges run again.
+# it filling the pool with no watchdog. Waits for the server to let go, then lets merges run again. Call it with
+# signals ignored: one that landed in between would leave the live table with merges off.
 cancel_merge() {
-  local left="" _
+  local left="" _ until=$((SECONDS + 120))
+  log "partition=$p: merges on stellar.${T} go off to cancel this one; if no 'merges are on again' line follows, run: SYSTEM START MERGES stellar.${T}"
   $CH -q "SYSTEM STOP MERGES stellar.${T}" < /dev/null 2>>"$OUT"
-  for _ in $(seq 120); do
+  while [ "$SECONDS" -lt "$until" ]; do
     left=$($CH -q "
       SELECT (SELECT count() FROM system.merges WHERE database='stellar' AND table='${T}' AND partition_id='${p}')
            + (SELECT count() FROM system.processes WHERE query_id='${opt_qid}')" < /dev/null 2>>"$OUT")
@@ -158,7 +160,7 @@ cancel_merge() {
   if [ "$left" = 0 ]; then log "partition=$p: no merge left running in the server"
   else log "WARNING partition=$p: the merge may STILL BE RUNNING in the server — see docs/operations/runbooks/ops-job-stalled.md"; fi
   for _ in 1 2 3 4 5; do
-    $CH -q "SYSTEM START MERGES stellar.${T}" < /dev/null 2>>"$OUT" && return 0
+    $CH -q "SYSTEM START MERGES stellar.${T}" < /dev/null 2>>"$OUT" && { log "merges are on again on stellar.${T}"; return 0; }
     sleep 1
   done
   log "WARNING: merges on stellar.${T} are STILL STOPPED — run: SYSTEM START MERGES stellar.${T}"
@@ -166,12 +168,13 @@ cancel_merge() {
 
 # finish_metrics <rc>: stop the heartbeat ticker and any in-flight OPTIMIZE
 # client, then write the terminal state. The EXIT trap, so it also covers the
-# enumeration ABORT before `total` is known.
+# enumeration ABORT before `total` is known. opt_qid is set from before the
+# merge starts until it is known to have succeeded.
 finish_metrics() {
+  trap '' HUP INT TERM
   local rc="$1"
-  if [ -n "${opt_pid:-}" ]; then
-    kill "$opt_pid" 2>/dev/null
-    wait "$opt_pid" 2>/dev/null
+  if [ -n "${opt_qid:-}" ]; then
+    if [ -n "${opt_pid:-}" ]; then kill "$opt_pid" 2>/dev/null; wait "$opt_pid" 2>/dev/null; fi
     cancel_merge
   fi
   if [ -n "${hb_pid:-}" ]; then
@@ -183,7 +186,7 @@ finish_metrics() {
 }
 # On a signal the EXIT trap alone sees the last command's status (often 0), so
 # each signal exits 128+signo explicitly and reads as a failure.
-on_signal() { log "ABORT: received SIG$1 — stopping"; exit "$2"; }
+on_signal() { trap '' HUP INT TERM; log "ABORT: received SIG$1 — stopping"; exit "$2"; }
 trap 'finish_metrics "$?"' EXIT
 trap 'on_signal HUP 129' HUP
 trap 'on_signal INT 130' INT
@@ -348,10 +351,10 @@ for p in $PARTS; do
   rc=$?
   opt_pid=""
   if [ "$rc" -ne 0 ]; then
-    cancel_merge
     log "ABORT partition=$p: OPTIMIZE FAILED rc=$rc — see $OUT for clickhouse-client's stderr"
     exit 1
   fi
+  opt_qid=""
   rows_after=$($CH -q "
     SELECT sum(rows) FROM system.parts
     WHERE database='stellar' AND table='${T}' AND active AND partition='${p}'" < /dev/null)

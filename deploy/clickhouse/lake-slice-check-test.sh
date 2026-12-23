@@ -58,6 +58,16 @@ row 15 06 0 KA; row 15 06 1 KA; row 15 07 0 KA; row 15 07 1 KB
 # 16: an older row past the end of the newer load repeats a change that load moved.
 row 16 06 0 KB; row 16 06 1 KA; row 16 07 0 KA; row 16 07 2 KB
 
+row_at() { # <partition> <month> <change_index> <key_xdr> <intra_ledger_seq>
+  q "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash, change_index, key_xdr, ingested_at, intra_ledger_seq)
+     VALUES ($1 * 1000000 + 5, 't', $3, '$4', '2026-$2-01 00:00:00', $5)"
+}
+# 18: the newer load drops two positions; the third change was left alone and keeps its own.
+row_at 18 06 0 KA 1; row_at 18 06 1 KB 2; row_at 18 06 2 KC 3; row_at 18 07 0 KA 0; row_at 18 07 1 KB 0
+
+# 19: the change left at its old position is the only trace of the renumbering; every repeated key is identical.
+row 19 06 0 KA; row 19 06 1 KB; row 19 07 0 KA; row 19 07 2 KB
+
 # 11: differing copies on the first and last ledger of every chunk.
 for v in "old 06" "new 07"; do
   q "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash, entry_xdr, ingested_at)
@@ -83,15 +93,17 @@ CH="$TMP/ch-load" DIR="$TMP/state" STEP=250000 bash deploy/clickhouse/lake-slice
 want "a load during the check is refused" 1 'changed while it was being checked' $? "$TMP/out"
 
 check before 5; want "identical copies pass" 0 'rows=2000 keys=1000 single_copy=0 copies_differ=0' $? "$TMP/out"
-check before 6; want "different copies are refused" 3 'copies_differ=1000 ambiguous=0 lost=2000' $? "$TMP/out"
+check before 6; want "different copies are refused" 3 'copies_differ=1000 ambiguous=0 lost=1000' $? "$TMP/out"
 check before 8; want "a tie on the newest load is ambiguous" 3 'ambiguous=1000' $? "$TMP/out"
 check before 9; want "a newest copy without its owner is refused" 3 'lost=1000' $? "$TMP/out"
 check before 10; want "a newest copy that gained its position passes" 0 'copies_differ=1000 ambiguous=0 lost=0' $? "$TMP/out"
-check before 17; want "ledgers that lose their positions are refused" 3 'lost=[1-9]' $? "$TMP/out"
+check before 17; want "ledgers that lose their positions are refused" 3 'lost=1000' $? "$TMP/out"
+check before 18; want "one row that kept its position does not hide the ones that lost it" 3 'ambiguous=0 lost=2' $? "$TMP/out"
 check before 13; want "renumbered changes pass" 0 'copies_differ=2 ambiguous=0 lost=0 kept_twice=0' $? "$TMP/out"
 check before 14; want "a change missing from the newer load is refused" 3 'ambiguous=0 lost=1' $? "$TMP/out"
 check before 15; want "a change kept fewer times is refused" 3 'ambiguous=0 lost=1' $? "$TMP/out"
 check before 16; want "a change left at an old position is reported" 0 'lost=0 kept_twice=1' $? "$TMP/out"
+check before 19; want "and also when no copies differ" 0 'copies_differ=0 ambiguous=0 lost=0 kept_twice=1' $? "$TMP/out"
 check after 99; want "after needs a before record" 1 'no complete before record' $? "$TMP/out"
 check before 05; want "a leading zero is refused" 2 'not a plain number' $? "$TMP/out"
 check after 5;  want "after, before any merge, reports duplicates" 1 'duplicate rows remain' $? "$TMP/out"
@@ -126,7 +138,7 @@ check after 5; want "the predicted rows remain" 0 'PASS: exactly the predicted r
 drive_cold 5; want "a partition with no duplicates is left as it is" 0 'skip partition=5 dup_rows=0' $? "$TMP/out"
 check before 5; want "the prediction is not replaced after the merge" 1 'STALE: partition 5' $? "$TMP/out"
 drive_cold 6; want "a partition with differing copies is merged" 0 'partition=6 rc=0 rows_before=2000 rows_after=1000' $? "$TMP/out"
-check after 6; want "the newest copies are the ones that remain" 0 'PASS: exactly the predicted rows remain' $? "$TMP/out"
+check after 6; want "a merge that before refused is never reported as a pass" 3 'REFUSED: exactly the predicted rows remain' $? "$TMP/out"
 q "SELECT count() FROM stellar.ledger_entry_changes WHERE intDiv(ledger_seq, 1000000) = 7" > "$TMP/out"
 want "an unnamed partition keeps its copies" 0 '^4000$' $? "$TMP/out"
 
@@ -139,7 +151,8 @@ mv "$rec" "$TMP/moved"
 check before 5; want "a record retaken after the merge is clean" 0 'rows=999 keys=999' $? "$TMP/out"
 check after 5; want "and proves nothing" 1 'NOTHING PROVED' $? "$TMP/out"
 
-# A stopped driver must take the server's merge with it: the merge does not end with its client.
+# A stopped driver must take the server's merge with it: the merge does not end with its client. The second signal
+# lands while the cancel is under way. Both are SIGTERM: under nohup a shell cannot trap SIGHUP.
 for m in 06 07; do
   q "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash, change_index, entry_xdr, ingested_at)
      SELECT 20000000 + intDiv(number, 10), 'x', number % 10, toString(cityHash64(number)), '2026-$m-01 00:00:00' FROM numbers(6000000)"
@@ -148,7 +161,9 @@ PATH="$TMP/bin:$PATH" CH="$TMP/ch" OUT="$TMP/driver.log" STOP="$TMP/stop" TEXTFI
   bash "$TMP/driver-cold.sh" ledger_entry_changes:20 > "$TMP/out" 2>&1 & driver=$!
 merges() { q "SELECT count() FROM system.merges WHERE table = 'ledger_entry_changes' AND partition_id = '20'"; }
 seen=0; for _ in $(seq 300); do [ "$(merges)" -gt 0 ] && { seen=1; break; }; kill -0 "$driver" 2>/dev/null || break; done
-kill -TERM "$driver"; wait "$driver"; want "a stopped driver reports failure" 143 'no merge left running' $? "$TMP/out"
+kill -TERM "$driver"; sleep 0.2; kill -TERM "$driver"; wait "$driver"
+want "a stopped driver reports failure" 143 'no merge left running' $? "$TMP/out"
+grep -q 'merges are on again' "$TMP/out"; want "a second signal does not leave merges off" 0 '' $? "$TMP/out"
 { echo "seen=$seen left=$(merges)"; q "SELECT sum(rows) FROM system.parts WHERE active AND partition_id = '20' AND table = 'ledger_entry_changes'"; } | tr '\n' ' ' > "$TMP/out"
 want "and its merge is cancelled in the server" 0 'seen=1 left=0 12000000' $? "$TMP/out"
 drive_cold 20; want "and the partition can be merged afterwards" 0 'partition=20 rc=0 rows_before=12000000 rows_after=6000000' $? "$TMP/out"
