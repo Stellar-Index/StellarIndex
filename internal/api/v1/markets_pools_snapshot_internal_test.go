@@ -225,10 +225,11 @@ func TestPoolsSnapshot_DeadlineOnRunningFillAnswersBusy(t *testing.T) {
 	c := NewCachedMarketsReader(up, time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: "native"}
-	_, _, err := c.AllPools(ctx, filter, "", 100, timescale.MarketsOrderVolume24hDesc)
-	if !errors.Is(err, errMarketsFillBusy) {
-		t.Errorf("err = %v, want errMarketsFillBusy (503 Listing busy, Retry-After 5)", err)
+	for _, filter := range snapshotFallbackFilters() {
+		_, _, err := c.AllPools(ctx, filter, "", 100, timescale.MarketsOrderVolume24hDesc)
+		if !errors.Is(err, errMarketsFillBusy) {
+			t.Errorf("%+v: err = %v, want errMarketsFillBusy (503 Listing busy, Retry-After 5)", filter, err)
+		}
 	}
 	if snap, page := up.calls(); snap != 1 || page != 0 {
 		t.Errorf("ran %d snapshot and %d per-asset scans, want 1 and 0", snap, page)
@@ -252,14 +253,24 @@ func TestPoolsSnapshot_UnavailableFallsBackToPerAssetScan(t *testing.T) {
 			c.mu.Unlock()
 		},
 	}
+	type unavailable struct {
+		setup  func(up *orderedPoolsReader, c *CachedMarketsReader)
+		filter timescale.PoolsFilter
+	}
+	runs := map[string]unavailable{}
 	for name, setup := range cases {
+		for i, filter := range snapshotFallbackFilters() {
+			runs[fmt.Sprintf("%s/%d", name, i)] = unavailable{setup, filter}
+		}
+	}
+	for name, run := range runs {
 		t.Run(name, func(t *testing.T) {
 			up := newOrderedPoolsReader()
 			c := NewCachedMarketsReader(up, time.Minute)
-			setup(up, c)
+			run.setup(up, c)
 			snapBefore, _ := up.calls()
 			ctx, rep := withReadReport(context.Background())
-			filter := timescale.PoolsFilter{Sources: DexSourceNames(), Asset: "native"}
+			filter := run.filter
 			got, next, _, stale, err := c.AllPoolsStale(ctx, filter, "", 2, order)
 			if err != nil {
 				t.Fatalf("asset page failed with the snapshot unavailable: %v", err)
@@ -270,6 +281,71 @@ func TestPoolsSnapshot_UnavailableFallsBackToPerAssetScan(t *testing.T) {
 			}
 			if snap, page := up.calls(); page != 1 || snap-snapBefore > 1 {
 				t.Errorf("ran %d snapshot and %d per-asset scans, want at most 1 snapshot attempt and 1 per-asset scan", snap-snapBefore, page)
+			}
+		})
+	}
+}
+
+// snapshotFallbackFilters is one filter of each kind the snapshot serves.
+func snapshotFallbackFilters() []timescale.PoolsFilter {
+	src := DexSourceNames()
+	return []timescale.PoolsFilter{
+		{Sources: src, Asset: "native"},
+		{Sources: src, Base: snapAQUA},
+		{Sources: src, Quote: snapUSDC},
+		{Sources: src, Base: snapUSDC, Quote: "native"},
+	}
+}
+
+// A page's own entry is refreshed only by fallbacks, so by the next one it can be hours old: the page then serves the refused
+// snapshot, which is newer, and the one after serves the refreshed entry.
+func TestPoolsSnapshot_FallbackNeverServesOlderThanTheSnapshot(t *testing.T) {
+	order := timescale.MarketsOrderVolume24hDesc
+	for i, filter := range snapshotFallbackFilters() {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			ctx := context.Background()
+			c := NewCachedMarketsReader(newOrderedPoolsReader(), time.Minute)
+			if _, _, err := c.AllPools(ctx, timescale.PoolsFilter{Sources: DexSourceNames()}, "", 1, order); err != nil {
+				t.Fatal(err)
+			}
+			snapKey := poolsSnapshotKey(DexSourceNames(), order)
+			refuse := func(snapAge, pageAge time.Duration) time.Time {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				for key, e := range c.entries {
+					if key != snapKey {
+						e.at = c.now().Add(-pageAge)
+					}
+				}
+				c.entries[snapKey].at, c.entries[snapKey].refreshFailed = c.now().Add(-snapAge), true
+				return c.entries[snapKey].at
+			}
+			refuse(time.Hour, 0)
+			want, wantNext, _, _, err := c.AllPoolsStale(ctx, filter, "", 2, order)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			snapAt := refuse(2*time.Minute, 6*time.Hour)
+			got, next, at, _, err := c.AllPoolsStale(ctx, filter, "", 2, order)
+			if err != nil || at.Before(snapAt) || !reflect.DeepEqual(got, want) || next != wantNext {
+				t.Fatalf("fallback served %+v next %q as of %v (err %v), want %+v next %q no older than the snapshot's %v", got, next, at, err, want, wantNext, snapAt)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				c.mu.Lock()
+				refreshed := true
+				for key, e := range c.entries {
+					refreshed = refreshed && (key == snapKey || c.now().Sub(e.at) < time.Minute)
+				}
+				c.mu.Unlock()
+				if refreshed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the fallback did not refresh the page's own entry")
+				}
+				time.Sleep(time.Millisecond)
 			}
 		})
 	}
