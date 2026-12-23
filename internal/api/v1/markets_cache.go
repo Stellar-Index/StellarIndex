@@ -314,10 +314,10 @@ func (c *CachedMarketsReader) AllPoolsStale(ctx context.Context, filter timescal
 		return rows, next, time.Time{}, false, err
 	}
 	if poolsSnapshotServes(filter, cursor, limit, order) {
-		if filter.Asset == "" {
+		if filter.Asset == "" && filter.Base == "" && filter.Quote == "" {
 			return c.poolsFromSnapshot(ctx, filter, limit, order)
 		}
-		rows, next, at, stale, err := c.assetPoolsFromSnapshot(ctx, filter, limit, order)
+		rows, next, at, stale, err := c.filteredPoolsFromSnapshot(ctx, filter, limit, order)
 		if !errors.Is(err, errPoolsSnapshotUnavailable) {
 			return rows, next, at, stale, err
 		}
