@@ -106,6 +106,9 @@ case "$sql" in
       exec sleep "$OPT_BLOCK"
     fi
     ;;
+  *"FROM system.merges"*)
+    # MERGE_LEFT: a merge outlives its client until merges are stopped.
+    if [ -n "${MERGE_LEFT:-}" ] && ! grep -q 'SYSTEM STOP MERGES' "$CH_LOG"; then echo 1; else echo 0; fi ;;
   *"SELECT sum(rows) FROM system.parts"*)
     if [ -n "${AFTER_FAIL:-}" ]; then
       echo "Code: 210. DB::NetException: Connection refused." >&2
@@ -242,7 +245,18 @@ else
 fi
 
 # ── 4. OPTIMIZE itself fails ──────────────────────────────────────────
+run optimize_left ENUM_PARTS=$'0000000002\n' OPT_FAIL=1 MERGE_LEFT=1 -- operations
+if [ "$RC" -ne 0 ] && [ "$(grep -c 'SYSTEM ST[A-Z]* MERGES' "$TMP/stmt.optimize_left.log")" -eq 2 ]; then
+  ok "a failed client whose merge still runs ⇒ the merge is cancelled, then merges go back on"
+else
+  bad "a failed client whose merge still runs ⇒ rc=$RC, merges not stopped and started once"
+fi
 run optimize_fail ENUM_PARTS=$'0000000002\n' OPT_FAIL=1 -- operations
+if grep -q 'SYSTEM ST[A-Z]* MERGES' "$TMP/stmt.optimize_fail.log"; then
+  bad "OPTIMIZE refused with nothing running ⇒ merges were switched, undoing an operator's stop"
+else
+  ok "OPTIMIZE refused with nothing running ⇒ merges are left as they were"
+fi
 if [ "$RC" -ne 0 ]; then
   ok "OPTIMIZE failure ⇒ non-zero exit"
 else
@@ -317,6 +331,58 @@ if [ "$RC" -ne 0 ] && grep -q 'ABORT: hot-partition query FAILED' "$LOG"; then
 else
   bad "hot-partition query failure ⇒ rc=$RC; did not abort"
   sed 's/^/       /' "$LOG"
+fi
+
+# ── 5a''. named partition merges that partition and no other ──
+run only_one ENUM_PARTS=$'5\n54\n154\n' -- operations:54
+if [ "$RC" -eq 0 ] && [ "$(grep -c 'OPTIMIZE TABLE' "$LOG_STMT")" -eq 1 ] && grep -q "PARTITION '54' FINAL" "$LOG_STMT"; then
+  ok "named partition ⇒ exactly that partition is merged"
+else
+  bad "named partition ⇒ rc=$RC; wrong set of partitions merged"
+  sed 's/^/       /' "$LOG_STMT"
+fi
+run only_absent ENUM_PARTS=$'5\n154\n' -- operations:54
+if [ "$RC" -ne 0 ] && grep -q 'named partition 54 is not an active partition' "$LOG"; then
+  no_optimize only_absent "absent named partition"
+else
+  bad "absent named partition ⇒ rc=$RC; did not abort"
+fi
+run only_garbage ENUM_PARTS=$'54\n' -- operations:5.
+if [ "$RC" -eq 2 ]; then
+  no_optimize only_garbage "non-numeric named partition"
+else
+  bad "non-numeric named partition ⇒ rc=$RC, want 2"
+fi
+run only_empty ENUM_PARTS=$'5\n54\n' -- operations:
+if [ "$RC" -eq 2 ]; then
+  no_optimize only_empty "empty named partition"
+else
+  bad "empty named partition ⇒ rc=$RC, want 2"
+fi
+run only_hot ENUM_PARTS=$'5\n54\n' HOT_PARTS=54 -- operations:54
+if [ "$RC" -eq 1 ] && grep -q 'named partition 54 not merged' "$LOG"; then
+  no_optimize only_hot "hot named partition"
+else
+  bad "hot named partition ⇒ rc=$RC; reported as success"
+fi
+run lec_whole ENUM_PARTS=$'5\n54\n' -- ledger_entry_changes
+if [ "$RC" -eq 2 ]; then
+  no_optimize lec_whole "ledger_entry_changes without a partition"
+else
+  bad "ledger_entry_changes without a partition ⇒ rc=$RC, want 2"
+fi
+run only_max0 ENUM_PARTS=$'54\n' -- operations:54 0
+if [ "$RC" -eq 1 ]; then
+  no_optimize only_max0 "named partition with max_partitions 0"
+else
+  bad "named partition with max_partitions 0 ⇒ rc=$RC; reported as success"
+fi
+touch "$TMP/stop.only_stop"
+run only_stop ENUM_PARTS=$'54\n' -- operations:54
+if [ "$RC" -eq 1 ]; then
+  no_optimize only_stop "named partition with a STOP file"
+else
+  bad "named partition with a STOP file ⇒ rc=$RC; reported as success"
 fi
 
 # ── 5b. the duplicate probe is per partition, never a whole-table scan ──
@@ -528,6 +594,11 @@ if [ -n "$opt_pid" ] && ! kill -0 "$opt_pid" 2>/dev/null; then
 else
   bad "metrics sigterm run: clickhouse-client pid ${opt_pid:-?} outlived the driver"
   [ -n "$opt_pid" ] && kill -KILL "$opt_pid" 2>/dev/null
+fi
+if [ "$(grep -o 'SYSTEM ST[A-Z]* MERGES stellar.operations' "$TMP/stmt.metrics_sigterm.log" | tr '\n' ',')" = "SYSTEM STOP MERGES stellar.operations,SYSTEM START MERGES stellar.operations," ]; then
+  ok "metrics sigterm run: the server's merge is cancelled and merges are allowed again"
+else
+  bad "metrics sigterm run: merges were not stopped once and started again"
 fi
 if grep -qE '^stellarindex_lake_dedup_last_exit_ok\{table="operations"\} 0$' "$PROM_FILE" 2>/dev/null; then
   ok "metrics sigterm run: last_exit_ok=0"

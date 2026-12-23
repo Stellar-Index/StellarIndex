@@ -4,7 +4,8 @@
 # docs/operations/lake-dedup.md.
 #
 # WHY. The lake was ingested twice (a partial backfill, then a full one); copies
-# are value-identical (only ingested_at differs). RMT dedups ONLY when parts
+# are value-identical (only ingested_at differs), except in
+# ledger_entry_changes, whose copies can differ in content. RMT dedups ONLY when parts
 # merge, and old write-cold partitions (5-9 active parts) never attract
 # background merges, so ~34% of rows (~3 TiB of ~14 TiB) stay duplicated forever
 # without an explicit OPTIMIZE ... FINAL. Measured dup mass:
@@ -14,8 +15,9 @@
 #   operation_results  ~32% of 2.03 TiB   (~0.66 TiB)
 #   contract_events    ~28% of 772 GiB    (~0.21 TiB)
 #   ledgers            ~49% of 23.6 GiB   (small)
-#   ledger_entry_changes: ~1.4% of 6.17 TiB - EXCLUDED by default: rewriting
-#     6.17 TiB to reclaim ~90 GiB is poor ROI.
+#   ledger_entry_changes: concentrated in nine partitions. One named partition
+#     at a time, and refused unless `lake-slice-check.sh before` passed on the
+#     parts it holds now.
 #
 # SAFETY. OPTIMIZE ... FINAL is the engine's own merge, forced: it deletes only
 # RMT-duplicate rows (same ORDER BY key, keeps max ingested_at), is atomic per
@@ -26,12 +28,13 @@
 # below the heavy-job floor (HEAVY_MIN_DATA_KB).
 #
 # USAGE (on r1):
-#   ./lake-dedup-driver.sh <table> [max_partitions]
+#   ./lake-dedup-driver.sh <table>[:<partition>] [max_partitions]
 #   DRY_RUN=1 ./lake-dedup-driver.sh transactions 1    # plan only
 #   A re-run after a partial dedup still FINAL-counts each already-clean
 #   partition before reaching max_partitions candidates, and DRY_RUN=1 runs
 #   those counts too: run it through /usr/local/sbin/run-heavy-job.sh like the
 #   real run, and plan with "<table> 1" first.
+#   ./lake-dedup-driver.sh ledger_entry_changes:54      # just that partition
 #   touch /tmp/lake-dedup.stop                          # graceful stop
 #
 # Table order (biggest reclaim first): transactions, operations,
@@ -51,12 +54,24 @@
 # TEXTFILE_DIR=/dev/null opts out.
 set -uo pipefail
 
-T="${1:?usage: lake-dedup-driver.sh <table> [max_partitions]}"
+T="${1:?usage: lake-dedup-driver.sh <table>[:<partition>] [max_partitions]}"
+ONLY_PARTITION=""
+case "$T" in
+  *:*)
+    ONLY_PARTITION="${T#*:}"; T="${T%%:*}"
+    case "$ONLY_PARTITION" in
+      ''|*[!0-9]*) echo "lake-dedup-driver: refusing partition '$ONLY_PARTITION' — not a non-negative integer" >&2; exit 2 ;;
+    esac ;;
+esac
 # $T is spliced into SQL and into the log path below: accept only the lake tables named above.
 case "$T" in
   transactions|operations|operation_results|contract_events|ledgers|ledger_entry_changes) ;;
   *) echo "lake-dedup-driver: refusing table '$T' — not one of the lake tables this driver dedups" >&2; exit 2 ;;
 esac
+if [ "$T" = ledger_entry_changes ] && [ -z "$ONLY_PARTITION" ]; then
+  echo "lake-dedup-driver: $T needs a named partition ($T:<partition>): its copies can differ, see docs/operations/lake-dedup.md" >&2
+  exit 2
+fi
 MAXP="${2:-9999}"
 DRY_RUN="${DRY_RUN:-0}"
 # Both bound real OPTIMIZE work, so a value `[ -gt ]` or `= "1"` cannot read must refuse, not run unbounded.
@@ -70,6 +85,7 @@ esac
 CH="${CH:-clickhouse-client --port 9300}"
 OUT="${OUT:-/var/log/lake-dedup-${T}.log}"
 STOP="${STOP:-/tmp/lake-dedup.stop}"
+SLICE_CHECK="${SLICE_CHECK:-/usr/local/bin/lake-slice-check}"
 TEXTFILE_DIR="${TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}"
 METRICS_OUT="$TEXTFILE_DIR/lake_dedup_${T}.prom"
 MV_NO_TARGET_DIR=""; mv --version >/dev/null 2>&1 && MV_NO_TARGET_DIR=1
@@ -129,14 +145,47 @@ emit_metrics() {
   fi
 }
 
+# cancel_merge: the merge runs in the server and outlives its client, so an abort that only drops the client leaves
+# it filling the pool with no watchdog. Waits for the server to let go, then lets merges run again. Call it with
+# signals ignored: one that landed in between would leave the live table with merges off.
+in_server() {
+  $CH -q "
+    SELECT (SELECT count() FROM system.merges WHERE database='stellar' AND table='${T}' AND partition_id='${p}')
+         + (SELECT count() FROM system.processes WHERE query_id='${opt_qid}')" < /dev/null 2>>"$OUT"
+}
+cancel_merge() {
+  local left="" _ until=$((SECONDS + 120))
+  # The server answered and holds nothing: leave merges as they are, an operator may have stopped them on purpose.
+  if [ -n "${opt_returned:-}" ] && [ "$(in_server)" = 0 ]; then
+    log "partition=$p: no merge left running in the server; merges on stellar.${T} not touched"
+    return 0
+  fi
+  log "partition=$p: merges on stellar.${T} go off to cancel this one; if no 'merges are on again' line follows, run: SYSTEM START MERGES stellar.${T}"
+  $CH -q "SYSTEM STOP MERGES stellar.${T}" < /dev/null 2>>"$OUT"
+  while [ "$SECONDS" -lt "$until" ]; do
+    left=$(in_server)
+    [ "$left" = 0 ] && break
+    sleep 1
+  done
+  if [ "$left" = 0 ]; then log "partition=$p: no merge left running in the server"
+  else log "WARNING partition=$p: the merge may STILL BE RUNNING in the server — see docs/operations/runbooks/ops-job-stalled.md"; fi
+  for _ in 1 2 3 4 5; do
+    $CH -q "SYSTEM START MERGES stellar.${T}" < /dev/null 2>>"$OUT" && { log "merges are on again on stellar.${T}"; return 0; }
+    sleep 1
+  done
+  log "WARNING: merges on stellar.${T} are STILL STOPPED — run: SYSTEM START MERGES stellar.${T}"
+}
+
 # finish_metrics <rc>: stop the heartbeat ticker and any in-flight OPTIMIZE
 # client, then write the terminal state. The EXIT trap, so it also covers the
-# enumeration ABORT before `total` is known.
+# enumeration ABORT before `total` is known. opt_qid is set from before the
+# merge starts until it is known to have succeeded.
 finish_metrics() {
+  trap '' HUP INT TERM
   local rc="$1"
-  if [ -n "${opt_pid:-}" ]; then
-    kill "$opt_pid" 2>/dev/null
-    wait "$opt_pid" 2>/dev/null
+  if [ -n "${opt_qid:-}" ]; then
+    if [ -n "${opt_pid:-}" ]; then kill "$opt_pid" 2>/dev/null; wait "$opt_pid" 2>/dev/null; fi
+    cancel_merge
   fi
   if [ -n "${hb_pid:-}" ]; then
     kill "$hb_pid" 2>/dev/null
@@ -147,7 +196,7 @@ finish_metrics() {
 }
 # On a signal the EXIT trap alone sees the last command's status (often 0), so
 # each signal exits 128+signo explicitly and reads as a failure.
-on_signal() { log "ABORT: received SIG$1 — stopping"; exit "$2"; }
+on_signal() { trap '' HUP INT TERM; log "ABORT: received SIG$1 — stopping"; exit "$2"; }
 trap 'finish_metrics "$?"' EXIT
 trap 'on_signal HUP 129' HUP
 trap 'on_signal INT 130' INT
@@ -177,7 +226,7 @@ require_number() {
   esac
 }
 
-log "=== lake-dedup start table=$T max_partitions=$MAXP dry_run=$DRY_RUN ==="
+log "=== lake-dedup start table=$T partition=${ONLY_PARTITION:-all} max_partitions=$MAXP dry_run=$DRY_RUN ==="
 
 # Active partitions come from part metadata, never a table scan. Oldest first:
 # coldest data, and failures surface before the big recent partitions.
@@ -189,6 +238,14 @@ enum_rc=$?
 if [ "$enum_rc" -ne 0 ]; then
   log "ABORT: partition-enumeration query FAILED rc=$enum_rc — NOT reporting success on an unknown partition list"
   exit 1
+fi
+
+if [ -n "$ONLY_PARTITION" ]; then
+  # A named partition that is absent is an operator mistake, never a quiet success.
+  PARTS=$(printf '%s\n' "$PARTS" | grep -x -- "$ONLY_PARTITION") || {
+    log "ABORT: named partition $ONLY_PARTITION is not an active partition of $T"
+    exit 1
+  }
 fi
 
 # A legitimate zero (query succeeded, no partitions) is logged here; a failed
@@ -228,12 +285,21 @@ fi
 
 n=0
 for p in $PARTS; do
+  if [ -n "$ONLY_PARTITION" ] && [ -f "$STOP" ]; then
+    log "ABORT: named partition $p not merged — STOP file present"
+    exit 1
+  fi
   [ -f "$STOP" ] && { log "STOP file present — exiting cleanly after $n partitions"; break; }
-  [ "$n" -ge "$MAXP" ] && { log "max_partitions reached"; break; }
+  if [ "$n" -ge "$MAXP" ]; then
+    log "max_partitions reached"
+    [ -z "$ONLY_PARTITION" ] || { log "ABORT: named partition $p not merged"; exit 1; }
+    break
+  fi
   hot=0
   for h in $HOT; do [ "$h" = "$p" ] && hot=1; done
   if [ "$hot" -eq 1 ]; then
     log "skip partition=$p hot (a part was written in the last hour)"
+    [ -z "$ONLY_PARTITION" ] || { log "ABORT: named partition $p not merged"; exit 1; }
     continue
   fi
 
@@ -284,18 +350,28 @@ for p in $PARTS; do
     continue
   fi
 
+  # Last thing before the merge: a load that landed since the check would have its rows win unproved.
+  if [ "$T" = ledger_entry_changes ] && ! CH="$CH" "$SLICE_CHECK" ready "$p" < /dev/null 2>&1 | tee -a "$OUT"; then
+    log "ABORT partition=$p: no passing lake-slice-check for the parts it holds now — not merged"
+    exit 1
+  fi
+
   t0=$(date +%s)
   # Backgrounded and waited on so a signal is handled now, not after a merge that
-  # can run up to --receive_timeout.
-  $CH --receive_timeout 7200 -q "OPTIMIZE TABLE stellar.${T} PARTITION '${p}' FINAL SETTINGS optimize_throw_if_noop = 1" < /dev/null 2>>"$OUT" &
+  # can run up to --receive_timeout: the server is silent while it merges, and the
+  # largest partitions take about two hours.
+  opt_returned=""
+  opt_qid="lake-dedup-${T}-${p}-$$-$t0"
+  $CH --receive_timeout 28800 --query_id "$opt_qid" -q "OPTIMIZE TABLE stellar.${T} PARTITION '${p}' FINAL SETTINGS optimize_throw_if_noop = 1" < /dev/null 2>>"$OUT" &
   opt_pid=$!
   wait "$opt_pid"
   rc=$?
-  opt_pid=""
+  opt_pid=""; opt_returned=1
   if [ "$rc" -ne 0 ]; then
     log "ABORT partition=$p: OPTIMIZE FAILED rc=$rc — see $OUT for clickhouse-client's stderr"
     exit 1
   fi
+  opt_qid=""
   rows_after=$($CH -q "
     SELECT sum(rows) FROM system.parts
     WHERE database='stellar' AND table='${T}' AND active AND partition='${p}'" < /dev/null)
