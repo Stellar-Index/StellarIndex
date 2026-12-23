@@ -31,6 +31,7 @@ A NAV feed never carries a quote that is not its reserve asset, and a suffixed f
 - Every `switch asset.Type` ladder gains a variant; the closed allow-list keeps it small.
 - The verified-currency catalogue stays hand-curated; this ADR does not populate it.
 - `/v1/assets` `asset_class` and explorer views gain an `rwa` value.
+- The Decision names savUSD as a fiat-reserve feed. Its reserve is avUSD, so under that same rule the registry quotes the bare feed in `crypto:avUSD`.
 
 ## Evidence
 
