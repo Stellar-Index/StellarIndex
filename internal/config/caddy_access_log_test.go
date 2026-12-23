@@ -622,3 +622,14 @@ func TestHostCaddyfileForwardsTheCloudflareClient(t *testing.T) {
 		t.Errorf("%d of %d upstreams forward {client_ip}", n, sites)
 	}
 }
+
+// Behind Cloudflare a sign-in would store the visitor's country from this header; the privacy page says we hold none.
+func TestCaddyfilesDropTheCountryHeader(t *testing.T) {
+	for _, path := range []string{hostCaddyfile, filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node", "templates", "Caddyfile.j2")} {
+		src := readCaddyfile(t, path)
+		forwards, drops := strings.Count(src, "header_up X-Forwarded-For {client_ip}"), strings.Count(src, "header_up -CF-IPCountry")
+		if forwards == 0 || drops != forwards {
+			t.Errorf("%s: %d of %d upstreams drop CF-IPCountry", path, drops, forwards)
+		}
+	}
+}

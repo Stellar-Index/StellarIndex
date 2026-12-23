@@ -110,6 +110,7 @@ api.testnet.stellarindex.io {
 	reverse_proxy 192.168.122.10:3000 {
 		flush_interval -1
 		header_up X-Forwarded-For {client_ip}
+		header_up -CF-IPCountry
 	}
 }
 
@@ -121,6 +122,7 @@ api.futurenet.stellarindex.io {
 	reverse_proxy 192.168.122.20:3000 {
 		flush_interval -1
 		header_up X-Forwarded-For {client_ip}
+		header_up -CF-IPCountry
 	}
 }
 
