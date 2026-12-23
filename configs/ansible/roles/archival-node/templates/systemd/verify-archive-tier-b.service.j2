@@ -19,6 +19,10 @@ Description=Stellar Index — verify-archive Tier B (nightly checkpoint anchor)
 Documentation=https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/archival-node-bringup.md
 After=network-online.target
 Wants=network-online.target
+# One retry per night (see Restart= below); a second failure leaves the unit failed. A manual
+# start after that needs `systemctl reset-failed` first.
+StartLimitIntervalSec=20h
+StartLimitBurst=2
 
 [Service]
 # Type=notify + WatchdogSec: the binary signals READY=1 at start, then
@@ -27,6 +31,10 @@ Wants=network-online.target
 Type=notify
 NotifyAccess=main
 WatchdogSec=1h
+# The hourly archive fill can pass over an object it failed to list or copy and take it on its
+# next run, so a walk in between meets a hole that heals itself. Retry after one more fill.
+Restart=on-failure
+RestartSec=65min
 
 # Defaults. Values from EnvironmentFile= override Environment= wherever
 # either sits (systemd.exec(5)), so the operator's file below wins.

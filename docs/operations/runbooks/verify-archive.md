@@ -72,6 +72,7 @@ journalctl -u archive-completeness.service --since "yesterday" --no-pager | tail
    # To reproduce the scheduled unit's incremental window instead, add:
    #   -state-file /var/lib/stellarindex/verify-archive-state.json -from-last-verified
    ```
+   (The unit has already retried once, 65 min after the first failure, so a gap the hourly fill heals by itself does not reach this step. Before starting the unit by hand: `systemctl reset-failed <unit>`.)
 2. `is missing`: backfill from the fallback chain (no `-config` flag; `-to` and `-write` REQUIRED, else dry run), then re-run verify-archive:
    ```sh
    # head = current network tip ledger (e.g. from /v1/diagnostics/cursors)
