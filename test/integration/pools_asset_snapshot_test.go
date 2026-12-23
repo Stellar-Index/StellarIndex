@@ -25,9 +25,9 @@ func (r *countingMarketsAdapter) AllPools(ctx context.Context, filter timescale.
 	return r.apiMarketsAdapter.AllPools(ctx, filter, cursor, limit, order)
 }
 
-// TestPoolsAssetPagesFromSnapshotMatchFilteredQuery: a /v1/pools?asset= first page cut in memory from the DEX-wide snapshot holds
-// exactly the rows, order (ties included), fields and next cursor of the store's asset-filtered query, for every XLM alias form and
-// for an asset with no pools.
+// TestPoolsAssetPagesFromSnapshotMatchFilteredQuery: a /v1/pools first page filtered by asset, base, quote or base+quote and cut in
+// memory from the DEX-wide snapshot holds exactly the rows, order (ties included), fields and next cursor of the store's filtered
+// query, for every XLM alias form, both orientations of a pair and an asset with no pools.
 func TestPoolsAssetPagesFromSnapshotMatchFilteredQuery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -71,49 +71,66 @@ func TestPoolsAssetPagesFromSnapshotMatchFilteredQuery(t *testing.T) {
 	order := timescale.MarketsOrderVolume24hDesc
 	sources := v1.DexSourceNames()
 	served := map[string]int{}
-	for _, asset := range []string{"native", xlmSAC, "crypto:XLM", usdc, aqua, zero} {
+	assets := []string{"native", xlmSAC, "crypto:XLM", usdc, aqua, zero}
+	var filters []timescale.PoolsFilter
+	for _, a := range assets {
+		filters = append(filters, timescale.PoolsFilter{Sources: sources, Asset: a},
+			timescale.PoolsFilter{Sources: sources, Base: a}, timescale.PoolsFilter{Sources: sources, Quote: a})
+		for _, b := range assets {
+			filters = append(filters, timescale.PoolsFilter{Sources: sources, Base: a, Quote: b})
+		}
+	}
+	for _, filter := range filters {
 		for _, limit := range []int{1, 2, 3, 100} {
-			filter := timescale.PoolsFilter{Sources: sources, Asset: asset}
 			want, wantNext, err := direct.AllPools(ctx, filter, "", limit, order)
 			if err != nil {
-				t.Fatalf("asset=%s limit=%d: filtered query: %v", asset, limit, err)
+				t.Fatalf("filter=%+v limit=%d: filtered query: %v", filter, limit, err)
 			}
 			got, gotNext, err := cache.AllPools(ctx, filter, "", limit, order)
 			if err != nil {
-				t.Fatalf("asset=%s limit=%d: snapshot: %v", asset, limit, err)
+				t.Fatalf("filter=%+v limit=%d: snapshot: %v", filter, limit, err)
 			}
 			if !reflect.DeepEqual(got, want) || gotNext != wantNext {
-				t.Errorf("asset=%s limit=%d:\n snapshot %+v next %q\n filtered %+v next %q", asset, limit, got, gotNext, want, wantNext)
+				t.Errorf("filter=%+v limit=%d:\n snapshot %+v next %q\n filtered %+v next %q", filter, limit, got, gotNext, want, wantNext)
 			}
 			if limit == 100 {
-				served[asset] = len(got)
+				served[filter.Asset+"|"+filter.Base+"|"+filter.Quote] = len(got)
 			}
 		}
 	}
-	for asset, n := range map[string]int{"native": 6, xlmSAC: 6, "crypto:XLM": 6, usdc: 4, aqua: 4, zero: 0} {
-		if served[asset] != n {
-			t.Errorf("asset=%s: %d pools, want %d (fixture)", asset, served[asset], n)
+	for key, n := range map[string]int{
+		"native||": 6, xlmSAC + "||": 6, "crypto:XLM||": 6, usdc + "||": 4, aqua + "||": 4, zero + "||": 0,
+		"|native|" + usdc: 3, "|" + usdc + "|" + xlmSAC: 3, "||" + usdc: 4, "|" + usdc + "|": 0, "|" + zero + "|native": 0,
+	} {
+		if served[key] != n {
+			t.Errorf("asset|base|quote=%s: %d pools, want %d (fixture)", key, served[key], n)
 		}
 	}
 	if n := up.scans.Load(); n != 1 {
-		t.Errorf("store listing scans = %d, want 1 snapshot for every asset page", n)
+		t.Errorf("store listing scans = %d, want 1 snapshot for every filtered page", n)
 	}
 
-	// Page 2, read through the per-asset cursor path with the snapshot's page-1 cursor, continues it with no gap or repeat.
-	filter := timescale.PoolsFilter{Sources: sources, Asset: "native"}
-	all, _, err := direct.AllPools(ctx, filter, "", 100, order)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, next, err := cache.AllPools(ctx, filter, "", 2, order)
-	if err != nil || next == "" {
-		t.Fatalf("page 1: next %q err %v, want a cursor", next, err)
-	}
-	second, _, err := cache.AllPools(ctx, filter, next, 100, order)
-	if err != nil {
-		t.Fatalf("page 2: %v", err)
-	}
-	if got := append(first, second...); !reflect.DeepEqual(got, all) {
-		t.Errorf("page 1 + page 2 =\n %+v\nwant the one-page listing\n %+v", got, all)
+	// Page 2, read through the per-key cursor path with the snapshot's page-1 cursor, continues it with no gap or repeat.
+	for _, filter := range []timescale.PoolsFilter{
+		{Sources: sources, Asset: "native"},
+		{Sources: sources, Quote: usdc},
+		{Sources: sources, Base: "crypto:XLM"},
+		{Sources: sources, Base: usdc, Quote: "native"},
+	} {
+		all, _, err := direct.AllPools(ctx, filter, "", 100, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, next, err := cache.AllPools(ctx, filter, "", 2, order)
+		if err != nil || next == "" {
+			t.Fatalf("filter=%+v page 1: next %q err %v, want a cursor", filter, next, err)
+		}
+		second, _, err := cache.AllPools(ctx, filter, next, 100, order)
+		if err != nil {
+			t.Fatalf("filter=%+v page 2: %v", filter, err)
+		}
+		if got := append(first, second...); !reflect.DeepEqual(got, all) {
+			t.Errorf("filter=%+v page 1 + page 2 =\n %+v\nwant the one-page listing\n %+v", filter, got, all)
+		}
 	}
 }
