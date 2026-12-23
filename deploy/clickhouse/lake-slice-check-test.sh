@@ -43,6 +43,11 @@ load 7 '2026-06-01 00:00:00' "'e'" 7;  load 7 '2026-07-01 00:00:00' "'e'" 7
 load 8 '2026-06-01 00:00:00' "'a'" 7;  load 8 '2026-06-01 00:00:00' "'b'" 7
 load 9 '2026-06-01 00:00:00' "'e'" 7;  load 9 '2026-07-01 00:00:00' "'e'" 7 1 "''"
 load 10 '2026-06-01 00:00:00' "'e'" 0; load 10 '2026-07-01 00:00:00' "'e'" 7
+# 21: the newest copy filled in owner, asset and balance. 22: it names a different owner.
+load 21 '2026-06-01 00:00:00' "'e'" 7 1 "''"
+q "ALTER TABLE stellar.ledger_entry_changes UPDATE asset = '', balance = 0 WHERE intDiv(ledger_seq, 1000000) = 21 SETTINGS mutations_sync = 2"
+load 21 '2026-07-01 00:00:00' "'e'" 7
+load 22 '2026-06-01 00:00:00' "'e'" 7; load 22 '2026-07-01 00:00:00' "'e'" 7 1 "'H'"
 load 17 '2026-06-01 00:00:00' "'e'" 7; load 17 '2026-07-01 00:00:00' "'e'" 0
 
 row() { # <partition> <month> <change_index> <key_xdr> [entry_xdr]
@@ -92,10 +97,20 @@ printf '#!/bin/sh\ncase "$*" in *">= 12000000 "*) "%s/ch" --query "INSERT INTO s
 CH="$TMP/ch-load" DIR="$TMP/state" STEP=250000 bash deploy/clickhouse/lake-slice-check.sh before 12 > "$TMP/out" 2>&1
 want "a load during the check is refused" 1 'changed while it was being checked' $? "$TMP/out"
 
+# 24 is merged after its first chunk was read: that record mixes copies from before with rows from after.
+load 24 '2026-06-01 00:00:00' "'e'" 7; load 24 '2026-07-01 00:00:00' "'e'" 7
+printf '#!/bin/sh\ncase "$*" in *">= 24250000 "*) "%s/ch" --query "OPTIMIZE TABLE stellar.ledger_entry_changes PARTITION 24 FINAL" </dev/null ;; esac\nexec "%s/ch" "$@"\n' "$TMP" "$TMP" > "$TMP/ch-merge"; chmod +x "$TMP/ch-merge"
+CH="$TMP/ch-merge" DIR="$TMP/state" STEP=250000 bash deploy/clickhouse/lake-slice-check.sh before 24 > "$TMP/out" 2>&1
+want "a merge during the check is refused" 1 'changed while it was being checked' $? "$TMP/out"
+check before 24; want "and its record is not offered as a prediction" 1 'so it proves nothing' $? "$TMP/out"
+check after 24; want "and after does not accept it" 1 'NOTHING PROVED' $? "$TMP/out"
+
 check before 5; want "identical copies pass" 0 'rows=2000 keys=1000 single_copy=0 copies_differ=0' $? "$TMP/out"
 check before 6; want "different copies are refused" 3 'copies_differ=1000 ambiguous=0 lost=1000' $? "$TMP/out"
 check before 8; want "a tie on the newest load is ambiguous" 3 'ambiguous=1000' $? "$TMP/out"
 check before 9; want "a newest copy without its owner is refused" 3 'lost=1000' $? "$TMP/out"
+check before 21; want "a newest copy that gained its owner passes" 0 'copies_differ=1000 ambiguous=0 lost=0 kept_twice=0' $? "$TMP/out"
+check before 22; want "a newest copy with another owner is refused" 3 'lost=1000' $? "$TMP/out"
 check before 10; want "a newest copy that gained its position passes" 0 'copies_differ=1000 ambiguous=0 lost=0' $? "$TMP/out"
 check before 17; want "ledgers that lose their positions are refused" 3 'lost=1000' $? "$TMP/out"
 check before 18; want "one row that kept its position does not hide the ones that lost it" 3 'ambiguous=0 lost=2' $? "$TMP/out"
@@ -122,6 +137,8 @@ check before 7; want "a third copy is counted" 0 'rows=3000 keys=1000' $? "$TMP/
 load 7 '2026-09-01 00:00:00' "'x'" 0
 check before 7; want "a record older than the partition is refused" 1 'STALE: partition 7' $? "$TMP/out"
 
+export SLICE_CHECK="$TMP/slice-check"
+printf '#!/bin/sh\nDIR="%s/state" STEP=250000 exec bash "%s/deploy/clickhouse/lake-slice-check.sh" "$@"\n' "$TMP" "$PWD" > "$SLICE_CHECK"; chmod +x "$SLICE_CHECK"
 drive() { # <only-partition>
   mkdir -p "$TMP/bin"; printf '#!/bin/sh\nprintf "Avail\\n9000000000000\\n"\n' > "$TMP/bin/df"; chmod +x "$TMP/bin/df"
   PATH="$TMP/bin:$PATH" CH="$TMP/ch" OUT="$TMP/driver.log" STOP="$TMP/stop" TEXTFILE_DIR=/dev/null \
@@ -137,10 +154,22 @@ check after 5; want "the predicted rows remain" 0 'PASS: exactly the predicted r
 
 drive_cold 5; want "a partition with no duplicates is left as it is" 0 'skip partition=5 dup_rows=0' $? "$TMP/out"
 check before 5; want "the prediction is not replaced after the merge" 1 'STALE: partition 5' $? "$TMP/out"
-drive_cold 6; want "a partition with differing copies is merged" 0 'partition=6 rc=0 rows_before=2000 rows_after=1000' $? "$TMP/out"
+rows() { q "SELECT count() FROM stellar.ledger_entry_changes WHERE intDiv(ledger_seq, 1000000) = $1" > "$TMP/out"; }
+drive_cold 6; want "a partition that before refused is not merged" 1 'REFUSED: the newest copies' $? "$TMP/out"
+rows 6; want "and keeps its copies" 0 '^2000$' $? "$TMP/out"
+drive_cold 14; want "nor one with a single lost change" 1 'ABORT partition=14: no passing' $? "$TMP/out"
+drive_cold 7; want "nor one that changed since it was checked" 1 'STALE: partition 7' $? "$TMP/out"
+load 23 '2026-06-01 00:00:00' "'e'" 7; load 23 '2026-07-01 00:00:00' "'e'" 7
+drive_cold 23; want "nor one that was never checked" 1 'no complete before record' $? "$TMP/out"
+check before 23; want "(23 passes its check)" 0 'PASS' $? "$TMP/out"
+# A load that lands during the driver's own duplicate count.
+printf '#!/bin/sh\ncase "$*" in *" FINAL WHERE"*) "%s/ch" --query "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash) VALUES (23999999, 0)" </dev/null ;; esac\nexec "%s/ch" "$@"\n' "$TMP" "$TMP" > "$TMP/ch-late"; chmod +x "$TMP/ch-late"
+PATH="$TMP/bin:$PATH" CH="$TMP/ch-late" OUT="$TMP/driver.log" STOP="$TMP/stop" TEXTFILE_DIR=/dev/null bash "$TMP/driver-cold.sh" ledger_entry_changes:23 > "$TMP/out" 2>&1
+want "a load during the driver's count stops the merge" 1 'STALE: partition 23' $? "$TMP/out"
+rows 23; want "and every copy is still there" 0 '^2001$' $? "$TMP/out"
+q "OPTIMIZE TABLE stellar.ledger_entry_changes PARTITION '6' FINAL"
 check after 6; want "a merge that before refused is never reported as a pass" 3 'REFUSED: exactly the predicted rows remain' $? "$TMP/out"
-q "SELECT count() FROM stellar.ledger_entry_changes WHERE intDiv(ledger_seq, 1000000) = 7" > "$TMP/out"
-want "an unnamed partition keeps its copies" 0 '^4000$' $? "$TMP/out"
+rows 7; want "an unnamed partition keeps its copies" 0 '^4000$' $? "$TMP/out"
 
 q "ALTER TABLE stellar.ledger_entry_changes UPDATE entry_xdr = 'z' WHERE ledger_seq = 6000997 SETTINGS mutations_sync = 2"
 check after 6; want "a changed survivor fails" 1 'not the ones predicted' $? "$TMP/out"
@@ -157,6 +186,7 @@ for m in 06 07; do
   q "INSERT INTO stellar.ledger_entry_changes (ledger_seq, tx_hash, change_index, entry_xdr, ingested_at)
      SELECT 20000000 + intDiv(number, 10), 'x', number % 10, toString(cityHash64(number)), '2026-$m-01 00:00:00' FROM numbers(6000000)"
 done
+check before 20; want "(20 passes its check)" 0 'PASS' $? "$TMP/out"
 PATH="$TMP/bin:$PATH" CH="$TMP/ch" OUT="$TMP/driver.log" STOP="$TMP/stop" TEXTFILE_DIR=/dev/null \
   bash "$TMP/driver-cold.sh" ledger_entry_changes:20 > "$TMP/out" 2>&1 & driver=$!
 merges() { q "SELECT count() FROM system.merges WHERE table = 'ledger_entry_changes' AND partition_id = '20'"; }

@@ -106,7 +106,9 @@ case "$sql" in
       exec sleep "$OPT_BLOCK"
     fi
     ;;
-  *"FROM system.merges"*) echo 0 ;;
+  *"FROM system.merges"*)
+    # MERGE_LEFT: a merge outlives its client until merges are stopped.
+    if [ -n "${MERGE_LEFT:-}" ] && ! grep -q 'SYSTEM STOP MERGES' "$CH_LOG"; then echo 1; else echo 0; fi ;;
   *"SELECT sum(rows) FROM system.parts"*)
     if [ -n "${AFTER_FAIL:-}" ]; then
       echo "Code: 210. DB::NetException: Connection refused." >&2
@@ -243,7 +245,18 @@ else
 fi
 
 # ── 4. OPTIMIZE itself fails ──────────────────────────────────────────
+run optimize_left ENUM_PARTS=$'0000000002\n' OPT_FAIL=1 MERGE_LEFT=1 -- operations
+if [ "$RC" -ne 0 ] && [ "$(grep -c 'SYSTEM ST[A-Z]* MERGES' "$TMP/stmt.optimize_left.log")" -eq 2 ]; then
+  ok "a failed client whose merge still runs ⇒ the merge is cancelled, then merges go back on"
+else
+  bad "a failed client whose merge still runs ⇒ rc=$RC, merges not stopped and started once"
+fi
 run optimize_fail ENUM_PARTS=$'0000000002\n' OPT_FAIL=1 -- operations
+if grep -q 'SYSTEM ST[A-Z]* MERGES' "$TMP/stmt.optimize_fail.log"; then
+  bad "OPTIMIZE refused with nothing running ⇒ merges were switched, undoing an operator's stop"
+else
+  ok "OPTIMIZE refused with nothing running ⇒ merges are left as they were"
+fi
 if [ "$RC" -ne 0 ]; then
   ok "OPTIMIZE failure ⇒ non-zero exit"
 else

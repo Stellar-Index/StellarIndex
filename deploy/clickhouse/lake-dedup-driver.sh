@@ -16,7 +16,8 @@
 #   contract_events    ~28% of 772 GiB    (~0.21 TiB)
 #   ledgers            ~49% of 23.6 GiB   (small)
 #   ledger_entry_changes: concentrated in nine partitions. One named partition
-#     at a time, and only behind a passing lake-slice-check.sh before.
+#     at a time, and refused unless `lake-slice-check.sh before` passed on the
+#     parts it holds now.
 #
 # SAFETY. OPTIMIZE ... FINAL is the engine's own merge, forced: it deletes only
 # RMT-duplicate rows (same ORDER BY key, keeps max ingested_at), is atomic per
@@ -84,6 +85,7 @@ esac
 CH="${CH:-clickhouse-client --port 9300}"
 OUT="${OUT:-/var/log/lake-dedup-${T}.log}"
 STOP="${STOP:-/tmp/lake-dedup.stop}"
+SLICE_CHECK="${SLICE_CHECK:-/usr/local/bin/lake-slice-check}"
 TEXTFILE_DIR="${TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}"
 METRICS_OUT="$TEXTFILE_DIR/lake_dedup_${T}.prom"
 MV_NO_TARGET_DIR=""; mv --version >/dev/null 2>&1 && MV_NO_TARGET_DIR=1
@@ -146,14 +148,22 @@ emit_metrics() {
 # cancel_merge: the merge runs in the server and outlives its client, so an abort that only drops the client leaves
 # it filling the pool with no watchdog. Waits for the server to let go, then lets merges run again. Call it with
 # signals ignored: one that landed in between would leave the live table with merges off.
+in_server() {
+  $CH -q "
+    SELECT (SELECT count() FROM system.merges WHERE database='stellar' AND table='${T}' AND partition_id='${p}')
+         + (SELECT count() FROM system.processes WHERE query_id='${opt_qid}')" < /dev/null 2>>"$OUT"
+}
 cancel_merge() {
   local left="" _ until=$((SECONDS + 120))
+  # The server answered and holds nothing: leave merges as they are, an operator may have stopped them on purpose.
+  if [ -n "${opt_returned:-}" ] && [ "$(in_server)" = 0 ]; then
+    log "partition=$p: no merge left running in the server; merges on stellar.${T} not touched"
+    return 0
+  fi
   log "partition=$p: merges on stellar.${T} go off to cancel this one; if no 'merges are on again' line follows, run: SYSTEM START MERGES stellar.${T}"
   $CH -q "SYSTEM STOP MERGES stellar.${T}" < /dev/null 2>>"$OUT"
   while [ "$SECONDS" -lt "$until" ]; do
-    left=$($CH -q "
-      SELECT (SELECT count() FROM system.merges WHERE database='stellar' AND table='${T}' AND partition_id='${p}')
-           + (SELECT count() FROM system.processes WHERE query_id='${opt_qid}')" < /dev/null 2>>"$OUT")
+    left=$(in_server)
     [ "$left" = 0 ] && break
     sleep 1
   done
@@ -340,16 +350,23 @@ for p in $PARTS; do
     continue
   fi
 
+  # Last thing before the merge: a load that landed since the check would have its rows win unproved.
+  if [ "$T" = ledger_entry_changes ] && ! CH="$CH" "$SLICE_CHECK" ready "$p" < /dev/null 2>&1 | tee -a "$OUT"; then
+    log "ABORT partition=$p: no passing lake-slice-check for the parts it holds now — not merged"
+    exit 1
+  fi
+
   t0=$(date +%s)
   # Backgrounded and waited on so a signal is handled now, not after a merge that
   # can run up to --receive_timeout: the server is silent while it merges, and the
   # largest partitions take about two hours.
+  opt_returned=""
   opt_qid="lake-dedup-${T}-${p}-$$-$t0"
   $CH --receive_timeout 28800 --query_id "$opt_qid" -q "OPTIMIZE TABLE stellar.${T} PARTITION '${p}' FINAL SETTINGS optimize_throw_if_noop = 1" < /dev/null 2>>"$OUT" &
   opt_pid=$!
   wait "$opt_pid"
   rc=$?
-  opt_pid=""
+  opt_pid=""; opt_returned=1
   if [ "$rc" -ne 0 ]; then
     log "ABORT partition=$p: OPTIMIZE FAILED rc=$rc — see $OUT for clickhouse-client's stderr"
     exit 1

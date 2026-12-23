@@ -68,17 +68,24 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
   Exit 3 is a refusal: `lost` counts changes the newest copies do not hold (or hold fewer times, or without an owner,
   asset, balance or `intra_ledger_seq`); `ambiguous` counts keys with two contents
   in the newest load. Re-derive those ledgers, or restore them from the raw archive, and check again.
+- The driver asks `lake-slice-check ready` right before it merges, and stops unless `before` passed on the parts the
+  partition holds at that moment. A skipped, refused or outdated check therefore cannot be merged.
+- A newest copy may fill in an owner, asset or balance the older one left blank. A different value is a loss.
+- Position 0 reads as "no position", so a ledger whose first change differs between loads is refused although nothing is
+  lost. If that ever stops a partition, leave it unmerged.
 - `copies_differ` alone is expected. `kept_twice` counts changes that remain at an old position beside the new one: the
   merge neither causes nor removes them, `runbooks/entry-walk-renumbering.md` does.
 - Nothing else may load the partition between `before` and `after`: a load during the merge is not predicted.
 - `STALE` means the partition's parts changed after the record was written. Move the record away and check again,
   unless the change was the merge itself: then the record is the prediction `after` needs, so
-  keep it and run `after` alone. `NOTHING PROVED` means the record was retaken after the merge.
+  keep it and run `after` alone. `NOTHING PROVED` means the record was retaken after the merge, or
+  the partition changed while it was being written: such a record is never a prediction.
 - `after` exits 0 only when no duplicate remains and every survivor is the row `before` predicted, chunk by chunk.
   Exit 3 means the predicted rows remain but `before` had refused. It compares rows by key, so changes counted in `kept_twice` are still there twice.
 - A merge outlives its client. The driver cancels it in the server when it is stopped, times out (8 h) or hits the disk
   floor, and logs `no merge left running`, then `merges are on again`. After a `WARNING`, or when either line is missing, follow
-  `runbooks/ops-job-stalled.md` before anything else. A cancelled merge changes nothing: run the chain again.
+  `runbooks/ops-job-stalled.md` before anything else. A cancelled merge changes nothing: run the chain again. If it then says `STALE`, the
+  merge had already finished: run `after` alone.
 - The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days.
   Take a backup restore check (`runbooks/ch-lake-backup.md`) before the first partition.
 
