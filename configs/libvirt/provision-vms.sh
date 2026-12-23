@@ -97,7 +97,8 @@ NET
 }
 
 #          name           ip              ram    vcpu  lv
-create_vm  si-testnet     192.168.122.10  20480  4     testnet
+# testnet: its captive core alone holds ~8 GB.
+create_vm  si-testnet     192.168.122.10  30720  4     testnet
 create_vm  si-futurenet   192.168.122.20  20480  4     futurenet
 
 echo "=== VMs ==="

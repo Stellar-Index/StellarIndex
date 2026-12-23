@@ -30,6 +30,8 @@ type scriptedResult struct {
 	// is done and fails with its error, like a deadline cancelling a query. A store method that budgets a read
 	// has its contract in what happens next, which a returning result cannot assert.
 	stall bool
+	// onStall runs as the stall begins, so a test can cancel exactly then instead of on a timer.
+	onStall func()
 	// delay holds the result back this long, as a statement that does
 	// real work before it answers.
 	delay time.Duration
@@ -127,6 +129,9 @@ func (c *scriptedConn) next(ctx context.Context, q string, args []driver.NamedVa
 		return res, res.err
 	}
 	if res.stall {
+		if res.onStall != nil {
+			res.onStall()
+		}
 		<-ctx.Done()
 		return res, ctx.Err()
 	}

@@ -403,7 +403,7 @@ func TestDecode_RWAandQuoteCurrency(t *testing.T) {
 }
 
 // The registry must hold exactly the 35 known mainnet feeds (19 from ADR-0028,
-// 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL, its /USD sibling the share-price feed that succeeds it, and savUSD_FUNDAMENTAL/USD);
+// 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL, its /USD sibling and the share-price feed that succeeds it, and savUSD_FUNDAMENTAL/USD);
 // a drift means a feed changed without updating docs and this count.
 func TestFeedRegistry_Has35Feeds(t *testing.T) {
 	if len(feedRegistry) != 35 {
