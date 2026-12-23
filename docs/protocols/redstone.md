@@ -207,6 +207,21 @@ full feed_id so market vs NAV series never collide. A registry
 invariant test pins that no two feed_ids share a `(base, quote)`
 pair — same-batch feeds can never double-write one series.
 
+### Correcting stored rows after a mapping change
+
+A new or changed mapping applies to new batches only. Rows already stored
+keep their old quote or raw id, and are served that way, until
+`stellarindex-ops projected-rebuild -source redstone -from <ledger> -write`
+rewrites them in place. `projector-replay` is not enough: it writes at
+generation 0 and skips every row an earlier rebuild stamped higher.
+[Decompress the window first](../operations/runbooks/projector.md#pre-flight-decompress-the-replay-window-first).
+
+- savUSD: from ledger 63294543, the first bare reading. Afterwards no bare
+  row is quoted in `fiat:USD` and no `raw:savUSD_FUNDAMENTAL/USD` row is left.
+- Deploy the API before or with the indexer. A binary that does not know a
+  new code cannot parse it as a quote, and `/v1/oracle/latest` returns 500 for
+  that asset. After a rollback, rebuild again with the older binary.
+
 ### NAV feeds are quoted in their reserve asset (D8, 2026-08-29)
 
 A bare `_FUNDAMENTAL` feed publishes **net asset value in the asset
