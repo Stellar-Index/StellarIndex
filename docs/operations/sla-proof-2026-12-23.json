@@ -1,0 +1,240 @@
+{
+  "derivation": "rendered",
+  "document": "sla-proof-2026-12-23.md",
+  "document_digest": "sha256:b5eb1a4f4477cdce76cd3177cd3dac454c4b6edfb49fe25a95d5dbbec42bcffc",
+  "endpoints": {
+    "assets": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 4.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 93.3
+      }
+    },
+    "diagnostics-cursors": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 20.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 148.86
+      }
+    },
+    "healthz": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 1.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 28.61
+      }
+    },
+    "issuers": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 3.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 77.91
+      }
+    },
+    "markets": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 5.65
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 119.66
+      }
+    },
+    "oracle-latest": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 3.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 16.6
+      }
+    },
+    "price": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 33.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 104.7
+      }
+    },
+    "price-tip": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 33.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 61.2
+      }
+    },
+    "readyz": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 8.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 94.76
+      }
+    },
+    "version": {
+      "availability": {
+        "bound_pct": 99.9,
+        "pass": true,
+        "window_below_target_pct": 0.0,
+        "window_pct": 100.0,
+        "worst_run_pct": 100.0
+      },
+      "p95": {
+        "bound_ms": 200.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 2.0
+      },
+      "p99": {
+        "bound_ms": 500.0,
+        "pass": true,
+        "window_over_target_pct": 0.0,
+        "worst_run_ms": 7.68
+      }
+    }
+  },
+  "generator": "scripts/ops/sla-proof-from-probe.sh",
+  "schema_version": 1,
+  "targets": {
+    "availability_pct": 99.9,
+    "p95_ms": 200.0,
+    "p99_ms": 500.0
+  },
+  "uncovered": [],
+  "unevaluated": [],
+  "verdict": "PROVEN",
+  "window": {
+    "clean": true,
+    "coverage": 0.9996726125518364,
+    "effective_seconds": 604788,
+    "end": "2026-12-23T20:01:49Z",
+    "max_no_pass_seconds": 1800.0,
+    "max_unit_failed_fraction": 0.05,
+    "min_coverage": 0.95,
+    "no_pass_max_seconds": 1210.0,
+    "series_gaps": 0,
+    "start": "2026-12-16T20:02:01Z",
+    "unit_failed_fraction": 0.0
+  }
+}
