@@ -104,6 +104,14 @@ CH="$TMP/ch-merge" DIR="$TMP/state" STEP=250000 bash deploy/clickhouse/lake-slic
 want "a merge during the check is refused" 1 'changed while it was being checked' $? "$TMP/out"
 check before 24; want "and its record is not offered as a prediction" 1 'so it proves nothing' $? "$TMP/out"
 check after 24; want "and after does not accept it" 1 'NOTHING PROVED' $? "$TMP/out"
+# 25: the same, but an earlier finished check of the same parts left its proof behind.
+load 25 '2026-06-01 00:00:00' "'e'" 7; load 25 '2026-07-01 00:00:00' "'e'" 7
+check before 25; want "a first check passes" 0 'PASS' $? "$TMP/out"
+rm "$TMP/state/p25.before.250000.tsv"
+sed 's/24250000/25250000/; s/PARTITION 24/PARTITION 25/' "$TMP/ch-merge" > "$TMP/ch-merge25"; chmod +x "$TMP/ch-merge25"
+CH="$TMP/ch-merge25" DIR="$TMP/state" STEP=250000 bash deploy/clickhouse/lake-slice-check.sh before 25 > "$TMP/out" 2>&1
+want "a merge during the retake is refused" 1 'changed while it was being checked' $? "$TMP/out"
+check after 25; want "and the old proof does not vouch for the retake" 1 'NOTHING PROVED' $? "$TMP/out"
 
 check before 5; want "identical copies pass" 0 'rows=2000 keys=1000 single_copy=0 copies_differ=0' $? "$TMP/out"
 check before 6; want "different copies are refused" 3 'copies_differ=1000 ambiguous=0 lost=1000' $? "$TMP/out"

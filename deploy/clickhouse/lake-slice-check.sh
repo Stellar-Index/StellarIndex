@@ -110,6 +110,8 @@ changes() {
 # A line cut off by a full disk or a crash is dropped, so its chunk is read again.
 grep -E "^[0-9]+(	[0-9]+){9}$" "$OUT" > "$OUT.tmp" || true
 mv "$OUT.tmp" "$OUT"
+# Chunks still to read: a proof left by an earlier run does not cover them.
+complete "$OUT" || rm -f "$OUT.proven"
 
 for ((lo = P * 1000000; lo < (P + 1) * 1000000; lo += STEP)); do
   grep -q "^$lo	" "$OUT" && continue

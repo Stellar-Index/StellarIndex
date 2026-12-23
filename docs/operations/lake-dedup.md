@@ -70,7 +70,8 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
   in the newest load. Re-derive those ledgers, or restore them from the raw archive, and check again.
 - The driver asks `lake-slice-check ready` right before it merges, and stops unless `before` passed on the parts the
   partition holds at that moment. A skipped, refused or outdated check therefore cannot be merged.
-- A newest copy may fill in an owner, asset or balance the older one left blank. A different value is a loss.
+- A newest copy may fill in the owner, asset and balance when the older one left all three blank. Any other difference
+  is a loss, including a balance filled in beside an owner that was already there.
 - Position 0 reads as "no position", so a ledger whose first change differs between loads is refused although nothing is
   lost. If that ever stops a partition, leave it unmerged.
 - `copies_differ` alone is expected. `kept_twice` counts changes that remain at an old position beside the new one: the
