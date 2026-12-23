@@ -2,6 +2,7 @@ package v1_test
 
 import (
 	"context"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -205,11 +206,14 @@ func TestLendingPoolLiquidations_PartialTodayWalkIsUnread(t *testing.T) {
 // liqRangeRecorder records the [from, to) of every hourly series read.
 type liqRangeRecorder struct {
 	*stubHistoryReader
+	mu    sync.Mutex
 	spans [][2]time.Time
 }
 
 func (r *liqRangeRecorder) HistoryPointsInRange(ctx context.Context, p canonical.Pair, g string, from, to time.Time, n int) ([]v1.HistoryPoint, error) {
+	r.mu.Lock()
 	r.spans = append(r.spans, [2]time.Time{from, to})
+	r.mu.Unlock()
 	return r.stubHistoryReader.HistoryPointsInRange(ctx, p, g, from, to, n)
 }
 
@@ -248,6 +252,87 @@ func TestLendingPoolLiquidations_ReadStopsAtNewestFill(t *testing.T) {
 	}
 	if bounded == 0 || today == 0 {
 		t.Fatalf("reads %v: want fill reads bounded at %s and a separate read of today's market", rec.spans, bound)
+	}
+}
+
+// liqOverlapReader holds each asset's first series read until every asset has one in flight, failing them if that never happens; a
+// read of an asset in panics panics instead.
+type liqOverlapReader struct {
+	*stubHistoryReader
+	want   int
+	panics map[string]bool
+	mu     sync.Mutex
+	seen   map[string]bool
+	all    chan struct{}
+}
+
+func (r *liqOverlapReader) HistoryPointsInRange(ctx context.Context, p canonical.Pair, g string, from, to time.Time, n int) ([]v1.HistoryPoint, error) {
+	asset := p.Base.String()
+	r.mu.Lock()
+	if !r.seen[asset] {
+		r.seen[asset] = true
+		if len(r.seen) == r.want {
+			close(r.all)
+		}
+	}
+	r.mu.Unlock()
+	select {
+	case <-r.all:
+	case <-time.After(2 * time.Second):
+		return nil, context.DeadlineExceeded
+	}
+	if r.panics[asset] {
+		panic("history read")
+	}
+	return r.stubHistoryReader.HistoryPointsInRange(ctx, p, g, from, to, n)
+}
+
+// TestLendingPoolLiquidations_ReadsAssetsTogether: a page's price series are read concurrently, and one read that panics costs only
+// its own asset, which says price_unread on a degraded page rather than reading as an asset with no price.
+func TestLendingPoolLiquidations_ReadsAssetsTogether(t *testing.T) {
+	_, lr, other, _ := liqRouteServer(t)
+	vol := "1000"
+	pts := []v1.HistoryPoint{{Bucket: time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour), VWAP: "0.50", VolumeUSD: &vol, Sources: []string{"soroswap"}}}
+	for name, tc := range map[string]struct {
+		panics   map[string]bool
+		degraded bool
+		lotUSD   string
+		reason   any
+	}{
+		"both read":       {lotUSD: "100.00"},
+		"one read panics": {panics: map[string]bool{other: true}, degraded: true, lotUSD: "50.00", reason: "price_unread"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := startHTTPTest(t, v1.New(v1.Options{
+				Explorer: liqRouteExplorer{&stubExplorerReader{}}, Lending: lr, VerifiedCurrencies: newTestCatalogue(t),
+				History: &liqOverlapReader{
+					stubHistoryReader: &stubHistoryReader{points: pts, twapPoints: pts},
+					want:              2, panics: tc.panics, seen: map[string]bool{}, all: make(chan struct{}),
+				},
+			}).Handler())
+			resp, err := http.Get(ts.URL + "/v1/lending/pools/" + liqTestPool + "/liquidations?limit=1") //nolint:noctx // test server
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d err %v: %s", resp.StatusCode, err, body)
+			}
+			env := decodeMap(t, body)
+			if cc := resp.Header.Get("Cache-Control"); (cc == "no-store") != tc.degraded {
+				t.Errorf("Cache-Control = %q, want no-store only on a degraded page (%v)", cc, tc.degraded)
+			}
+			f, _ := env["data"].(map[string]any)["liquidations"].([]any)[0].(map[string]any)
+			if f["bid_usd"] != "50.00" || f["lot_usd"] != tc.lotUSD || (f["lot_usd_lower_bound"] == true) != tc.degraded {
+				t.Errorf("bid_usd %v lot_usd %v lower_bound %v, want 50.00 %s %v", f["bid_usd"], f["lot_usd"], f["lot_usd_lower_bound"], tc.lotUSD, tc.degraded)
+			}
+			for _, l := range f["lot"].([]any) {
+				if leg, _ := l.(map[string]any); leg["asset"] == other && leg["reason"] != tc.reason {
+					t.Errorf("leg = %v, want reason %v", leg, tc.reason)
+				}
+			}
+		})
 	}
 }
 

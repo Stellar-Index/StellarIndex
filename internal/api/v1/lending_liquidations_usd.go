@@ -271,7 +271,11 @@ func liquidationAssets(protocol string, fills []timescale.LendingLiquidationFill
 	return out
 }
 
-// liquidationMarks reads each asset's marks over the page's window: one price series per asset and one reserve read for the page.
+// liquidationReadConcurrency bounds one page's reads: each asset's series is several statements, so a page must not hold much of the pool.
+const liquidationReadConcurrency = 4
+
+// liquidationMarks reads each asset's marks over the page's window concurrently: one price series per asset and one reserve read for
+// the page.
 func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model string, fills []timescale.LendingLiquidationFill, flags *Flags) map[string]*liqMarks {
 	assets := liquidationAssets(protocol, fills)
 	out := make(map[string]*liqMarks, len(assets))
@@ -287,17 +291,37 @@ func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model str
 			newest = f.Ts
 		}
 	}
-	var rateAssets []string
+	var priced, rateAssets []string
 	for asset, needRate := range assets {
-		out[asset] = s.liquidationPrices(ctx, asset, oldest, newest, flags)
+		priced = append(priced, asset)
 		if needRate {
 			rateAssets = append(rateAssets, asset)
 		}
 	}
-	if len(rateAssets) == 0 {
-		return out
+	var (
+		marks  = make([]*liqMarks, len(priced))
+		rates  map[clickhouse.LendingTxReserve]blend.ReserveData
+		reason = auctionUSDRateUnread
+		// One slot per asset plus the reserve read; a read that panics leaves its slot degraded and its marks unread.
+		degraded = make([]bool, len(priced)+1)
+	)
+	forEachBounded(s.logger, len(degraded), liquidationReadConcurrency, func(i int) {
+		degraded[i] = true
+		var f Flags
+		if i < len(priced) {
+			marks[i] = s.liquidationPrices(ctx, priced[i], oldest, newest, &f)
+		} else if len(rateAssets) > 0 {
+			rates, reason = s.liquidationRates(ctx, pool, model, rateAssets, fills, &f)
+		}
+		degraded[i] = f.Degraded
+	})
+	for i, asset := range priced {
+		if marks[i] == nil {
+			marks[i] = &liqMarks{priceReason: liqReasonPriceUnread}
+		}
+		out[asset] = marks[i]
 	}
-	rates, reason := s.liquidationRates(ctx, pool, model, rateAssets, fills, flags)
+	flags.Degraded = flags.Degraded || slices.Contains(degraded, true)
 	for _, asset := range rateAssets {
 		m := out[asset]
 		m.rateReason = reason

@@ -33,6 +33,7 @@ import (
 
 // stubHistoryReader implements v1.HistoryReader with a static slice.
 type stubHistoryReader struct {
+	callMu sync.Mutex // guards the recorded calls: a page may read several series at once
 	trades []canonical.Trade
 	// tradesByPair, when non-nil, overrides `trades` for
 	// TradesInRangeAfter based on the queried pair; tradesPairs records
@@ -175,12 +176,14 @@ func (r *stubHistoryReader) HistoryPoints(_ context.Context, pair canonical.Pair
 // same error path. Records the from/to so chart tests can assert
 // the timeframe→window mapping.
 func (r *stubHistoryReader) HistoryPointsInRange(_ context.Context, pair canonical.Pair, granularity string, from, to time.Time, _ int) ([]v1.HistoryPoint, error) {
+	r.callMu.Lock()
 	r.lastCall.granularity = granularity
 	if r.firstPointsFrom.IsZero() {
 		r.firstPointsFrom = from
 	}
 	r.lastCall.from = from
 	r.lastCall.to = to
+	r.callMu.Unlock()
 	if r.pointsErr != nil {
 		return nil, r.pointsErr
 	}
