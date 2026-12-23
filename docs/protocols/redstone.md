@@ -211,16 +211,21 @@ pair — same-batch feeds can never double-write one series.
 
 A new or changed mapping applies to new batches only. Rows already stored
 keep their old quote or raw id, and are served that way, until
-`stellarindex-ops projected-rebuild -source redstone -from <ledger> -write`
+`stellarindex-ops projected-rebuild -config /etc/stellarindex.toml -source redstone -from <ledger> -write`
 rewrites them in place. `projector-replay` is not enough: it writes at
 generation 0 and skips every row an earlier rebuild stamped higher.
 [Decompress the window first](../operations/runbooks/projector.md#pre-flight-decompress-the-replay-window-first).
 
-- savUSD: from ledger 63294543, the first bare reading. Afterwards no bare
-  row is quoted in `fiat:USD` and no `raw:savUSD_FUNDAMENTAL/USD` row is left.
+- savUSD: from ledger 63294543, the first stored bare reading, which predates
+  the 63624934 expansion. Afterwards no bare row is quoted in `fiat:USD` and no
+  `raw:savUSD_FUNDAMENTAL/USD` row is left.
+- Then [acknowledge the raw stream](../operations/runbooks/ingestion-events.md):
+  mapping a feed does not close its unmapped-stream ticket.
 - Deploy the API before or with the indexer. A binary that does not know a
   new code cannot parse it as a quote, and `/v1/oracle/latest` returns 500 for
-  that asset. After a rollback, rebuild again with the older binary.
+  that asset. After a rollback, rebuild again with the older binary and
+  `-resume=false`; the default skips windows that build already finished. Use it
+  again if the same newer build is redeployed.
 
 ### NAV feeds are quoted in their reserve asset (D8, 2026-08-29)
 

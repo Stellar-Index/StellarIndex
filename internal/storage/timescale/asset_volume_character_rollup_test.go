@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 )
@@ -248,12 +247,12 @@ func TestRollAssetVolumeCharacter_FailedParallelismResetFailsTheCall(t *testing.
 func TestRollAssetVolumeCharacter_CancelledCallerStillResetsParallelism(t *testing.T) {
 	t.Parallel()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	script := rollAssetVolumeCharacterScript()
-	script[5] = scriptedResult{stall: true} // the roll itself, until the caller cancels
+	script[5] = scriptedResult{stall: true, onStall: cancel} // the caller cancels during the roll itself
 	store, conn := newScriptedStore(t, script...)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
 	_, err := store.rollAssetVolumeCharacter(ctx)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "reset parallelism") {
 		t.Fatalf("rollAssetVolumeCharacter err = %v, want only the caller's cancellation", err)
