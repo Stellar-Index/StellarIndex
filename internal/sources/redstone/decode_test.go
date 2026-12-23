@@ -402,12 +402,12 @@ func TestDecode_RWAandQuoteCurrency(t *testing.T) {
 	}
 }
 
-// The registry must hold exactly the 34 known mainnet feeds (19 from ADR-0028,
-// 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL, its /USD sibling and the share-price feed that succeeds it);
+// The registry must hold exactly the 35 known mainnet feeds (19 from ADR-0028,
+// 11 from the ledger-63624934 relayer expansion, USDT0, earnUSDC_FUNDAMENTAL, its /USD sibling the share-price feed that succeeds it, and savUSD_FUNDAMENTAL/USD);
 // a drift means a feed changed without updating docs and this count.
-func TestFeedRegistry_Has34Feeds(t *testing.T) {
-	if len(feedRegistry) != 34 {
-		t.Errorf("feedRegistry has %d feeds, want 34 — update BOTH this and the doc comment in feeds.go", len(feedRegistry))
+func TestFeedRegistry_Has35Feeds(t *testing.T) {
+	if len(feedRegistry) != 35 {
+		t.Errorf("feedRegistry has %d feeds, want 35 — update BOTH this and the doc comment in feeds.go", len(feedRegistry))
 	}
 	for feedID, entry := range feedRegistry {
 		if err := entry.Base.Validate(); err != nil {
@@ -555,8 +555,12 @@ func TestDecode_ExpansionFeeds(t *testing.T) {
 		if got := updates[i].Asset.String(); got != want {
 			t.Errorf("feed %q → asset %s, want %s", feedIDs[i], got, want)
 		}
-		if got := updates[i].Quote.String(); got != "fiat:USD" {
-			t.Errorf("feed %q → quote %s, want fiat:USD", feedIDs[i], got)
+		wantQuote := "fiat:USD"
+		if feedIDs[i] == "savUSD_FUNDAMENTAL" {
+			wantQuote = "crypto:avUSD"
+		}
+		if got := updates[i].Quote.String(); got != wantQuote {
+			t.Errorf("feed %q → quote %s, want %s", feedIDs[i], got, wantQuote)
 		}
 		// None is Invert: a silent inversion would be a 1.3x to 65,000x error.
 		if updates[i].Price.BigInt().Cmp(big.NewInt(prices[i])) != 0 {
@@ -910,9 +914,6 @@ var navFundamentalInFiat = map[string]string{
 		"same dollar NAV (lake fixture ledger 60104689: 1.00000000). No `/USD` sibling feed.",
 	"USST_FUNDAMENTAL": "STBL treasury-backed stablecoin; reserve is US Treasuries, " +
 		"NAV is the dollar value per token (live 1.0096, 2026-07-27). No `/USD` sibling feed.",
-	"savUSD_FUNDAMENTAL": "Avant staked avUSD vault share; reserve is avUSD, a " +
-		"USD-denominated stablecoin, so the vault exchange rate is a dollar figure " +
-		"(live 1.1877, 2026-07-27 — plausible only as USD). No `/USD` sibling feed.",
 }
 
 // TestFeedRegistry_NAVFeedsQuoteTheirReserveAsset is the class guard for mislabelled NAV feeds: a bare `_FUNDAMENTAL`
@@ -1089,6 +1090,23 @@ func TestFeedRegistry_EarnUSDCQuotes(t *testing.T) {
 	if !usd.Base.Equal(bare.Base) {
 		t.Errorf("earnUSDC_FUNDAMENTAL/USD base %s, want the vault contract %s — the dollar NAV is the vault's USD price",
 			usd.Base.String(), bare.Base.String())
+	}
+}
+
+// The savUSD pair at mainnet ledgers 66146960 (bare) and 66146971 (`/USD`): the bare value is NAV in the avUSD reserve, so
+// quoting it in dollars would put two different numbers on one series.
+func TestDecode_SavUSDQuotes(t *testing.T) {
+	feeds := []string{"savUSD_FUNDAMENTAL", "savUSD_FUNDAMENTAL/USD"}
+	prices := []int64{1_22630465, 1_22607372}
+	updates := decodeBatch(t, feeds, prices)
+	if len(updates) != 2 {
+		t.Fatalf("got %d updates, want 2", len(updates))
+	}
+	for i, quote := range []string{"crypto:avUSD", "fiat:USD"} {
+		u := updates[i]
+		if u.Asset.String() != "crypto:savUSD_FUNDAMENTAL" || u.Quote.String() != quote || u.Price.BigInt().Cmp(big.NewInt(prices[i])) != 0 {
+			t.Errorf("feed %q → %s in %s at %s, want crypto:savUSD_FUNDAMENTAL in %s at %d", feeds[i], u.Asset, u.Quote, u.Price, quote, prices[i])
+		}
 	}
 }
 

@@ -37,6 +37,7 @@ var cryptoTickersAbsentFromCatalogue = map[string]string{
 	"SolvBTC_FUNDAMENTAL_USD":     "RedStone USD NAV feed, not an asset",
 	"SolvBTC.BBN_FUNDAMENTAL_USD": "RedStone USD NAV feed, not an asset",
 	"savUSD_FUNDAMENTAL":          "RedStone NAV feed, not an asset",
+	"avUSD":                       "reserve stablecoin the savUSD NAV feed is quoted in; not in the catalogue",
 }
 
 // Every allow-listed crypto ticker must be in the verified catalogue, fold via an alias family onto one that is, or be

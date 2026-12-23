@@ -32,8 +32,8 @@ var knownCryptoCodes = map[string]struct{}{
 	// rwa. sUSDe is the staked, value-accruing form.
 	"USDe": {}, "sUSDe": {},
 	// Avant Protocol staked USD: a crypto-native yield vault like sUSDe, not rwa. The code
-	// keeps the full feed_id.
-	"savUSD_FUNDAMENTAL": {},
+	// keeps the full feed_id. avUSD is its reserve stablecoin, used only as a quote.
+	"savUSD_FUNDAMENTAL": {}, "avUSD": {},
 	// USD-quoted NAV feeds are a DIFFERENT quantity from the unsuffixed ones (a ratio against the
 	// reserve asset), so they get distinct codes. The feed_id's `/` becomes `_` because codes
 	// travel as URL path segments.

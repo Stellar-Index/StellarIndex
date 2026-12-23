@@ -10,7 +10,7 @@ func TestNewCryptoAsset_accepted(t *testing.T) {
 	cases := []string{
 		"BTC", "ETH", "USDT", "USDC", "SOL", "XRP", "ADA", "AVAX", "DOT", "LINK",
 		// RedStone relayer expansion (ADR-0014 Amendments).
-		"USDe", "sUSDe", "savUSD_FUNDAMENTAL",
+		"USDe", "sUSDe", "savUSD_FUNDAMENTAL", "avUSD",
 		"SolvBTC_FUNDAMENTAL_USD", "SolvBTC.BBN_FUNDAMENTAL_USD",
 	}
 	for _, code := range cases {
