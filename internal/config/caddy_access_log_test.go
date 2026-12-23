@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -590,5 +591,34 @@ func TestCaddyTrustsCloudflareAddressOnlyWhenProxied(t *testing.T) {
 	}
 	if rendered := readCaddyTemplate(t, caddyfiles[1]); strings.Contains(rendered, "trusted_proxies static") {
 		t.Errorf("%s renders trusted_proxies with the role defaults", caddyfiles[1])
+	}
+}
+
+// The test-net hosts key rate limits on the address this proxy forwards, so it must resolve Cloudflare's client header from
+// Cloudflare's ranges only, and those must be the role's one list.
+func TestHostCaddyfileForwardsTheCloudflareClient(t *testing.T) {
+	src := readCaddyfile(t, hostCaddyfile)
+	_, rest, ok := strings.Cut(src, "\t\ttrusted_proxies static \\\n")
+	block, _, closed := strings.Cut(rest, "\t\tclient_ip_headers CF-Connecting-IP X-Forwarded-For\n")
+	if !ok || !closed {
+		t.Fatalf("%s: no trusted_proxies block ending in client_ip_headers", hostCaddyfile)
+	}
+	got := strings.Fields(strings.ReplaceAll(block, "\\", ""))
+
+	defaults := readCaddyfile(t, filepath.Join("..", "..", "configs", "ansible", "roles", "archival-node", "defaults", "main.yml"))
+	_, rest, _ = strings.Cut(defaults, "\ncloudflare_ip_ranges:\n")
+	var want []string
+	for _, line := range strings.Split(rest, "\n") {
+		cidr, isItem := strings.CutPrefix(line, "  - ")
+		if !isItem {
+			break
+		}
+		want = append(want, strings.Trim(cidr, `"`))
+	}
+	if len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("trusted proxies = %v, want the role's cloudflare_ip_ranges %v", got, want)
+	}
+	if n, sites := strings.Count(src, "header_up X-Forwarded-For {client_ip}"), strings.Count(src, "\n\treverse_proxy "); n != sites || sites == 0 {
+		t.Errorf("%d of %d upstreams forward {client_ip}", n, sites)
 	}
 }
