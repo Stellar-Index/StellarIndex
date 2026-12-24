@@ -238,7 +238,7 @@ pg_idle_in_transaction_timeout_live() {
 }
 assert_cmd pg_idle_in_transaction_timeout_live pg_idle_in_transaction_timeout_live
 
-# ── tx_hash_index parity probe (explorer 404 authority) ──
+# ── tx_hash_lookup parity probe (explorer 404 authority) ──
 # GET /v1/tx/{hash} treats an index MISS as authoritative not-found, and nothing else re-detects
 # divergence (an MV drop/recreate window, or loads that bypass MVs). Sampled parity over the
 # trailing 10k ledgers: 500 random hashes from pruned transactions partitions must all resolve
@@ -246,7 +246,7 @@ assert_cmd pg_idle_in_transaction_timeout_live pg_idle_in_transaction_timeout_li
 # because transactions is a ReplacingMergeTree. CH over HTTP :8123: the client's default native
 # port on r1 hits MinIO (:9000), not CH (:9300).
 # shellcheck disable=SC2317,SC2329  # invoked indirectly via assert_cmd's "${@:2}"
-tx_hash_index_parity() {
+tx_hash_lookup_parity() {
   local ch="http://127.0.0.1:8123/"
   local tip floor sample n in_list found
   tip=$(curl -sS --max-time 15 --netrc-file "$CH_NETRC" "$ch" --data-binary \
@@ -262,14 +262,14 @@ tx_hash_index_parity() {
   n=$(printf '%s\n' "$sample" | grep -cE '^[0-9a-f]{64}$')
   [[ "$n" -gt 0 ]] || return 1
   in_list=$(printf '%s\n' "$sample" | grep -E '^[0-9a-f]{64}$' \
-    | sed "s/.*/'&'/" | paste -sd, -)
+    | sed "s/.*/unhex('&')/" | paste -sd, -)
   found=$(curl -sS --max-time 60 --netrc-file "$CH_NETRC" "$ch" --data-binary "
-    SELECT uniqExact(tx_hash) FROM stellar.tx_hash_index
+    SELECT uniqExact(tx_hash) FROM stellar.tx_hash_lookup
     WHERE tx_hash IN (${in_list})
     SETTINGS max_threads = 4, max_memory_usage = 4294967296") || return 1
   [[ "$found" == "$n" ]]
 }
-assert_cmd tx_hash_index_parity tx_hash_index_parity
+assert_cmd tx_hash_lookup_parity tx_hash_lookup_parity
 
 # ── ClickHouse ops-batch identity, both halves live ──
 # The low-priority ops_batch profile protects serving only when BOTH the CH user

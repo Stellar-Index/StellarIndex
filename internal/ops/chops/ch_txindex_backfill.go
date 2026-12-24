@@ -1,6 +1,8 @@
 package chops
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -8,8 +10,8 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
 
-// chTxIndexBackfill fills stellar.tx_hash_index (GET /v1/tx/{hash} lookup) from stellar.transactions history in windowed, resumable
-// INSERT…SELECT chunks (the tx_hash_index_mv MV covers later rows). Run the full backfill alone, under the root-<2G watchdog: heavy CH load
+// chTxIndexBackfill fills stellar.tx_hash_lookup (GET /v1/tx/{hash} lookup) from stellar.transactions history in windowed, resumable
+// INSERT…SELECT chunks (the tx_hash_lookup_mv MV covers later rows). Run the full backfill alone, under the root-<2G watchdog: heavy CH load
 // can wedge the CH log channel on the small root partition. A bare invocation is refused (needs -from, -to or -full); each window prints a
 // resume point.
 type txIndexBackfillPlan struct {
@@ -67,7 +69,37 @@ func chTxIndexBackfill(args []string) error {
 	ctx, cancel := opsutil.SignalContext()
 	defer cancel()
 
-	last, err := resolveBackfillTop(ctx, plan.chAddr, plan.from, plan.to)
+	return runTxIndexBackfill(ctx, plan, func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "ch-txindex-backfill: "+format+"\n", a...)
+	})
+}
+
+// Seams so the marker decision is testable without a live lake.
+var (
+	readTxIndexViews = clickhouse.ReadTxHashLookupViews
+	fillTxIndex      = clickhouse.BackfillTxHashIndex
+	markTxIndex      = clickhouse.MarkTxHashIndexCovered
+)
+
+// runTxIndexBackfill fills the range and, for a full run, writes the marker that makes a lookup miss an authoritative 404. That holds
+// only when the same settled views fed the table throughout, so a full run is refused without them.
+func runTxIndexBackfill(ctx context.Context, plan txIndexBackfillPlan, logf func(string, ...any)) error {
+	resolve := resolveBackfillTop
+	var views clickhouse.TxHashLookupViews
+	if plan.coversHistory() {
+		resolve = resolveHistoryTop
+		var err error
+		if views, err = readTxIndexViews(ctx, plan.chAddr); err != nil {
+			return err
+		}
+		if !views.Complete {
+			return errors.New("a view feeding stellar.tx_hash_lookup is missing, so later transactions would be marked but missing: apply deploy/clickhouse/tx_hash_lookup.sql first")
+		}
+		if views.Age < viewSettle {
+			return fmt.Errorf("the views feeding stellar.tx_hash_lookup are %s old: a ledger written while they were created could be missed, so start %s after creating them", views.Age, viewSettle)
+		}
+	}
+	last, err := resolve(ctx, plan.chAddr, plan.from, plan.to)
 	if err != nil {
 		return err
 	}
@@ -75,24 +107,32 @@ func chTxIndexBackfill(args []string) error {
 		return fmt.Errorf("-to (%d) is below -from (%d)", last, plan.from)
 	}
 
-	if !opsutil.PrintWriteBanner(plan.write) {
-		fmt.Fprintf(os.Stderr, "ch-txindex-backfill: would fill stellar.tx_hash_index for ledgers %d..%d (window %d) on %s\n",
-			plan.from, last, plan.window, plan.chAddr)
+	verb := "would fill"
+	if opsutil.PrintWriteBanner(plan.write) {
+		verb = "filling"
+	}
+	logf("%s stellar.tx_hash_lookup for ledgers %d..%d (window %d) on %s", verb, plan.from, last, plan.window, plan.chAddr)
+	if !plan.write {
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "ch-txindex-backfill: filling stellar.tx_hash_index for ledgers %d..%d (window %d) on %s\n",
-		plan.from, last, plan.window, plan.chAddr)
-	logf := func(format string, a ...any) {
-		fmt.Fprintf(os.Stderr, "ch-txindex-backfill: "+format+"\n", a...)
-	}
-	if err := clickhouse.BackfillTxHashIndex(ctx, plan.chAddr, plan.from, last, plan.window, logf); err != nil {
+	if err := fillTxIndex(ctx, plan.chAddr, plan.from, last, plan.window, logf); err != nil {
+		if plan.coversHistory() {
+			return fmt.Errorf("%w; a run resumed with -from writes no coverage marker, so finish with a new -full run", err)
+		}
 		return err
 	}
 	if !plan.coversHistory() {
-		logf("partial range; coverage marker NOT written (needs a run from ledger %d to the tip)", genesisLedger)
+		logf("partial range; coverage marker NOT written: only one uninterrupted run from ledger 2 to the tip writes it")
 		return nil
 	}
-	if err := clickhouse.MarkTxHashIndexCovered(ctx, plan.chAddr, plan.from, last); err != nil {
+	after, err := readTxIndexViews(ctx, plan.chAddr)
+	if err != nil {
+		return err
+	}
+	if !after.Complete || after.Identity != views.Identity {
+		return errors.New("a view feeding stellar.tx_hash_lookup was dropped or recreated during the run; coverage marker NOT written, re-run with -full")
+	}
+	if err := markTxIndex(ctx, plan.chAddr, plan.from, last); err != nil {
 		return err
 	}
 	logf("coverage marker written for ledgers %d..%d", plan.from, last)

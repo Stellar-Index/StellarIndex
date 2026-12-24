@@ -36,11 +36,11 @@ func chIndexProof(args []string) error {
 
 // Seams so the record decision is testable without a live lake.
 var (
-	proveOpsWindow     = clickhouse.ProveOpsBySourceWindow
-	opsMVsExist        = clickhouse.OpsBySourceMVsExist
-	setOpsProofMark    = clickhouse.SetOpsBySourceProofWatermark
-	resolveOpsProofTop = resolveBackfillTop
-	lakeMaxLedger      = clickhouse.MaxLedger
+	proveOpsWindow  = clickhouse.ProveOpsBySourceWindow
+	opsMVsExist     = clickhouse.OpsBySourceMVsExist
+	setOpsProofMark = clickhouse.SetOpsBySourceProofWatermark
+	resolveProofTop = resolveBackfillTop
+	lakeMaxLedger   = clickhouse.MaxLedger
 )
 
 // runOpsBySourceProof checks [from, top] and stops at the first mismatching window. It records the watermark only
@@ -52,7 +52,7 @@ func runOpsBySourceProof(ctx context.Context, addr string, from, toFlag, window 
 	if err != nil {
 		return err
 	}
-	top, err := resolveOpsProofTopWhole(ctx, addr, from, toFlag)
+	top, err := resolveHistoryTop(ctx, addr, from, toFlag)
 	if err != nil {
 		return err
 	}
@@ -98,27 +98,4 @@ func runOpsBySourceProof(ctx context.Context, addr string, from, toFlag, window 
 		logf("proved [%d,%d]; recorded the %s watermark at %d", from, top, clickhouse.OpsBySourceProofName, top)
 	}
 	return nil
-}
-
-// resolveOpsProofTopWhole resolves the contiguous tip and, for an open-ended run, refuses one that stops short of the raw lake max:
-// the reader takes the watermark as whole-index proof, so ledgers past a hole that landed before the run would go unproven. The raw
-// max is read first, so ledgers landing meanwhile only raise the contiguous tip.
-func resolveOpsProofTopWhole(ctx context.Context, addr string, from, toFlag uint32) (uint32, error) {
-	var rawMax uint32
-	if toFlag == 0 {
-		m, err := lakeMaxLedger(ctx, addr)
-		if err != nil {
-			return 0, err
-		}
-		rawMax = m
-	}
-	top, err := resolveOpsProofTop(ctx, addr, from, toFlag)
-	if err != nil {
-		return 0, err
-	}
-	if top < rawMax {
-		return 0, fmt.Errorf("the lake is not contiguous: stellar.ledgers is missing ledger %d below its max %d (an unhealed hole); heal it with ch-live-catchup and re-run",
-			top+1, rawMax)
-	}
-	return top, nil
 }

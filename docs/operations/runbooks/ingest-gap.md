@@ -46,7 +46,7 @@ Fix:
    ```
 
 2. Wedged writer, growing gap: pause heavy walks (`pkill -INT -f 'stellarindex-ops backfill'`; `verify-archive-tier-a.service`) per `docs/operations/backfill-procedure.md`, check Redis (`redis-cli info persistence`, `rdb_last_bgsave_status: ok`?) and Postgres (`SELECT count(*) FROM pg_stat_activity;`), then `systemctl restart stellarindex-indexer` and watch `/v1/diagnostics/cursors`. Backfill afterwards.
-3. After a projector replay, lake outage or SDEX history backfill, trades older than the live sweepers' 30-minute lookback lack derived tags. Each command is a dry run until `-write`, first-wins, safe to re-run, uncompressed chunks only. Run `tag-routed-via` (Soroswap `trades.routed_via`) only after the router record (`ch-rebuild -contract-calls`) is complete:
+3. After a projector replay, lake outage or SDEX history backfill, trades older than the live sweepers' 30-minute lookback lack derived tags. Each command is a dry run until `-write`, first-wins, safe to re-run, uncompressed chunks only. Run `tag-routed-via` (Soroswap `trades.routed_via`) only after the router record (`ch-rebuild -contract-calls`) is complete. `tag-tx-index` refuses to run until `stellar.tx_hash_lookup` has had one completed `ch-txindex-backfill -full -write`:
 
    ```sh
    stellarindex-ops tag-signer -config /etc/stellarindex.toml -from <ledger> -to <ledger> -write

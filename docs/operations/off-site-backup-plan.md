@@ -74,7 +74,7 @@ Restore: `mc cp <target>/config-<stamp>.tar.gz.age .`, then `age -d -i <identity
 
 - Native `BACKUP DATABASE` into the `s3_plain` disk `si_lake_backup` (config.d). A full every `ch_lake_backup_full_interval_days` (28), daily incrementals via `base_backup` (≈ 11 GiB/day), `ch_lake_backup_retain_chains: 1`, `ch_lake_backup_max_bandwidth` 100 MiB/s.
 - After each confirmed full, unrecorded older chain directories are swept as orphans (`stellarindex_ch_lake_backup_orphans_removed`). Exit 2 = backup ok, prune or sweep failed; on B2 both only hide.
-- Take the **first full after the capacity-relief recompress** plus a `tx_hash_index` dedupe (`OPTIMIZE … FINAL`): both are still undone on r1 and cost ≈ 2.8 TiB per chain.
+- Take the **first full after the capacity-relief recompress** and after `tx_hash_lookup` has replaced `tx_hash_index` and the old table is dropped: both are still undone on r1 and cost ≈ 2.8 TiB per chain.
 - Restore = provision CH → `RESTORE DATABASE … FROM Disk('si_lake_backup', …)` ([`runbooks/ch-lake-backup.md`](runbooks/ch-lake-backup.md#restore)) → `verify-lake`/`verify-contiguity`/`reconcile-balances` as the gate ([`runbooks/lake-verify.md`](runbooks/lake-verify.md)).
 - The rebuild recipe (schema DDL, cursor/watermark, `done-windows`) is the both-copies-gone fallback; `scripts/ops/ch-schema-snapshot.sh` (§2.1) stores it.
 

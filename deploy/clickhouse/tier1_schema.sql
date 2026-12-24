@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS stellar.transactions
     -- envelope adds. ''/0 on a non-fee-bump tx. Go-forward only
     -- (deploy/clickhouse/transactions_fee_bump.sql): a historical fee bump reads
     -- '' until its range is re-derived.
-    inner_tx_hash             String DEFAULT '', -- inner tx hash (also indexed in tx_hash_index)
+    inner_tx_hash             String DEFAULT '', -- inner tx hash (also indexed in tx_hash_lookup)
     fee_account               String DEFAULT '', -- fee payer
     fee_bump_fee              Int64  DEFAULT 0,  -- fee payer's max-fee bid (bounds fee_charged)
     inner_result_code         Int32  DEFAULT 0,  -- inner TransactionResultCode (the inner failure reason)
@@ -495,7 +495,7 @@ SELECT
 FROM stellar.contract_events
 GROUP BY day, contract_id, event_type, topic_0_sym, t1_xdr, t0_xdr;
 
--- ── tx_hash_index — hash-ordered transaction lookup ────────
+-- ── tx_hash_lookup — hash-ordered transaction lookup ────────
 -- GET /v1/tx/{hash} resolution table. stellar.transactions is ORDER BY
 -- (ledger_seq, tx_index); its tx_hash bloom skip-index prunes but cannot SEEK (a
 -- point lookup still scans ~96M residual rows). This table is ORDER BY tx_hash, so
@@ -514,7 +514,7 @@ GROUP BY day, contract_id, event_type, topic_0_sym, t1_xdr, t0_xdr;
 --
 -- CORRECTNESS, not just speed: the reader (ExplorerReader.TransactionByHash)
 -- treats an index miss as authoritative absence only when the index is non-empty
--- AND stellar.tx_hash_index_coverage holds a marker; a plain miss never falls back
+-- AND stellar.tx_hash_lookup_coverage holds a marker; a plain miss never falls back
 -- to the bloom scan (garbage hashes would trigger a multi-second scan of the full
 -- transactions table). Without the marker, or on an index-path error or empty
 -- index, the bloom scan answers.
@@ -529,14 +529,17 @@ GROUP BY day, contract_id, event_type, topic_0_sym, t1_xdr, t0_xdr;
 -- COVERAGE: the reader cannot prove coverage from the lake data (a row-count
 -- comparison over-counts: stellar.transactions is duplicate-bearing while a
 -- backfill inserts FINAL-deduped rows). It therefore requires a row in
--- stellar.tx_hash_index_coverage, written by ch-txindex-backfill when a run
+-- stellar.tx_hash_lookup_coverage, written by ch-txindex-backfill when a run
 -- over the whole history (-full: ledger 2 to the contiguous tip) completes;
 -- a partial or explicit -to run writes none. Without it the bloom scan answers.
 -- A fresh lake with no history still needs one (trivial) backfill run.
--- Whenever tx_hash_index is dropped and recreated, TRUNCATE
--- stellar.tx_hash_index_coverage too: a stale marker over an emptied index
+-- Whenever tx_hash_lookup is dropped and recreated, TRUNCATE
+-- stellar.tx_hash_lookup_coverage too: a stale marker over an emptied index
 -- makes every historical hash lookup answer not-found.
-CREATE TABLE IF NOT EXISTS stellar.tx_hash_index_coverage
+-- tx_hash is the raw 32 bytes, not hex: half the size on the column that is most of
+-- the table. Compare it with unhex('…'), and an IN list with a subquery or a tuple of
+-- unhex(): IN (arrayMap(…)) is not used by the primary key and reads every row.
+CREATE TABLE IF NOT EXISTS stellar.tx_hash_lookup_coverage
 (
     covered_from UInt32,
     covered_to   UInt32,
@@ -545,9 +548,9 @@ CREATE TABLE IF NOT EXISTS stellar.tx_hash_index_coverage
 ENGINE = MergeTree
 ORDER BY (covered_from, covered_to);
 
-CREATE TABLE IF NOT EXISTS stellar.tx_hash_index
+CREATE TABLE IF NOT EXISTS stellar.tx_hash_lookup
 (
-    tx_hash     String,
+    tx_hash     FixedString(32),
     ledger_seq  UInt32,
     tx_index    UInt32,
     ingested_at DateTime DEFAULT now()
@@ -555,15 +558,15 @@ CREATE TABLE IF NOT EXISTS stellar.tx_hash_index
 ENGINE = ReplacingMergeTree(ingested_at)
 ORDER BY tx_hash;
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS stellar.tx_hash_index_mv
-TO stellar.tx_hash_index AS
-SELECT tx_hash, ledger_seq, tx_index FROM stellar.transactions;
+CREATE MATERIALIZED VIEW IF NOT EXISTS stellar.tx_hash_lookup_mv
+TO stellar.tx_hash_lookup AS
+SELECT unhex(tx_hash) AS tx_hash, ledger_seq, tx_index FROM stellar.transactions;
 
 -- A fee bump's INNER hash resolves to the same row: it is the hash the
 -- submitter's SDK returned, so a miss on it would be a wrong 404.
-CREATE MATERIALIZED VIEW IF NOT EXISTS stellar.tx_hash_index_inner_mv
-TO stellar.tx_hash_index AS
-SELECT inner_tx_hash AS tx_hash, ledger_seq, tx_index FROM stellar.transactions
+CREATE MATERIALIZED VIEW IF NOT EXISTS stellar.tx_hash_lookup_inner_mv
+TO stellar.tx_hash_lookup AS
+SELECT unhex(inner_tx_hash) AS tx_hash, ledger_seq, tx_index FROM stellar.transactions
 WHERE inner_tx_hash != '';
 
 -- ── account_movements — ADR-0048 D2 feed-shaped account-activity archive ──

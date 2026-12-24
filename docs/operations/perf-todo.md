@@ -7,7 +7,7 @@ status: living doc
 # API performance follow-ups
 
 Open API performance items, and the operator notes for the shipped
-`tx_hash_index` (§4, cited from code).
+`tx_hash_lookup` (§4, cited from code).
 
 **Shipped — do not rebuild:**
 - **Stale-while-revalidate** on the catalogue endpoints (`/v1/oracle/latest`,
@@ -19,7 +19,7 @@ Open API performance items, and the operator notes for the shipped
   drops `stellarindex-smoke/`, `stellarindex-probe/` and `stellarindex-prewarm/`
   User-Agents from the latency histogram, and `deploy/monitoring/rules/slo.yml`
   carries a min-traffic floor (~5 req/s ≈ 2× the synthetic baseline).
-- **`tx_hash_index`** for `/v1/tx/{hash}` (§4).
+- **`tx_hash_lookup`** for `/v1/tx/{hash}` (§4).
 
 ## What's still pending
 
@@ -46,22 +46,22 @@ index missing or stale). Fix:
 **Operator action; do not automate** — recompression is a write and a failure
 leaves the chunk worse. Low priority: the cache hides it from users.
 
-### 4. `/v1/tx/{hash}` — `tx_hash_index` (SHIPPED)
+### 4. `/v1/tx/{hash}` — `tx_hash_lookup` (SHIPPED)
 
 `stellar.transactions` is `ORDER BY (ledger_seq, tx_index)`; its only hash
 acceleration is a `bloom_filter(0.01)` skip-index (`idx_tx_hash`), which at
 10.2 B rows still scanned ~96.6 M rows per lookup (5.3–6.3 s cold). The fix
 is a hash-ordered lookup:
 
-- **Schema** (`deploy/clickhouse/tier1_schema.sql`): `stellar.tx_hash_index`
+- **Schema** (`deploy/clickhouse/tier1_schema.sql`): `stellar.tx_hash_lookup`
   (`tx_hash, ledger_seq, tx_index`; ReplacingMergeTree keyed on `tx_hash`, so
   live-sink retries and `ch-rebuild` re-derives dedupe) fed by
-  `stellar.tx_hash_index_mv`. New transactions are indexed on ingest.
+  `stellar.tx_hash_lookup_mv`. New transactions are indexed on ingest.
 - **Reader**: `ExplorerReader.TransactionByHash` resolves hash → ledger from
-  the index (probe-once availability), then runs the ledger-scoped query; it
-  falls back to the direct scan when the hash is not indexed, so there is no
-  correctness gap mid-backfill.
-- **Guard**: hourly `tx_hash_index_parity` assertion.
+  the index (probe-once availability), then runs the ledger-scoped query. Until
+  a full backfill writes the coverage marker it takes the direct scan; after
+  that, a hash the index lacks is a 404.
+- **Guard**: hourly `tx_hash_lookup_parity` assertion.
 - **Historical backfill** (operator): `stellarindex-ops ch-txindex-backfill`,
   windowed by `ledger_seq`; each window prints its `-from` resume point and
   re-running a window is idempotent.
@@ -74,8 +74,8 @@ risks the CH-log → root-fill → Postgres-crash failure mode.
 ```sh
 clickhouse-client < /path/to/tier1_schema.sql   # CREATE ... IF NOT EXISTS — safe
 stellarindex-ops ch-txindex-backfill -ch-addr 127.0.0.1:9300 -full -window 5000000 -write
-# -from defaults to 2, -to 0 = current lake tip; on interrupt re-run
-# with the last printed "resume point -from N".
+# On interrupt, run -full again: a run resumed with -from N writes no coverage
+# marker, and lookups stay on the scan until one exists.
 ```
 
 ### 5. `/v1/accounts/{g}/movements` extreme-address timeout (BACKLOG #72)

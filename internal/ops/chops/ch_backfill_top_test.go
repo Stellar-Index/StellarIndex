@@ -105,6 +105,33 @@ func TestResolveBackfillTop(t *testing.T) {
 	}
 }
 
+// A full run's marker vouches for all of history, so a hole anywhere below the raw tip refuses the run.
+func TestResolveHistoryTop(t *testing.T) {
+	stubContiguousTip(t)
+	orig := lakeMaxLedger
+	t.Cleanup(func() { lakeMaxLedger = orig })
+	for name, tc := range map[string]struct {
+		newest  uint32
+		readErr error
+		want    uint32
+		wantErr string
+	}{
+		"hole below the tip":         {newest: topRawLakeMax, wantErr: "missing ledger 63410000 below its max 63420000"},
+		"no hole":                    {newest: topContiguousTip, want: topContiguousTip},
+		"a ledger landed in between": {newest: topContiguousTip - 1, want: topContiguousTip},
+		"newest ledger unreadable":   {readErr: errors.New("dial refused"), wantErr: "dial refused"},
+	} {
+		lakeMaxLedger = func(context.Context, string) (uint32, error) { return tc.newest, tc.readErr }
+		got, err := resolveHistoryTop(context.Background(), "ch", genesisLedger, 0)
+		if tc.wantErr == "" && (err != nil || got != tc.want) {
+			t.Errorf("%s = (%d, %v), want %d", name, got, err, tc.want)
+		}
+		if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.wantErr)
+		}
+	}
+}
+
 func TestResolveBackfillTop_PropagatesWatermarkError(t *testing.T) {
 	orig := contiguousLakeTip
 	contiguousLakeTip = func(context.Context, string, uint32) (uint32, error) { return 0, errors.New("dial refused") }

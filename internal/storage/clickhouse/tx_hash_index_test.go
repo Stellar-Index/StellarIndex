@@ -101,11 +101,11 @@ func (c *stubConn) QueryRow(_ context.Context, query string, args ...any) driver
 
 // Query-shape classifiers (match the exact tables/clauses the reader emits).
 func isIndexProbe(q string) bool {
-	return strings.Contains(q, "stellar.tx_hash_index") && !strings.Contains(q, "WHERE")
+	return strings.Contains(q, "stellar.tx_hash_lookup") && !strings.Contains(q, "WHERE")
 }
 
 func isIndexLookup(q string) bool {
-	return strings.Contains(q, "stellar.tx_hash_index") && strings.Contains(q, "WHERE tx_hash = ?")
+	return strings.Contains(q, "stellar.tx_hash_lookup") && strings.Contains(q, "WHERE tx_hash = unhex(?)")
 }
 
 func isLedgerScopedRead(q string) bool {
@@ -217,7 +217,7 @@ func TestTransactionByHashIndexTableAbsent(t *testing.T) {
 			// absence DEFINITIVE so the probe caches it; a bare error means "no answer" and re-probes.
 			return nil, &clickhouse.Exception{
 				Code: 60, Name: "UNKNOWN_TABLE",
-				Message: "Table stellar.tx_hash_index does not exist",
+				Message: "Table stellar.tx_hash_lookup does not exist",
 			}
 		case isBloomScan(q):
 			return &stubRows{}, nil // unknown hash
@@ -331,7 +331,7 @@ func TestTransactionByHashRepopulatedIndexRegainsAuthority(t *testing.T) {
 
 // isCoverageProbe matches the backfill-completion marker probe.
 func isCoverageProbe(q string) bool {
-	return strings.Contains(q, "stellar.tx_hash_index_coverage")
+	return strings.Contains(q, "stellar.tx_hash_lookup_coverage")
 }
 
 // TestTransactionByHashNonEmptyIndexIsNotProofOfCoverage: a non-empty index
@@ -471,7 +471,7 @@ func TestTxByLedgerAndHash_FinalNotIngestedAtTiebreak(t *testing.T) {
 }
 
 // TestTxHashIndexBackfillQuery_UsesFinal pins that the per-window INSERT...SELECT reads stellar.transactions
-// FINAL, so no un-merged duplicate or stale row reaches tx_hash_index. The query is a const since openRead is
+// FINAL, so no un-merged duplicate or stale row reaches tx_hash_lookup. The query is a const since openRead is
 // not injectable.
 func TestTxHashIndexBackfillQuery_UsesFinal(t *testing.T) {
 	if !strings.Contains(txHashIndexBackfillQuery, "FROM stellar.transactions FINAL") {

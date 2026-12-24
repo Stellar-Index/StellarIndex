@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -170,7 +171,7 @@ func TestClickHouseLakeRoundTrip(t *testing.T) {
 	}
 }
 
-// ExplorerReader.TransactionByHash's two modes: the tx_hash_index fast path, and the bloom-scan FALLBACK taken when the
+// ExplorerReader.TransactionByHash's two modes: the tx_hash_lookup fast path, and the bloom-scan FALLBACK taken when the
 // index EXISTS but is EMPTY (MV-drop / TRUNCATE), which must read as unavailable instead of minting 404s for real hashes
 // (a miss on a NON-EMPTY index stays authoritative). Two txs share one hash at different ledgers:
 // FirstSupplyEvent counts only mint/burn/clawback: a non-supply event a day earlier (the daily table's filter) or earlier the
@@ -267,27 +268,31 @@ func TestClickHouseTxHashIndexProbeFallback(t *testing.T) {
 		t.Fatalf("send transactions batch: %v", err)
 	}
 
-	// The tx_hash_index_mv auto-indexed BOTH rows on the insert above; reset the
+	// The tx_hash_lookup_mv auto-indexed BOTH rows on the insert above; reset the
 	// index and seed exactly one mapping hash → ledger A so the fast path has a
 	// single, known answer distinct from the scan's.
 	seedIndex := func() {
-		if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_index`); err != nil {
-			t.Fatalf("truncate tx_hash_index: %v", err)
+		if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_lookup`); err != nil {
+			t.Fatalf("truncate tx_hash_lookup: %v", err)
 		}
-		ib, err := conn.PrepareBatch(ctx, `INSERT INTO stellar.tx_hash_index (tx_hash, ledger_seq, tx_index)`)
+		rawHash, err := hex.DecodeString(txHash)
 		if err != nil {
-			t.Fatalf("prepare tx_hash_index batch: %v", err)
+			t.Fatalf("decode hash: %v", err)
 		}
-		if err := ib.Append(txHash, ledgerA, txIdxA); err != nil {
+		ib, err := conn.PrepareBatch(ctx, `INSERT INTO stellar.tx_hash_lookup (tx_hash, ledger_seq, tx_index)`)
+		if err != nil {
+			t.Fatalf("prepare tx_hash_lookup batch: %v", err)
+		}
+		if err := ib.Append(string(rawHash), ledgerA, txIdxA); err != nil {
 			t.Fatalf("append index row: %v", err)
 		}
 		if err := ib.Send(); err != nil {
-			t.Fatalf("send tx_hash_index batch: %v", err)
+			t.Fatalf("send tx_hash_lookup batch: %v", err)
 		}
-		if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_index_coverage`); err != nil {
-			t.Fatalf("truncate tx_hash_index_coverage: %v", err)
+		if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_lookup_coverage`); err != nil {
+			t.Fatalf("truncate tx_hash_lookup_coverage: %v", err)
 		}
-		if err := conn.Exec(ctx, `INSERT INTO stellar.tx_hash_index_coverage (covered_from, covered_to) VALUES (2, 72000500)`); err != nil {
+		if err := conn.Exec(ctx, `INSERT INTO stellar.tx_hash_lookup_coverage (covered_from, covered_to) VALUES (2, 72000500)`); err != nil {
 			t.Fatalf("insert coverage marker: %v", err)
 		}
 	}
@@ -304,14 +309,14 @@ func TestClickHouseTxHashIndexProbeFallback(t *testing.T) {
 		t.Fatalf("TransactionByHash (index hit): found=%v err=%v", found, err)
 	}
 	if txHit.Seq != ledgerA || txHit.TxIndex != txIdxA {
-		t.Fatalf("index hit resolved to ledger %d (tx_index %d), want %d/%d — fast path (tx_hash_index) not used",
+		t.Fatalf("index hit resolved to ledger %d (tx_index %d), want %d/%d — fast path (tx_hash_lookup) not used",
 			txHit.Seq, txHit.TxIndex, ledgerA, txIdxA)
 	}
 
 	// ── Fallback: index seeded but no coverage marker → scan ─────────────────
 	seedIndex()
-	if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_index_coverage`); err != nil {
-		t.Fatalf("truncate tx_hash_index_coverage: %v", err)
+	if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_lookup_coverage`); err != nil {
+		t.Fatalf("truncate tx_hash_lookup_coverage: %v", err)
 	}
 	er3, err := chstore.NewExplorerReader(ctx, addr)
 	if err != nil {
@@ -327,8 +332,8 @@ func TestClickHouseTxHashIndexProbeFallback(t *testing.T) {
 	}
 
 	// ── Fallback: index empty → bloom scan (latest-ingested = ledger B) ──────
-	if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_index`); err != nil {
-		t.Fatalf("truncate tx_hash_index (fallback): %v", err)
+	if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_lookup`); err != nil {
+		t.Fatalf("truncate tx_hash_lookup (fallback): %v", err)
 	}
 	er2, err := chstore.NewExplorerReader(ctx, addr) // fresh probe; table EXISTS but is EMPTY → index treated as unavailable, scan path
 	if err != nil {
@@ -1365,7 +1370,7 @@ func TestCap67Movements_RefusesToAdvanceOverUnderivedLedgers(t *testing.T) {
 	}
 }
 
-// A fee bump through the real Sink, tx_hash_index MVs and ExplorerReader: the inner hash (what the submitter's SDK
+// A fee bump through the real Sink, tx_hash_lookup MVs and ExplorerReader: the inner hash (what the submitter's SDK
 // returned) must resolve to the outer row, the outer layer survives write->read, per-op result XDR is served beside its
 // outer code, and the windowed index backfill re-indexes both hashes.
 func TestClickHouseFeeBumpRoundTrip(t *testing.T) {
@@ -1448,7 +1453,7 @@ func TestClickHouseFeeBumpRoundTrip(t *testing.T) {
 
 	// Index-path authority needs the coverage marker; without it the reader
 	// answers from the bloom scan and these assertions would not test the index.
-	t.Cleanup(func() { _ = conn.Exec(context.Background(), `TRUNCATE TABLE stellar.tx_hash_index_coverage`) })
+	t.Cleanup(func() { _ = conn.Exec(context.Background(), `TRUNCATE TABLE stellar.tx_hash_lookup_coverage`) })
 	if err := chstore.MarkTxHashIndexCovered(ctx, addr, ledger, ledger); err != nil {
 		t.Fatalf("mark coverage (mv): %v", err)
 	}
@@ -1469,17 +1474,17 @@ func TestClickHouseFeeBumpRoundTrip(t *testing.T) {
 
 	// Re-derive the index from the base table alone: the backfill must
 	// index the inner hash too, or a recreated index 404s every fee bump.
-	if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_index`); err != nil {
-		t.Fatalf("truncate tx_hash_index: %v", err)
+	if err := conn.Exec(ctx, `TRUNCATE TABLE stellar.tx_hash_lookup`); err != nil {
+		t.Fatalf("truncate tx_hash_lookup: %v", err)
 	}
 	if err := chstore.BackfillTxHashIndex(ctx, addr, ledger, ledger, 1, t.Logf); err != nil {
-		t.Fatalf("backfill tx_hash_index: %v", err)
+		t.Fatalf("backfill tx_hash_lookup: %v", err)
 	}
 	if err := chstore.MarkTxHashIndexCovered(ctx, addr, ledger, ledger); err != nil {
 		t.Fatalf("mark coverage (backfill): %v", err)
 	}
 	var indexed uint64
-	if err := conn.QueryRow(ctx, `SELECT count() FROM stellar.tx_hash_index FINAL WHERE tx_hash IN (?, ?)`,
+	if err := conn.QueryRow(ctx, `SELECT count() FROM stellar.tx_hash_lookup FINAL WHERE tx_hash IN (unhex(?), unhex(?))`,
 		outerHash, innerHash).Scan(&indexed); err != nil {
 		t.Fatalf("count indexed hashes: %v", err)
 	}
@@ -1492,6 +1497,23 @@ func TestClickHouseFeeBumpRoundTrip(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = er2.Close() })
 	assertResolves("backfill", er2)
+
+	// The batch readers take the same hex hashes; one that is not a transaction hash is absent, not a failed batch.
+	txr, err := chstore.NewTxIndexReader(ctx, addr)
+	if err != nil {
+		t.Fatalf("new tx index reader: %v", err)
+	}
+	t.Cleanup(func() { _ = txr.Close() })
+	batch := []string{outerHash, "not-a-hash", innerHash, strings.Repeat("5", 64), strings.Repeat("6", 70)}
+	idx, err := txr.TxIndexes(ctx, batch)
+	if err != nil || !reflect.DeepEqual(idx, map[string]uint32{outerHash: 0, innerHash: 0}) {
+		t.Fatalf("TxIndexes = %v (err %v), want the two indexed hashes at 0", idx, err)
+	}
+	at := []chstore.TxLedgerIndex{{Ledger: ledger}}
+	byLedger, err := txr.TxLedgerIndexes(ctx, batch)
+	if err != nil || !reflect.DeepEqual(byLedger, map[string][]chstore.TxLedgerIndex{outerHash: at, innerHash: at}) {
+		t.Fatalf("TxLedgerIndexes = %v (err %v), want both hashes at ledger %d", byLedger, err, ledger)
+	}
 
 	// The index proof counts the payer's row as its own key: it shares (ledger_seq, tx_index) with the inner
 	// source's row, so a missing payer row must fail the window, not hide behind the source's.

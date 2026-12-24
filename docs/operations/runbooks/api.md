@@ -431,7 +431,7 @@ A `worker panicked` line names the reaper ([worker-panicked](infra.md#stellarind
 
 **Trigger.** `stellarindex_ch_schema_probe_present{probe="..."} == 0` for 30m on one API instance, P3. The explorer reader (`internal/storage/clickhouse/explorer_reader.go`) latches a "no such table/column" answer until restart, so the API stays on a slow fallback (or 503s). `0` = absent or empty; an unanswering lake moves `stellarindex_ch_schema_probe_unanswered_total` instead. A restart clears the series until the probe next answers, so the alert resolving on a deploy is not a fix: re-check step 1 after the first explorer read.
 
-Each `probe` names the lake table `stellar.<probe>` (e.g. `tx_hash_index`, `contract_active_ledgers`, `accounts_stats`, `asset_holders_rollup`, `ops_by_source`, `account_activity`) except: `tx_hash_index_coverage` is a marker (apply `deploy/clickhouse/tx_hash_index_coverage.sql`, then backfill or insert the row); `contract_instance_changes_tx_key` is the `tx_hash` + `intra_ledger_seq` columns on `stellar.contract_instance_changes`; `ledger_entries_current_version` is the `version` column on `stellar.ledger_entries_current`. `ops_by_source_proof` is ch-index-proof's row in `stellar.entry_history_watermark`: account history serves without it, unproven. Run `stellarindex-ops ch-index-proof -ch-addr 127.0.0.1:9300 -write` under `run-heavy-job.sh` (about 70 s per million ledgers); a mismatch names the window to refill with `deploy/clickhouse/ops_by_source.sql` Step 2, then re-run from genesis.
+Each `probe` names the lake table `stellar.<probe>` (e.g. `tx_hash_lookup`, `contract_active_ledgers`, `accounts_stats`, `asset_holders_rollup`, `ops_by_source`, `account_activity`) except: `tx_hash_lookup_coverage` is a marker (follow `deploy/clickhouse/tx_hash_lookup.sql`); `contract_instance_changes_tx_key` is the `tx_hash` + `intra_ledger_seq` columns on `stellar.contract_instance_changes`; `ledger_entries_current_version` is the `version` column on `stellar.ledger_entries_current`. `ops_by_source_proof` is ch-index-proof's row in `stellar.entry_history_watermark`: account history serves without it, unproven. Run `stellarindex-ops ch-index-proof -ch-addr 127.0.0.1:9300 -write` under `run-heavy-job.sh` (about 70 s per million ledgers); a mismatch names the window to refill with `deploy/clickhouse/ops_by_source.sql` Step 2, then re-run from genesis.
 
 **Check** (5 min).
 
@@ -440,8 +440,8 @@ Each `probe` names the lake table `stellar.<probe>` (e.g. `tx_hash_index`, `cont
 ssh r1 'curl -s http://localhost:3000/metrics | grep ^stellarindex_ch_schema_probe'
 
 # 2. Does the object exist, and does it hold rows? (substitute the table)
-clickhouse-client --port 9300 -q "EXISTS TABLE stellar.tx_hash_index"
-clickhouse-client --port 9300 -q "SELECT count() FROM stellar.tx_hash_index"
+clickhouse-client --port 9300 -q "EXISTS TABLE stellar.tx_hash_lookup"
+clickhouse-client --port 9300 -q "SELECT count() FROM stellar.tx_hash_lookup"
 
 # 3. For a column probe, is the column there?
 clickhouse-client --port 9300 -q "SELECT name FROM system.columns

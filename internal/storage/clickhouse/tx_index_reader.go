@@ -12,7 +12,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/obs"
 )
 
-// TxIndexReader resolves tx hashes to their intra-ledger application order (tx_index) from stellar.tx_hash_index for the MEV sandwich detectors; construct once, reuse, Close at shutdown.
+// TxIndexReader resolves tx hashes to their intra-ledger application order (tx_index) from stellar.tx_hash_lookup for the MEV sandwich detectors; construct once, reuse, Close at shutdown.
 type TxIndexReader struct {
 	conn driver.Conn
 }
@@ -41,6 +41,15 @@ func NewTxIndexReader(ctx context.Context, addr string) (*TxIndexReader, error) 
 		return nil, fmt.Errorf("clickhouse: ping tx-index reader %s: %w", addr, err)
 	}
 	return &TxIndexReader{conn: conn}, nil
+}
+
+// Covered reports whether a completed full fill marked tx_hash_lookup as whole; until then an absent hash may only be unfilled.
+func (r *TxIndexReader) Covered(ctx context.Context) (bool, error) {
+	var n uint64
+	if err := r.conn.QueryRow(ctx, `SELECT count() FROM stellar.tx_hash_lookup_coverage`).Scan(&n); err != nil {
+		return false, fmt.Errorf("clickhouse: tx_hash_lookup coverage: %w", err)
+	}
+	return n > 0, nil
 }
 
 // txIndexChunk bounds each IN-list: the table has no partition, so a wide
@@ -91,11 +100,15 @@ func forEachTxHashChunk(ctx context.Context, hashes []string, skipped prometheus
 	return nil
 }
 
+// txHashKeys turns a bound list of hex hashes into the table's raw keys, dropping any that is not one. It is a subquery because the primary
+// key ignores IN (arrayMap(…)) and would read every row.
+const txHashKeys = `SELECT toFixedString(unhex(arrayJoin(arrayFilter(x -> match(x, '^[0-9a-f]{64}$'), ?))), 32)`
+
 func (r *TxIndexReader) txIndexesChunk(ctx context.Context, hashes []string, out map[string]uint32) error {
 	const q = `
-        SELECT tx_hash, max(tx_index)
-          FROM stellar.tx_hash_index
-         WHERE tx_hash IN (?)
+        SELECT lower(hex(tx_hash)), max(tx_index)
+          FROM stellar.tx_hash_lookup
+         WHERE tx_hash IN (` + txHashKeys + `)
          GROUP BY tx_hash
     `
 	rows, err := r.conn.Query(ctx, q, hashes)
@@ -121,9 +134,9 @@ func (r *TxIndexReader) txIndexesChunk(ctx context.Context, hashes []string, out
 
 func (r *TxIndexReader) txLedgerIndexesChunk(ctx context.Context, hashes []string, out map[string][]TxLedgerIndex) error {
 	const q = `
-        SELECT tx_hash, ledger_seq, max(tx_index)
-          FROM stellar.tx_hash_index
-         WHERE tx_hash IN (?)
+        SELECT lower(hex(tx_hash)), ledger_seq, max(tx_index)
+          FROM stellar.tx_hash_lookup
+         WHERE tx_hash IN (` + txHashKeys + `)
          GROUP BY tx_hash, ledger_seq
     `
 	rows, err := r.conn.Query(ctx, q, hashes)
