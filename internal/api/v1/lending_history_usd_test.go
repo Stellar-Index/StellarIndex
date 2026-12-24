@@ -350,6 +350,50 @@ func TestLendingReserveHistory_UnreadExclusionsDegrade(t *testing.T) {
 	}
 }
 
+// TestLendingReserveHistory_NoPriceNamesItsCause: a window left with no price says whether a read failed or an exclusion
+// removed it; "unpriced" is only a market every read answered for.
+func TestLendingReserveHistory_NoPriceNamesItsCause(t *testing.T) {
+	pool, xlm := mkCStrkey(t, 1), canonical.NativeSACContractID()
+	v2 := blend.PoolV2
+	for _, tc := range []struct {
+		name, fails, excluded, reason string
+		stale                         bool
+		withheld                      v1.PriceWithheldReason
+	}{
+		{name: "no market", reason: `"unpriced"`},
+		{name: "stablecoin-quoted read failed", fails: "native/crypto:USDC", reason: `"price_read_failed"`, stale: true},
+		{name: "only price excluded", excluded: "native", reason: `"withheld"`, withheld: v1.PriceWithheldSourceExcluded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prices := map[time.Time]string{}
+			if tc.excluded != "" {
+				prices[nov(1, 0)] = "0.1"
+			}
+			srv := v1.New(v1.Options{
+				Explorer: &perAssetHistoryExplorer{stubExplorerReader: &stubExplorerReader{}, byAsset: map[string]clickhouse.LendingReserveHistory{
+					xlm: reserveHistoryOf(reservePoint(historySeed, 1_000_000_000, 0)),
+				}},
+				Lending: &stubLendingReader{version: &v2, assets: []string{xlm}}, CompletenessReader: verifiedLendingHistory(),
+				History:    failingPairHistory{xlmUSDPrices(prices), tc.fails},
+				Exclusions: excludedBase(tc.excluded, nov(1, 0)),
+			})
+			rec := getLendingHistory(t, srv, "/v1/lending/pools/"+pool+"/reserves/"+xlm+"/history?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z")
+			var body struct {
+				Data  map[string]json.RawMessage
+				Flags v1.Flags
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); rec.Code != http.StatusOK || err != nil {
+				t.Fatalf("status %d err %v: %s", rec.Code, err, rec.Body)
+			}
+			pts := rawObjects(t, body.Data["points"])
+			if len(pts) == 0 || string(pts[0]["supplied_usd"]) != "null" || string(pts[0]["usd_reason"]) != tc.reason ||
+				body.Flags.Stale != tc.stale || body.Flags.FillsWithheldReason != tc.withheld {
+				t.Fatalf("points %s flags %+v; want reason %s stale %v withheld %q", body.Data["points"], body.Flags, tc.reason, tc.stale, tc.withheld)
+			}
+		})
+	}
+}
+
 // TestLendingHistory_ExcludedSourceDoesNotValueBucket: a source exclusion in force over the 4 Nov bucket removes its price from
 // both history routes, so the state at that bucket is unvalued (the only other price is past the 48h bound) and the response
 // says fills were withheld; without the exclusion the same bucket is valued at its own price.

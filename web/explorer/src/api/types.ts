@@ -8301,6 +8301,7 @@ export interface components {
              *     hours with an amount but no price (`count` hours); `withheld` the refusal `/v1/lending/pools/{pool}/revenue`
              *     applies (scam-flagged issuer, operator withholding, thin latest market), judged now by the same walk over the
              *     reserve's latest stored day with an amount, or recorded on the stored day (`count` days, nothing of it
+             *     summed; a refusal about that latest day alone, such as a source exclusion that left it no price, leaves the other days
              *     summed); `price_read_failed` that verdict could not be read, so the reserve is left out (`count` days);
              *     `amounts_excluded` hour rows or versions the interest record left out of a summed day (`count`). Read
              *     failures and timeouts set the block's `degraded`.
@@ -8470,7 +8471,8 @@ export interface components {
              *     `reads_disagree`), its USD left out and its tokens kept; the refusal of the emission token judged now:
              *     `emission_token_unverified` it is not the protocol token's verified SAC (`emission_token_unread` when the row
              *     names none), `withheld` or `price_read_failed` the
-             *     refusal the token's walk gives over its latest stored day with USD;
+             *     refusal the token's walk gives over its latest stored day with USD (one about that day alone, such as a source
+             *     exclusion that left it no price, leaves the other days summed);
              *     a reason the stored day's stream was bounded by (e.g. `amount_unread`, `writer_behind_lake`); `price_missing`
              *     hours with tokens but no price (`count` hours). Otherwise `count` is stored rows (one per stream line and day).
              */
@@ -8636,7 +8638,7 @@ export interface components {
             /** @description Some amount is left out: an unpriced hour, or (reserve and pool) a base-unit exclusion. */
             lower_bound: boolean;
             /**
-             * @description Why nothing is valued. `amounts_excluded`: nothing was summed in base units (see `excluded`). `no_price_within_bound` (bucket, reserve) and `price_missing` (pool): no hour carrying an amount had a price. Otherwise the price series' refusal: `unpriced` (no USD market), `decimals_unknown` (the token's decimals were read and none is declared), `price_scale_mismatch`, `withheld` (a scam-flagged issuer, or a thin market: display-only prices value nothing here, as on `/history`), `price_read_failed` (a price, issuer or decimals read failed: retry; the response is not cached).
+             * @description Why nothing is valued. `amounts_excluded`: nothing was summed in base units (see `excluded`). `no_price_within_bound` (bucket, reserve) and `price_missing` (pool): no hour carrying an amount had a price. Otherwise the price series' refusal: `unpriced` (no USD market), `decimals_unknown` (the token's decimals were read and none is declared), `price_scale_mismatch`, `withheld` (a scam-flagged issuer, a source exclusion that left no price, or a thin market: display-only prices value nothing here, as on `/history`), `price_read_failed` (a price, issuer or decimals read failed: retry; the response is not cached).
              * @enum {string|null}
              */
             usd_reason: "amounts_excluded" | "no_price_within_bound" | "price_missing" | "unpriced" | "decimals_unknown" | "price_scale_mismatch" | "withheld" | "price_read_failed" | null;

@@ -553,7 +553,7 @@ func (s *Server) emissionsVerdicts(ctx context.Context, protocol string, sums []
 		if _, why := s.emissionTokenIdentity(protocol, tokens[i]); why != "" {
 			reasons[i] = why
 		} else if d := last[tokens[i]]; !d.IsZero() {
-			reasons[i] = usdReadRefusal(s.revenueDayRead(ctx, tokens[i], d, 0)) // distinct indices
+			reasons[i] = s.assetVerdict(ctx, tokens[i], d) // distinct indices
 		}
 	})
 	out := map[string]string{}

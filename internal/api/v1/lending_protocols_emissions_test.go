@@ -349,6 +349,22 @@ func TestLendingProtocols_EmissionsReadTimeRefusals(t *testing.T) {
 	}
 }
 
+// An exclusion that empties the token's last valued day refuses that day, not every stored day of the token.
+func TestLendingProtocols_EmissionsOneDayExclusionKeepsStoredUSD(t *testing.T) {
+	a := newProtocolsServer(t, protocolsCase{clean: true}).activePool
+	g := emisGroup(a, "pool_claims", 0, "10", "5")
+	g.LastValuedDay = emisThrough
+	srv := emissionsServer(t, &emissionsStore{
+		covs: map[string]timescale.LendingEmissionsUSDCoverage{a: emisCov(a, 100)}, sums: []timescale.LendingEmissionsUSDBucketSum{g},
+	}, emisVerified)
+	srv.History = pairPrices(map[string]map[time.Time]string{blndAssetID + "/fiat:USD": {emisThrough.Add(time.Hour): "0.5"}})
+	srv.Exclusions = excludedBase(blndAssetID, emisThrough)
+	stats, _ := getProtocols(t, srv)
+	if pc := stats[0].Emissions.Day.Streams.PoolClaims; strOr(pc.AmountUSD) != "5.00" {
+		t.Fatalf("pool_claims = %+v excluded %+v; want the stored 5.00", pc, stats[0].Emissions.Day.Excluded)
+	}
+}
+
 // The block never sums base units it cannot name one token for: a row with no token, or no decimals, nulls every amount
 // with its reason while the USD is summed as usual.
 func TestLendingProtocols_EmissionsAmountNeedsOneToken(t *testing.T) {

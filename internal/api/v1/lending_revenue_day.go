@@ -12,7 +12,7 @@ import (
 
 // lendingRevenueValuationRev versions how a stored day is valued; bump it when the valuer changes, and readers leave out
 // (and count) rows of an older one until the rollup re-values them.
-const lendingRevenueValuationRev int16 = 2
+const lendingRevenueValuationRev int16 = 3
 
 // lendingRevenueDayWalkBudget replaces the request walk budget for a day walk: a background walk is not cut short at
 // 2s, and one cut short anyway is degraded and never stored.
@@ -39,6 +39,16 @@ type revenueDay = usdDay[revenueUSDLegRats, *revenueUSDLegRats]
 func (s *Server) revenueDayRead(ctx context.Context, assetC string, day time.Time, budget time.Duration) reserveUSDRead {
 	sc := s.reserveDecimals(ctx, clickhouse.BlendReserveState{Asset: assetC})
 	return s.reserveUSDWalk(ctx, assetC, sc, clickhouse.LendingHistoryQuery{From: day, To: day.Add(23 * time.Hour)}, budget)
+}
+
+// assetVerdict is why assetC's stored days are refused as a whole, read from a walk of day; a verdict on that day's window
+// alone refuses none of the others.
+func (s *Server) assetVerdict(ctx context.Context, assetC string, day time.Time) string {
+	r := s.revenueDayRead(ctx, assetC, day, 0)
+	if r.windowOnly {
+		return ""
+	}
+	return usdReadRefusal(r)
 }
 
 // valueRevenueDay values one day's hour rows with read, through the same bucket valuer as /revenue. A day with nothing
