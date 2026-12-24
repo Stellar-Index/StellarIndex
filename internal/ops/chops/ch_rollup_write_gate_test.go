@@ -291,6 +291,18 @@ func TestRollupCLIsSerializeOnTheirLock(t *testing.T) {
 			},
 		},
 		{
+			name: "ch-entry-history",
+			run: func(lockFile string) error {
+				return chEntryHistory([]string{"-write", "-lock-file", lockFile})
+			},
+		},
+		{
+			name: "ch-entry-history -totals-only",
+			run: func(lockFile string) error {
+				return chEntryHistory([]string{"-totals-only", "-write", "-lock-file", lockFile})
+			},
+		},
+		{
 			name: "ch-cohort-rollup",
 			run: func(lockFile string) error {
 				// -config only needs to be non-empty: the lock is taken

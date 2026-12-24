@@ -82,7 +82,7 @@ func chEntryHistory(args []string) error {
 	run.hb.Start()
 	err = run.exec(false)
 	run.hb.Stop(err == nil)
-	return err
+	return errors.Join(err, run.hb.FinalWriteErr())
 }
 
 // sponsorshipJob names the sponsorship derive's lock, heartbeat and log lines.
@@ -109,32 +109,47 @@ func (r sponsorshipRun) exec(totalsOnly bool) error {
 	if err != nil {
 		return err
 	}
+	st := newEntryHistoryStats()
+	limit := "contiguous tip"
 	progress := func(uint64, uint32) {}
 	if !r.dryRun {
-		// A re-derive below the watermark leaves the table as current as it was, so the cursor never reports less.
 		thru, err := sponsorshipEventsWatermark(ctx, r.chAddr)
 		if err != nil {
 			return fmt.Errorf("read sponsorship_events watermark: %w", err)
 		}
-		progress = func(windows uint64, cursor uint32) { r.hb.Progress(windows, uint64(max(cursor, thru))) }
+		progress = sponsorshipProgress(r.hb, thru, st)
 		progress(0, 0)
 		// The account route proves in-force sponsorships against the entry index, so the events never run ahead of it.
 		idx, err := clickhouse.EntryIndexWatermark(ctx, r.chAddr)
 		if err != nil {
 			return fmt.Errorf("read entry_index watermark: %w", err)
 		}
-		last = min(last, idx)
+		if idx < last {
+			last, limit = idx, "entry_index watermark"
+		}
 	}
 	if last < start {
-		fmt.Fprintf(os.Stderr, "ch-entry-history: nothing to derive (start %d, last derivable ledger %d)\n", start, last)
+		fmt.Fprintf(os.Stderr, "ch-entry-history: nothing to derive (start %d, %s %d)\n", start, limit, last)
 		return nil
 	}
-	st := newEntryHistoryStats()
 	if err := runEntryHistory(ctx, r.chAddr, start, last, r.window, r.dryRun, st, progress); err != nil {
 		return err
 	}
 	st.report(start, last)
 	return enforceDecodeBudget("ch-entry-history", st.skipped, r.maxDecodeErrs)
+}
+
+// sponsorshipProgress reports each landed window. The cursor never reads below the watermark thru, since a re-derive
+// under it leaves the table as current as it was; a landed window's skips are counted because no later run revisits them.
+func sponsorshipProgress(hb *opsutil.JobHeartbeat, thru uint32, st *entryHistoryStats) func(windows uint64, cursor uint32) {
+	const reason = "decode_failed"
+	hb.Skipped(reason, 0)
+	var reported uint64
+	return func(windows uint64, cursor uint32) {
+		hb.Progress(windows, uint64(max(cursor, thru)))
+		hb.Skipped(reason, st.skipped-reported)
+		reported = st.skipped
+	}
 }
 
 // runEntryHistory derives [start, last] window by window, advancing the

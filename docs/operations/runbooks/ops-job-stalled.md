@@ -238,8 +238,9 @@ Check and fix:
 Check and fix:
 
 1. Timer alive: `systemctl list-timers sponsorship-events.timer` and `journalctl -u sponsorship-events.service -n 50`. The timer is enabled by hand as the last step of the runbook in `deploy/clickhouse/sponsorship_events.sql`.
-2. `nothing to derive`: the entry index it follows has stalled; see [Entry index lagging](#entry-index-lagging).
+2. `nothing to derive` names the limit it met: `entry_index watermark` (the index it follows has stalled; see [Entry index lagging](#entry-index-lagging)) or `contiguous tip` (a lake hole right above the watermark; wait for `ch-backfill`). Either is normal when the table is current.
 3. A refused window names its reason: `is not contiguous` (lake hole; wait for `ch-backfill`), or `stellar.operations` rows missing for tx-bearing ledgers (fill operations first).
+4. `already locked` means a manual `-write` run holds the lock. Stop the timer for such a run and start it again only once the run has exited 0.
 
 ## Lending interest lagging
 

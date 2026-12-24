@@ -19,7 +19,8 @@
 -- Runbook (operator, on the host; CREATE IF NOT EXISTS is idempotent):
 --   1. clickhouse-client --multiquery < deploy/clickhouse/sponsorship_events.sql
 --   2. deploy the release that writes it; new windows fill from the watermark.
---   3. fill history with `stellarindex-ops ch-entry-history -write` (resumable;
+--   3. as the service user (a root run leaves a heartbeat file the timer cannot
+--      replace), fill history with `stellarindex-ops ch-entry-history -write` (resumable;
 --      -from/-to bound a window; ReplacingMergeTree collapses re-derived rows).
 --      It never advances past the entry_index watermark, which the account
 --      route proves in-force arrangements against, and refuses a window whose
@@ -30,6 +31,8 @@
 --   4. systemctl enable --now sponsorship-events.timer
 --      It derives every ledger above the watermark, so finish step 3 first, and
 --      the totals fill below on a host whose events predate that table.
+--      Stop it around any later manual -write run: the timer fails while that
+--      run holds the lock, and resumes past a re-derive that died part-way.
 
 CREATE TABLE IF NOT EXISTS stellar.sponsorship_events
 (
