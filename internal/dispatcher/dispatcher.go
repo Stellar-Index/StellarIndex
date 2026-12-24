@@ -175,7 +175,7 @@ type LedgerEntryChangeDecoder interface {
 // carry an empty TxHash and OpIndex == -1 to distinguish them from per-op changes.
 
 // EntryWalkVersion identifies the entry-change walk ORDER behind [LedgerEntryChangeContext.IntraLedgerSeq]; bump it only when a change RENUMBERS existing positions, since persisted positions are compared across binaries and an unbumped renumbering silently drops corrections (docs/operations/runbooks/entry-walk-renumbering.md).
-const EntryWalkVersion = 3
+const EntryWalkVersion = 4
 
 type LedgerEntryChangeContext struct {
 	Ledger   uint32
@@ -646,28 +646,18 @@ func (d *Dispatcher) walkLedgerEntryChanges(lcm xdr.LedgerCloseMeta, txs []inges
 		dispatch := dispatchFor(entryChangeTxHash(&txs[i]), false)
 		outputs = append(outputs, walkChangeSet(txs[i].FeeChanges, -1, dispatch)...)
 	}
-	// ── Phase 2: the apply phase for every tx, in the same order.
-	for i := range txs {
-		dispatch := dispatchFor(entryChangeTxHash(&txs[i]), false)
-		switch txs[i].UnsafeMeta.V {
-		case 3:
-			v3 := txs[i].UnsafeMeta.MustV3()
-			outputs = append(outputs, walkChangeSet(v3.TxChangesBefore, -1, dispatch)...)
-			outputs = append(outputs, walkOperations(v3.Operations, dispatch)...)
-			outputs = append(outputs, walkChangeSet(v3.TxChangesAfter, -1, dispatch)...)
-		case 4:
-			v4 := txs[i].UnsafeMeta.MustV4()
-			outputs = append(outputs, walkChangeSet(v4.TxChangesBefore, -1, dispatch)...)
-			outputs = append(outputs, walkV4Operations(v4.Operations, dispatch)...)
-			outputs = append(outputs, walkChangeSet(v4.TxChangesAfter, -1, dispatch)...)
-		default:
-			// Unreachable on production input, and deliberately not an error: the fee phase already
-			// walked and phase 3 still will, so failing would discard real observations. It must not be
-			// silent, though: an unwalked apply phase looks like a ledger where nothing happened.
-			d.statsMu.Lock()
-			d.entryMetaUnsupported++
-			d.statsMu.Unlock()
-		}
+	// ── Phase 2: the apply phase for every tx, in stellar-core apply order.
+	blocks, unsupported := entrywalk.ApplyBlocks(lcm, txs)
+	for _, b := range blocks {
+		outputs = append(outputs, walkChangeSet(b.Changes, b.OpIndex, dispatchFor(entryChangeTxHash(&txs[b.Tx]), false))...)
+	}
+	if unsupported > 0 {
+		// Unreachable on production input, and deliberately not an error: the fee phase already
+		// walked and phase 3 still will, so failing would discard real observations. It must not be
+		// silent, though: an unwalked apply phase looks like a ledger where nothing happened.
+		d.statsMu.Lock()
+		d.entryMetaUnsupported += unsupported
+		d.statsMu.Unlock()
 	}
 	// ── Phase 3: the post-apply fee phase (P23 Soroban fee refunds) for every tx, same order. Empty
 	// pre-P23 (the SDK populates PostTxApplyFeeChanges only from LCM V2). op_index -1, tx-level like
@@ -741,22 +731,6 @@ func walkChangeSet(changes []xdr.LedgerEntryChange, opIdx int, dispatch func(int
 	changes = entrywalk.Canonical(changes)
 	for i := range changes {
 		outs = append(outs, dispatch(opIdx, changes[i])...)
-	}
-	return outs
-}
-
-func walkOperations(ops []xdr.OperationMeta, dispatch func(int, xdr.LedgerEntryChange) []consumer.Event) []consumer.Event {
-	var outs []consumer.Event
-	for opIdx := range ops {
-		outs = append(outs, walkChangeSet(ops[opIdx].Changes, opIdx, dispatch)...)
-	}
-	return outs
-}
-
-func walkV4Operations(ops []xdr.OperationMetaV2, dispatch func(int, xdr.LedgerEntryChange) []consumer.Event) []consumer.Event {
-	var outs []consumer.Event
-	for opIdx := range ops {
-		outs = append(outs, walkChangeSet(ops[opIdx].Changes, opIdx, dispatch)...)
 	}
 	return outs
 }

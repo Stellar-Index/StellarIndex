@@ -22,7 +22,7 @@ const upgradeOpIndex int32 = -2
 // keys keep their walk position. A fifth records the ledger UPGRADES' entry changes, as the reader's upgradeChangesState does.
 // Blocks follow entrywalk.Canonical order. change_index is per-TRANSACTION and stable across re-ingest (idempotent RMT write);
 // an unmarshalable change is skipped, counted, never fatal.
-func extractLedgerEntryChanges(ext *LedgerExtract, txs []ingest.LedgerTransaction, evicted []xdr.LedgerKey, upgrades []xdr.UpgradeEntryMeta, seq uint32, closeTime time.Time) {
+func extractLedgerEntryChanges(ext *LedgerExtract, lcm xdr.LedgerCloseMeta, txs []ingest.LedgerTransaction, evicted []xdr.LedgerKey, upgrades []xdr.UpgradeEntryMeta, seq uint32, closeTime time.Time) {
 	var entryChangeSeq uint32
 	// change_index is per-transaction, so it must survive the gap between the two
 	// ledger-wide phases: one slot per tx.
@@ -49,30 +49,14 @@ func extractLedgerEntryChanges(ext *LedgerExtract, txs []ingest.LedgerTransactio
 		emit := emitterFor(i)
 		emitChangeSet(txs[i].FeeChanges, -1, emit)
 	}
-	// ── Phase 2: the apply phase for every tx, in the same order.
-	for i := range txs {
-		emit := emitterFor(i)
-		switch txs[i].UnsafeMeta.V {
-		case 3:
-			v3 := txs[i].UnsafeMeta.MustV3()
-			emitChangeSet(v3.TxChangesBefore, -1, emit)
-			for opIdx := range v3.Operations {
-				emitChangeSet(v3.Operations[opIdx].Changes, opIdx, emit)
-			}
-			emitChangeSet(v3.TxChangesAfter, -1, emit)
-		case 4:
-			v4 := txs[i].UnsafeMeta.MustV4()
-			emitChangeSet(v4.TxChangesBefore, -1, emit)
-			for opIdx := range v4.Operations {
-				emitChangeSet(v4.Operations[opIdx].Changes, opIdx, emit)
-			}
-			emitChangeSet(v4.TxChangesAfter, -1, emit)
-		default:
-			// Not silent: an unwalked apply phase looks like a ledger where nothing happened.
-			// Mirrors the dispatcher's entryMetaUnsupported counter.
-			ext.EntryMetaUnsupported++
-		}
+	// ── Phase 2: the apply phase for every tx, in stellar-core apply order.
+	blocks, unsupported := entrywalk.ApplyBlocks(lcm, txs)
+	for _, b := range blocks {
+		emitChangeSet(b.Changes, b.OpIndex, emitterFor(b.Tx))
 	}
+	// Not silent: an unwalked apply phase looks like a ledger where nothing happened.
+	// Mirrors the dispatcher's entryMetaUnsupported counter.
+	ext.EntryMetaUnsupported += unsupported
 	// ── Phase 3: the post-apply fee phase (P23 Soroban fee refunds) for every tx, in the same
 	// order, at op_index -1 like the fee phase.
 	for i := range txs {

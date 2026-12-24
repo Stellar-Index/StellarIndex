@@ -182,7 +182,7 @@ func TestExtractEntryChanges_IntraLedgerSeqOrdersLastChangeWins(t *testing.T) {
 	// tx1: the same account key is updated, then removed, in one ledger.
 	// tx2: an unrelated change, later in the same ledger's apply order.
 	// One ledger-wide walk, one per-ledger counter across both txs.
-	extractLedgerEntryChanges(&ext, []ingest.LedgerTransaction{
+	extractLedgerEntryChanges(&ext, xdr.LedgerCloseMeta{}, []ingest.LedgerTransaction{
 		mkTx(0x01, updated, removed),
 		mkTx(0x02, otherChange),
 	}, nil, nil, 100, now)
@@ -264,7 +264,7 @@ func TestExtractLedgerEntryChanges_FeePhasePrecedesApplyPhase(t *testing.T) {
 
 	// tx1 fee → 990, tx1 apply → 500 (the ledger-FINAL balance), tx2 fee → 980.
 	var ext LedgerExtract
-	extractLedgerEntryChanges(&ext, []ingest.LedgerTransaction{
+	extractLedgerEntryChanges(&ext, xdr.LedgerCloseMeta{}, []ingest.LedgerTransaction{
 		mkTx(0x01, []xdr.LedgerEntryChange{acctAt(990)}, []xdr.LedgerEntryChange{acctAt(500)}),
 		mkTx(0x02, []xdr.LedgerEntryChange{acctAt(980)}, nil),
 	}, nil, nil, 100, time.Unix(0, 0).UTC())
@@ -349,7 +349,7 @@ func TestExtractLedgerEntryChanges_RestoredEntryAndTTLAreRecorded(t *testing.T) 
 	}
 
 	var ext LedgerExtract
-	extractLedgerEntryChanges(&ext, []ingest.LedgerTransaction{tx}, nil, nil, 1000, time.Unix(0, 0).UTC())
+	extractLedgerEntryChanges(&ext, xdr.LedgerCloseMeta{}, []ingest.LedgerTransaction{tx}, nil, nil, 1000, time.Unix(0, 0).UTC())
 
 	if len(ext.Changes) != 2 {
 		t.Fatalf("extracted %d changes, want 2 (restored contract_data + restored ttl)", len(ext.Changes))
@@ -420,7 +420,7 @@ func TestExtractLedgerEntryChanges_BlockOrderDoesNotChangeRows(t *testing.T) {
 	}
 	extract := func(block ...xdr.LedgerEntryChange) []LedgerEntryChangeRow {
 		var ext LedgerExtract
-		extractLedgerEntryChanges(&ext, []ingest.LedgerTransaction{{
+		extractLedgerEntryChanges(&ext, xdr.LedgerCloseMeta{}, []ingest.LedgerTransaction{{
 			Result: xdr.TransactionResultPair{TransactionHash: xdr.Hash{0x07}},
 			UnsafeMeta: xdr.TransactionMeta{
 				V:  3,
