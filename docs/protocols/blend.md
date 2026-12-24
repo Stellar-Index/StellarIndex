@@ -101,7 +101,9 @@ A read failure or timeout sets the block's `degraded`, which makes the response 
 The verdicts are applied when the block is built, not only when a day is stored, and they are the ones the revenue
 endpoint applies: each token with stored days is walked once, through the same price walk, over its latest stored day
 that carries an amount. A scam-flagged issuer, an operator withholding or a thin latest market refuses it (`withheld`),
-and it then adds nothing to any window, whatever was stored for it. The live reserves page's own verdict is not used.
+and it then adds nothing to any window, whatever was stored for it. A refusal about that one day (a source exclusion took
+prices out of it, or the wrapper contract's own feed was thin) is left to the stored days it covers and does not remove the
+token's other days. The live reserves page's own verdict is not used.
 This costs one bounded day walk per distinct token per build (the build is cached for a minute), plus the coverage read
 and one `GROUP BY` over the daily table on its primary key.
 

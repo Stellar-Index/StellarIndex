@@ -167,8 +167,8 @@ func (s *Server) reserveUSDSeriesFor(ctx context.Context, assetC string, sc rese
 type reserveUSDRead struct {
 	series  reserveUSDSeries
 	verdict bool
-	// windowOnly: the verdict is about the walked window (an exclusion that emptied it, or the fallback feed's own market),
-	// so it refuses that window and says nothing of the asset's other days.
+	// windowOnly: the verdict is about the walked window (an exclusion took prices out of it, or it is the fallback feed's
+	// own market), so it refuses that window and says nothing of the asset's other days.
 	windowOnly bool
 }
 
@@ -232,7 +232,8 @@ func (s *Server) walkUSDRead(ctx context.Context, asset canonical.Asset, q click
 		return reserveUSDRead{series: reserveUSDSeries{reason: reason, degraded: degraded, withheld: !res.withheldFrom.IsZero()}, verdict: verdict, windowOnly: verdict && err == nil}
 	}
 	if reason, degraded := s.usdLatestThinRefusal(ctx, pair, res); reason != "" {
-		return reserveUSDRead{series: reserveUSDSeries{reason: reason, degraded: degraded}, verdict: !degraded}
+		excluded := !res.withheldFrom.IsZero()
+		return reserveUSDRead{series: reserveUSDSeries{reason: reason, degraded: degraded, withheld: excluded}, verdict: !degraded, windowOnly: !degraded && excluded}
 	}
 	out := reserveUSDSeries{
 		points: pts, maxAge: maxAge, step: step, proxied: res.proxied, degraded: res.degraded, withheld: !res.withheldFrom.IsZero(),
@@ -277,9 +278,9 @@ func usdWalkRefusal(pts []HistoryPoint, res chartWalkResult, err error) (reason 
 func (s *Server) usdLatestThinRefusal(ctx context.Context, pair canonical.Pair, res chartWalkResult) (string, bool) {
 	thin, unmeasured := s.chartLatestThin(ctx, pair, res)
 	switch {
-	case thin:
+	case thin && !res.degraded:
 		return exclusionPriceWithheld, false
-	case unmeasured:
+	case thin, unmeasured: // on a partial walk the unread book may be the substantial one
 		return exclusionPriceReadFailed, true
 	}
 	return "", false

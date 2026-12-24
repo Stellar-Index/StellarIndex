@@ -8301,6 +8301,7 @@ export interface components {
              *     hours with an amount but no price (`count` hours); `withheld` the refusal `/v1/lending/pools/{pool}/revenue`
              *     applies (scam-flagged issuer, operator withholding, thin latest market), judged now by the same walk over the
              *     reserve's latest stored day with an amount, or recorded on the stored day (`count` days, nothing of it
+             *     summed; a refusal about that latest day alone, such as a source exclusion over it, leaves the other days
              *     summed); `price_read_failed` that verdict could not be read, so the reserve is left out (`count` days);
              *     `amounts_excluded` hour rows or versions the interest record left out of a summed day (`count`). Read
              *     failures and timeouts set the block's `degraded`.
