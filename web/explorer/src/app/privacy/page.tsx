@@ -29,7 +29,7 @@ const POLICY_HISTORY = [
   { date: '2026-09-30', note: 'first published' },
   {
     date: '2026-12-24',
-    note: 'API traffic can pass through Cloudflare as well as the web site (sections 2, 5 and 8)',
+    note: 'API traffic can pass through Cloudflare as well as the web site (sections 2, 3, 5 and 8)',
   },
 ];
 
@@ -138,11 +138,12 @@ export default function PrivacyPage() {
           link or code, email address, session cookie or account export they
           carry. It keeps request logs, which can include the full address
           requested, under Cloudflare&rsquo;s own retention, which we do not
-          set. It holds copies of public API answers for a short time so they
-          load faster; answers to sign-in and account requests are not stored
-          there. If a page fails to render, the explorer sends an error report
-          (the error message, a digest, the page section and the page path — no
-          account data) to Cloudflare, where it lands in our function logs.
+          set. For a proxied API host it can hold copies of public answers for a
+          short time so they load faster; answers to sign-in and account
+          requests are not stored there. If a page fails to render, the explorer
+          sends an error report (the error message, a digest, the page section
+          and the page path — no account data) to Cloudflare, where it lands in
+          our function logs.
         </p>
         {/* source: web/explorer/public/_headers (img-src), web/explorer/functions/icon.js */}
         <p>

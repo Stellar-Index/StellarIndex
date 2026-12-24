@@ -43,6 +43,8 @@ frontend api_https
     # same-site write check. set-header drops any client-supplied value first.
     http-request set-header X-Forwarded-Proto https if { ssl_fc }
     http-request set-header X-Forwarded-Proto http if !{ ssl_fc }
+    # The API would store it with a sign-in session; nothing needs the visitor's country.
+    http-request del-header CF-IPCountry
     # Strict-Transport-Security: 1 year, include subdomains.
     http-response set-header Strict-Transport-Security "max-age=31536000; includeSubDomains"
     default_backend api_pool

@@ -597,11 +597,15 @@ func TestCaddyTrustsCloudflareAddressOnlyWhenProxied(t *testing.T) {
 }
 
 // The test-net hosts key rate limits on the address this proxy forwards, so it must resolve Cloudflare's client header from
-// Cloudflare's ranges only, and those must be the role's one list.
+// Cloudflare's ranges only (the role's one list), and only where the opt-in snippet is installed.
 func TestHostCaddyfileForwardsTheCloudflareClient(t *testing.T) {
 	src := readCaddyfile(t, hostCaddyfile)
-	_, rest, ok := strings.Cut(src, "\t\ttrusted_proxies static \\\n")
-	block, _, closed := strings.Cut(rest, "\t\tclient_ip_headers CF-Connecting-IP X-Forwarded-For\n")
+	if strings.Contains(src, "trusted_proxies") || !strings.Contains(src, "\n\timport cloudflare-client-ip*.caddy\n") {
+		t.Errorf("%s must take its Cloudflare trust only from the opt-in snippet", hostCaddyfile)
+	}
+	snippet := readCaddyfile(t, filepath.Join(filepath.Dir(hostCaddyfile), "cloudflare-client-ip.caddy"))
+	_, rest, ok := strings.Cut(snippet, "\ttrusted_proxies static \\\n")
+	block, _, closed := strings.Cut(rest, "\tclient_ip_headers CF-Connecting-IP X-Forwarded-For\n")
 	if !ok || !closed {
 		t.Fatalf("%s: no trusted_proxies block ending in client_ip_headers", hostCaddyfile)
 	}
@@ -632,6 +636,11 @@ func TestCaddyfilesDropTheCountryHeader(t *testing.T) {
 		forwards, drops := strings.Count(src, "header_up X-Forwarded-For {client_ip}"), strings.Count(src, "header_up -CF-IPCountry")
 		if forwards == 0 || drops != forwards {
 			t.Errorf("%s: %d of %d upstreams drop CF-IPCountry", path, drops, forwards)
+		}
+		// Every logger, the global one and each site's, records the original request headers.
+		loggers, deletes := strings.Count(src, "request>headers>Referer delete"), strings.Count(src, "request>headers>Cf-Ipcountry delete")
+		if loggers < 2 || deletes != loggers {
+			t.Errorf("%s: %d of %d access loggers delete CF-IPCountry", path, deletes, loggers)
 		}
 	}
 }

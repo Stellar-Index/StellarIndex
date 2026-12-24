@@ -86,7 +86,9 @@ explicit futurenet captive config; see the inventory's TODOs).
   routes the 4 subdomains to the right VM's API (`flush_interval -1` for SSE).
 - DNS: point all 4 subdomains at the host (A → host IPv4, AAAA → the host's
   `/64` ::2). Keep the `api.*` records **DNS-only** on Cloudflare (its proxy
-  breaks SSE streams).
+  breaks SSE streams). If both are ever proxied, run `setup-host-proxy.sh`
+  with `TRUST_CLOUDFLARE_CLIENT_IP=1` in the same change, and without it when
+  they return to DNS-only.
 
 ## 7. NIC hang watchdog
 The onboard Intel e1000e NIC can wedge ("Detected Hardware Unit Hang") and take

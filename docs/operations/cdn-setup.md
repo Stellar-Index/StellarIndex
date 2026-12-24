@@ -77,6 +77,8 @@ one panel for DNS + TLS; rules port to Bunny/CloudFront later).
    - Name: api
    - Target: <origin host>
    - Proxy status: Proxied (orange cloud)
+   - In the same change set `caddy_trust_cloudflare_client_ip: true` and apply
+     `--tags caddy`, or every visitor is rate-limited as a Cloudflare address.
 
 2. Set up an SSL/TLS mode
    - SSL/TLS → Overview → Mode: Full (strict)
@@ -136,6 +138,9 @@ rolls back (record unchanged, origin behaviour unchanged):
 ```
 DNS → api → Proxy status: DNS only (grey cloud)
 ```
+
+Then set `caddy_trust_cloudflare_client_ip: false` and apply `--tags caddy`: on
+a DNS-only host the trust lets callers inside Cloudflare's ranges forge their address.
 
 ## Cross-references
 
