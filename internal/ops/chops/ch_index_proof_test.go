@@ -85,12 +85,12 @@ func TestChIndexProof_GenesisIsTheLakesFirstLedger(t *testing.T) {
 // TestRunOpsBySourceProof_RecordsOnlyAProvenGenesisRun: the watermark tells the account pages ops_by_source is
 // complete, so any run that did not check every window from genesis to the tip with both views live records nothing.
 func TestRunOpsBySourceProof_RecordsOnlyAProvenGenesisRun(t *testing.T) {
-	origP, origM, origS, origT, origX := proveOpsWindow, opsMVsExist, setOpsProofMark, resolveOpsProofTop, lakeMaxLedger
+	origP, origM, origS, origT, origX := proveOpsWindow, opsMVsExist, setOpsProofMark, resolveProofTop, lakeMaxLedger
 	t.Cleanup(func() {
-		proveOpsWindow, opsMVsExist, setOpsProofMark, resolveOpsProofTop, lakeMaxLedger = origP, origM, origS, origT, origX
+		proveOpsWindow, opsMVsExist, setOpsProofMark, resolveProofTop, lakeMaxLedger = origP, origM, origS, origT, origX
 	})
 	lakeMaxLedger = func(context.Context, string) (uint32, error) { return 2_500, nil }
-	resolveOpsProofTop = func(_ context.Context, _ string, _, to uint32) (uint32, error) {
+	resolveProofTop = func(_ context.Context, _ string, _, to uint32) (uint32, error) {
 		if to != 0 {
 			return to, nil
 		}

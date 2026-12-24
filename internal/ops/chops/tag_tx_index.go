@@ -74,9 +74,9 @@ func tagTxIndex(args []string) error {
 	if addr == "" {
 		addr = "127.0.0.1:9300"
 	}
-	lake, err := clickhouse.NewTxIndexReader(ctx, addr)
+	lake, err := openFilledTxIndex(ctx, addr)
 	if err != nil {
-		return fmt.Errorf("clickhouse open %s: %w", addr, err)
+		return err
 	}
 	defer func() { _ = lake.Close() }()
 
@@ -97,6 +97,31 @@ func tagTxIndex(args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "tag-tx-index: done. %s: %d\n", opsutil.WriteModeVerb(write, "tagged trades", "WOULD tag txs"), total)
+	return nil
+}
+
+func openFilledTxIndex(ctx context.Context, addr string) (*clickhouse.TxIndexReader, error) {
+	lake, err := clickhouse.NewTxIndexReader(ctx, addr)
+	if err != nil {
+		return nil, fmt.Errorf("clickhouse open %s: %w", addr, err)
+	}
+	if err := refuseUnfilledTxIndex(ctx, lake.Covered); err != nil {
+		_ = lake.Close()
+		return nil, err
+	}
+	return lake, nil
+}
+
+// refuseUnfilledTxIndex stops a historical walk while the lookup table is part-filled: every unfilled hash would read as "no lake
+// transaction" and the run would report success with nothing tagged.
+func refuseUnfilledTxIndex(ctx context.Context, covered func(context.Context) (bool, error)) error {
+	ok, err := covered(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("tag-tx-index: stellar.tx_hash_lookup has no completed full fill, so an unfilled hash would look like a missing transaction: run ch-txindex-backfill -full -write first")
+	}
 	return nil
 }
 

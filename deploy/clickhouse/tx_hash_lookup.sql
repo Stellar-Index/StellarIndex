@@ -14,16 +14,14 @@
 -- *** ORDERING *** on a deployment with history. The indexer, the aggregator, the
 -- api and stellarindex-ops all read or fill this table.
 --   1. Apply this file. The views index every later transaction.
---   2. With a stellarindex-ops of the release that reads the new table (an older one
---      fills tx_hash_index instead):
+--   2. Ten minutes later, with a stellarindex-ops of the release that reads the new
+--      table (an older one fills tx_hash_index instead):
 --        stellarindex-ops ch-txindex-backfill -full -write
---      It refuses a lake with a missing ledger, and writes the coverage row when it
---      completes. A run resumed with -from writes none: insert it by hand once step 3
---      passes, with <tip> the last ledger compared:
---        INSERT INTO stellar.tx_hash_lookup_coverage (covered_from, covered_to) VALUES (2, <tip>);
+--      It refuses a lake with a missing ledger or a view that is absent or newer than
+--      that, and writes the coverage row when it completes. Never insert that row by
+--      hand, and after an interruption run -full again: a run resumed with -from
+--      writes no row. tag-tx-index refuses to run until the row exists.
 --   3. Run the comparison at the bottom. If it differs, TRUNCATE the coverage table.
---      If it matches, check that the coverage table holds a row: without one every
---      lookup takes the scan.
 --   4. Deploy the release. A process that started before step 1 keeps "table absent"
 --      until it is restarted.
 --   5. Once no older binary runs or may be rolled back to, drop the old objects, views first:

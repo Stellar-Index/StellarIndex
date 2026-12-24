@@ -167,3 +167,21 @@ func TestParseTxIndexRange(t *testing.T) {
 		t.Errorf("range = [%s, %s), want UTC [2026-09-29, 2026-09-30)", from, to)
 	}
 }
+
+// A part-filled lookup table answers "no such transaction" for every unfilled hash, so the walk must not start on one.
+func TestRefuseUnfilledTxIndex(t *testing.T) {
+	for name, tc := range map[string]struct {
+		covered bool
+		err     error
+		want    string
+	}{
+		"filled":     {covered: true},
+		"unfilled":   {want: "ch-txindex-backfill -full -write"},
+		"unreadable": {err: errors.New("dial refused"), want: "dial refused"},
+	} {
+		err := refuseUnfilledTxIndex(context.Background(), func(context.Context) (bool, error) { return tc.covered, tc.err })
+		if (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+}

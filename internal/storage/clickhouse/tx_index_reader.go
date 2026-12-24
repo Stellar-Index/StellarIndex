@@ -43,6 +43,15 @@ func NewTxIndexReader(ctx context.Context, addr string) (*TxIndexReader, error) 
 	return &TxIndexReader{conn: conn}, nil
 }
 
+// Covered reports whether a completed full fill marked tx_hash_lookup as whole; until then an absent hash may only be unfilled.
+func (r *TxIndexReader) Covered(ctx context.Context) (bool, error) {
+	var n uint64
+	if err := r.conn.QueryRow(ctx, `SELECT count() FROM stellar.tx_hash_lookup_coverage`).Scan(&n); err != nil {
+		return false, fmt.Errorf("clickhouse: tx_hash_lookup coverage: %w", err)
+	}
+	return n > 0, nil
+}
+
 // txIndexChunk bounds each IN-list: the table has no partition, so a wide
 // list reads a granule per unmerged part per key and trips MEMORY_LIMIT.
 const txIndexChunk = 500

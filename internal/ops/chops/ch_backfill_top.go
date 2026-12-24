@@ -15,22 +15,27 @@ const genesisLedger = 2
 // resolution is testable without a live lake.
 var contiguousLakeTip = clickhouse.ContiguousWatermark
 
-// resolveHistoryTop is resolveBackfillTop for a genesis-to-tip run whose completion marks a table as whole. It refuses a lake with a hole:
-// the run would stop below it, and the ledgers above it that were loaded before the table's views existed would be marked but missing.
-func resolveHistoryTop(ctx context.Context, chAddr string) (uint32, error) {
-	newest, err := lakeMaxLedger(ctx, chAddr) // read before the tip, so a ledger landing in between is no hole
-	if err != nil {
-		return 0, fmt.Errorf("resolve the newest lake ledger: %w", err)
+// resolveHistoryTop resolves the contiguous tip and, for an open-ended run, refuses one short of the raw lake max: a completion mark
+// vouches for the whole table, so ledgers above a hole that landed before the run would be marked but missing. The raw max is read
+// first, so a ledger landing in between is no hole.
+func resolveHistoryTop(ctx context.Context, chAddr string, from, to uint32) (uint32, error) {
+	var newest uint32
+	if to == 0 {
+		m, err := lakeMaxLedger(ctx, chAddr)
+		if err != nil {
+			return 0, fmt.Errorf("resolve the newest lake ledger: %w", err)
+		}
+		newest = m
 	}
-	tip, err := resolveBackfillTop(ctx, chAddr, genesisLedger, 0)
+	top, err := resolveProofTop(ctx, chAddr, from, to)
 	if err != nil {
 		return 0, err
 	}
-	if tip < newest {
-		return 0, fmt.Errorf("stellar.ledgers is missing ledger %d but reaches %d: a full run would mark history it did not fill; heal the hole with ch-live-catchup and re-run, or pass -to %d to fill the prefix without the marker",
-			tip+1, newest, tip)
+	if top < newest {
+		return 0, fmt.Errorf("the lake is not contiguous: stellar.ledgers is missing ledger %d below its max %d (an unhealed hole); heal it with ch-live-catchup and re-run",
+			top+1, newest)
 	}
-	return tip, nil
+	return top, nil
 }
 
 // resolveBackfillTop resolves the inclusive upper ledger against the lake's CONTIGUOUS tip from `from`, never its raw max: the LiveSink

@@ -34,6 +34,33 @@ func BackfillTxHashIndex(ctx context.Context, addr string, from, to, window uint
 		}, logf)
 }
 
+// TxHashLookupViews is the state of the two views feeding tx_hash_lookup.
+type TxHashLookupViews struct {
+	Complete bool          // both exist
+	Identity string        // changes when either is dropped, recreated or altered
+	Age      time.Duration // since the later one was created or altered, by the server's clock
+}
+
+// ReadTxHashLookupViews reads TxHashLookupViews.
+func ReadTxHashLookupViews(ctx context.Context, addr string) (TxHashLookupViews, error) {
+	var v TxHashLookupViews
+	conn, err := openRead(ctx, addr)
+	if err != nil {
+		return v, err
+	}
+	defer func() { _ = conn.Close() }()
+	var n uint64
+	var age int64
+	if err := conn.QueryRow(ctx, `SELECT count(),
+			arrayStringConcat(arraySort(groupArray(concat(name, ' ', toString(uuid), ' ', toString(metadata_modification_time)))), ', '),
+			toInt64(dateDiff('second', max(metadata_modification_time), now()))
+		FROM system.tables WHERE database = 'stellar' AND name IN ('tx_hash_lookup_mv', 'tx_hash_lookup_inner_mv')`).Scan(&n, &v.Identity, &age); err != nil {
+		return v, fmt.Errorf("clickhouse: tx_hash_lookup views: %w", err)
+	}
+	v.Complete, v.Age = n == 2, time.Duration(age)*time.Second
+	return v, nil
+}
+
 // MarkTxHashIndexCovered records that tx_hash_lookup holds every transaction in [from, to] so an index miss is authoritative; call only after a genesis-to-tip BackfillTxHashIndex succeeded.
 func MarkTxHashIndexCovered(ctx context.Context, addr string, from, to uint32) error {
 	conn, err := openRead(ctx, addr)

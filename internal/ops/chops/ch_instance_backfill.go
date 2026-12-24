@@ -56,9 +56,9 @@ func chInstanceBackfill(args []string) error {
 		})
 }
 
-// instanceMVSettle is how long the view must have existed: Sink writes stellar.ledgers last, so a view born mid-flush
+// viewSettle is how long a feeding view must have existed: Sink writes stellar.ledgers last, so a view born mid-flush
 // can miss a ledger the backfill's tip does not yet include.
-const instanceMVSettle = 10 * time.Minute
+const viewSettle = 10 * time.Minute
 
 // Seams so the watermark decision is testable without a live lake.
 var (
@@ -102,8 +102,8 @@ func runGenesisBackfill(ctx context.Context, addr, table string, fill genesisFil
 		logf("no genesis watermark: start state unreadable: %v", startErr)
 	case !start.MVExists:
 		logf("no genesis watermark: %s_mv did not exist before the run, so ledgers after %d are uncovered", table, last)
-	case start.MVAge < instanceMVSettle:
-		logf("no genesis watermark: %s_mv is %s old, under the %s settle margin", table, start.MVAge, instanceMVSettle)
+	case start.MVAge < viewSettle:
+		logf("no genesis watermark: %s_mv is %s old, under the %s settle margin", table, start.MVAge, viewSettle)
 	case last < start.RawMaxLedger:
 		logf("no genesis watermark: contiguous tip %d is below the raw lake tip %d (a hole)", last, start.RawMaxLedger)
 	case endErr != nil:

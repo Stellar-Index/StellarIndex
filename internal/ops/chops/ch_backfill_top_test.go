@@ -116,33 +116,19 @@ func TestResolveHistoryTop(t *testing.T) {
 		want    uint32
 		wantErr string
 	}{
-		"hole below the tip":         {newest: topRawLakeMax, wantErr: "missing ledger 63410000 but reaches 63420000"},
+		"hole below the tip":         {newest: topRawLakeMax, wantErr: "missing ledger 63410000 below its max 63420000"},
 		"no hole":                    {newest: topContiguousTip, want: topContiguousTip},
 		"a ledger landed in between": {newest: topContiguousTip - 1, want: topContiguousTip},
 		"newest ledger unreadable":   {readErr: errors.New("dial refused"), wantErr: "dial refused"},
 	} {
 		lakeMaxLedger = func(context.Context, string) (uint32, error) { return tc.newest, tc.readErr }
-		got, err := resolveHistoryTop(context.Background(), "ch")
+		got, err := resolveHistoryTop(context.Background(), "ch", genesisLedger, 0)
 		if tc.wantErr == "" && (err != nil || got != tc.want) {
 			t.Errorf("%s = (%d, %v), want %d", name, got, err, tc.want)
 		}
 		if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.wantErr)
 		}
-	}
-}
-
-// The full run, and only it, takes the bound that refuses a hole.
-func TestTxIndexBackfill_FullRunRefusesAHole(t *testing.T) {
-	stubContiguousTip(t)
-	orig := lakeMaxLedger
-	lakeMaxLedger = func(context.Context, string) (uint32, error) { return topRawLakeMax, nil }
-	t.Cleanup(func() { lakeMaxLedger = orig })
-	if err := chTxIndexBackfill([]string{"-full", "-dry-run"}); err == nil || !strings.Contains(err.Error(), "missing ledger 63410000") {
-		t.Fatalf("-full: err = %v, want a refusal naming the hole", err)
-	}
-	if err := chTxIndexBackfill([]string{"-to", "63000000", "-dry-run"}); err != nil {
-		t.Fatalf("-to below the hole: %v", err)
 	}
 }
 

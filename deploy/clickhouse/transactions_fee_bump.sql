@@ -20,6 +20,7 @@
 -- The new indexer's flushTxs INSERT and the new api's transaction reads name
 -- these columns explicitly. A binary that ships before the ALTER fails every
 -- transactions insert (INGEST HALTS) and every transaction read. Sequence:
+--   0. Apply tx_hash_lookup.sql if stellar.tx_hash_lookup is absent: the view below writes to it.
 --   1. Apply this file on r1 (clickhouse-client --multiquery < transactions_fee_bump.sql).
 --   2. Verify (see the SELECTs at the bottom).
 --   3. THEN deploy the indexer + api binaries.

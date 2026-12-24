@@ -847,6 +847,10 @@ Subcommands:
                           below it). A bare invocation is REFUSED: -full runs the
                           whole ledger-2..tip history (~10.2B rows), or pass
                           an explicit -from (resume point) / -to bound.
+                          Only an uninterrupted -full run writes the marker
+                          that lets a lookup miss answer 404; it is refused
+                          over a hole in stellar.ledgers, or while a feeding
+                          view is absent or under 10 minutes old.
                           Prints a resume point per window; serialize it and
                           run under the root-<2G watchdog on r1.
   ch-participant-backfill [-ch-addr H:P] [-from N] [-to N] [-window N] [-max-decode-errors N] [-write]

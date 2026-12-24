@@ -58,9 +58,9 @@ is a hash-ordered lookup:
   live-sink retries and `ch-rebuild` re-derives dedupe) fed by
   `stellar.tx_hash_lookup_mv`. New transactions are indexed on ingest.
 - **Reader**: `ExplorerReader.TransactionByHash` resolves hash → ledger from
-  the index (probe-once availability), then runs the ledger-scoped query; it
-  falls back to the direct scan when the hash is not indexed, so there is no
-  correctness gap mid-backfill.
+  the index (probe-once availability), then runs the ledger-scoped query. Until
+  a full backfill writes the coverage marker it takes the direct scan; after
+  that, a hash the index lacks is a 404.
 - **Guard**: hourly `tx_hash_lookup_parity` assertion.
 - **Historical backfill** (operator): `stellarindex-ops ch-txindex-backfill`,
   windowed by `ledger_seq`; each window prints its `-from` resume point and
@@ -74,8 +74,8 @@ risks the CH-log → root-fill → Postgres-crash failure mode.
 ```sh
 clickhouse-client < /path/to/tier1_schema.sql   # CREATE ... IF NOT EXISTS — safe
 stellarindex-ops ch-txindex-backfill -ch-addr 127.0.0.1:9300 -full -window 5000000 -write
-# -from defaults to 2, -to 0 = current lake tip; on interrupt re-run
-# with the last printed "resume point -from N".
+# On interrupt, run -full again: a run resumed with -from N writes no coverage
+# marker, and lookups stay on the scan until one exists.
 ```
 
 ### 5. `/v1/accounts/{g}/movements` extreme-address timeout (BACKLOG #72)
