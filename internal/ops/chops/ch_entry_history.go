@@ -31,8 +31,8 @@ func chEntryHistory(args []string) error {
 	lendingOnly := fs.Bool("lending-only", false, "derive only stellar.lending_state_hourly (Blend and BLNT pool and backstop storage, and the Comet pools the backstops hold LP shares of; last change per key per hour) from its lending_state watermark, or the Blend factory genesis on first run, to the contiguous tip in partition-aligned windows; -window does not apply")
 	printPrefixes := fs.Bool("print-prefixes", false, "with -lending-only: print the lending registry and key prefixes and exit (reads only)")
 	prove := fs.Bool("prove", false, "with -lending-only: check the history against the lake at the watermark (latest row per key, every registered contract's keys, one row per changed key and hour over [-from, -to]) and exit (reads only); a key it could not compare within its bounded lake read is listed and the run exits non-zero as INCOMPLETE")
-	lockFile := fs.String("lock-file", lendingLockPath, "with -lending-only: flock serialising concurrent -write runs")
-	heartbeat := fs.String("heartbeat", "", "with -lending-only: ops-job heartbeat textfile path. Empty = "+opsutil.DefaultTextfileDir+"/ops_job_"+lendingJob+".prom when that directory exists")
+	lockFile := fs.String("lock-file", "", "flock serialising concurrent -write runs. Empty = "+sponsorshipLockPath+", or "+lendingLockPath+" with -lending-only")
+	heartbeat := fs.String("heartbeat", "", "ops-job heartbeat textfile path. Empty = "+opsutil.DefaultTextfileDir+"/ops_job_ch_entry_history.prom (ops_job_ch_entry_history_lending.prom with -lending-only) when that directory exists")
 	contracts := fs.String("lending-contract", "", "with -lending-only -from: comma-separated registered contracts; re-derive only their keys over [-from, -to] (at most the watermark), never moving the watermark or the heartbeat, and arming the interest redo only if one is an interest pool")
 	var interest interestFlags
 	interest.register(fs)
@@ -41,6 +41,9 @@ func chEntryHistory(args []string) error {
 		return err
 	}
 	if *lendingOnly || *printPrefixes || *prove || *contracts != "" || interest != (interestFlags{}) {
+		if *lockFile == "" {
+			*lockFile = lendingLockPath
+		}
 		r := lendingRun{
 			chAddr: *chAddr, from: uint32(*from), to: uint32(*to), floor: uint32(*floorLedger), dryRun: gate.DryRun(), //nolint:gosec // ledger numbers fit uint32
 			lockFile: *lockFile, heartbeat: *heartbeat, printPrefixes: *printPrefixes, prove: *prove, interest: interest,
@@ -60,47 +63,103 @@ func chEntryHistory(args []string) error {
 		return runSponsorshipProof(ctx, *chAddr, strings.Split(*proof, ","), os.Stdout)
 	}
 	gate.Banner()
-	dryRun := gate.DryRun()
-
-	ctx, cancel := opsutil.SignalContext()
-	defer cancel()
-	if *totalsOnly {
-		return runTotalsOnly(ctx, *chAddr, uint32(*from), uint32(*to), uint32(*window), dryRun) //nolint:gosec // ledger numbers fit uint32
+	run := sponsorshipRun{chAddr: *chAddr, from: uint32(*from), to: uint32(*to), window: uint32(*window), floor: uint32(*floorLedger), dryRun: gate.DryRun(), maxDecodeErrs: *maxDecodeErrs} //nolint:gosec // ledger numbers fit uint32
+	if run.dryRun {
+		return run.exec(*totalsOnly)
 	}
-
-	start, last, err := resolveDeriveRange(ctx, *chAddr, "ch-entry-history", uint32(*from), uint32(*to), uint32(*floorLedger), clickhouse.SponsorshipWatermark, dryRun) //nolint:gosec // ledger numbers fit uint32
+	if *lockFile == "" {
+		*lockFile = sponsorshipLockPath
+	}
+	unlock, err := acquireRollupLock(sponsorshipJob, *lockFile)
 	if err != nil {
 		return err
 	}
-	if last < start {
-		fmt.Fprintf(os.Stderr, "ch-entry-history: nothing to derive (start %d, contiguous tip %d)\n", start, last)
-		return nil
+	defer unlock()
+	if *totalsOnly {
+		return run.exec(true)
 	}
-	if !dryRun {
+	run.hb = opsutil.NewJobHeartbeat(sponsorshipJob, *heartbeat, nil)
+	run.hb.Start()
+	err = run.exec(false)
+	run.hb.Stop(err == nil)
+	return errors.Join(err, run.hb.FinalWriteErr())
+}
+
+// sponsorshipJob names the sponsorship derive's lock, heartbeat and log lines.
+const sponsorshipJob = "ch-entry-history"
+
+const sponsorshipLockPath = "/var/lib/stellarindex/ch-entry-history.lock"
+
+type sponsorshipRun struct {
+	chAddr                  string
+	from, to, window, floor uint32
+	dryRun                  bool
+	maxDecodeErrs           uint64
+	hb                      *opsutil.JobHeartbeat // nil in a dry or totals-only run
+}
+
+func (r sponsorshipRun) exec(totalsOnly bool) error {
+	ctx, cancel := opsutil.SignalContext()
+	defer cancel()
+	if totalsOnly {
+		return runTotalsOnly(ctx, r.chAddr, r.from, r.to, r.window, r.dryRun)
+	}
+
+	start, last, err := resolveDeriveRange(ctx, r.chAddr, "ch-entry-history", r.from, r.to, r.floor, clickhouse.SponsorshipWatermark, r.dryRun)
+	if err != nil {
+		return err
+	}
+	return r.derive(ctx, start, last)
+}
+
+// derive runs [start, last], a -write run clamped to the entry_index watermark.
+func (r sponsorshipRun) derive(ctx context.Context, start, last uint32) error {
+	st := newEntryHistoryStats()
+	limit := "contiguous tip"
+	progress := func(uint64, uint32) {}
+	if !r.dryRun {
+		thru, err := sponsorshipEventsWatermark(ctx, r.chAddr)
+		if err != nil {
+			return fmt.Errorf("read sponsorship_events watermark: %w", err)
+		}
+		progress = sponsorshipProgress(r.hb, thru, st)
 		// The account route proves in-force sponsorships against the entry index, so the events never run ahead of it.
-		idx, err := clickhouse.EntryIndexWatermark(ctx, *chAddr)
+		idx, err := sponsorshipIndexWatermark(ctx, r.chAddr)
 		if err != nil {
 			return fmt.Errorf("read entry_index watermark: %w", err)
 		}
 		if idx < last {
-			last = idx
-		}
-		if last < start {
-			fmt.Fprintf(os.Stderr, "ch-entry-history: nothing to derive (start %d, entry_index watermark %d)\n", start, last)
-			return nil
+			last, limit = idx, "entry_index watermark"
 		}
 	}
-	st := newEntryHistoryStats()
-	if err := runEntryHistory(ctx, *chAddr, start, last, uint32(*window), dryRun, st); err != nil { //nolint:gosec // window fits uint32
+	if last < start {
+		fmt.Fprintf(os.Stderr, "ch-entry-history: nothing to derive (start %d, %s %d)\n", start, limit, last)
+		return nil
+	}
+	if err := runEntryHistory(ctx, r.chAddr, start, last, r.window, r.dryRun, st, progress); err != nil {
 		return err
 	}
 	st.report(start, last)
-	return enforceDecodeBudget("ch-entry-history", st.skipped, *maxDecodeErrs)
+	return enforceDecodeBudget("ch-entry-history", st.skipped, r.maxDecodeErrs)
+}
+
+// sponsorshipProgress reports the watermark thru at once, then each window as its events land. The cursor never reads below the watermark thru, since a re-derive
+// under it leaves the table as current as it was; a landed window's skips are counted because no later run revisits them.
+func sponsorshipProgress(hb *opsutil.JobHeartbeat, thru uint32, st *entryHistoryStats) func(windows uint64, cursor uint32) {
+	const reason = "decode_failed"
+	hb.Skipped(reason, 0)
+	hb.Progress(0, uint64(thru))
+	var reported uint64
+	return func(windows uint64, cursor uint32) {
+		hb.Progress(windows, uint64(max(cursor, thru)))
+		hb.Skipped(reason, st.skipped-reported)
+		reported = st.skipped
+	}
 }
 
 // runEntryHistory derives [start, last] window by window, advancing the
-// watermark after each written window, then refreshing its totals buckets.
-func runEntryHistory(ctx context.Context, chAddr string, start, last, window uint32, dryRun bool, st *entryHistoryStats) error {
+// watermark after each written window, then reporting progress and refreshing its totals buckets.
+func runEntryHistory(ctx context.Context, chAddr string, start, last, window uint32, dryRun bool, st *entryHistoryStats, progress func(windows uint64, cursor uint32)) error {
 	runStart := time.Now()
 	totals := sponsorshipTotalsFollower{addr: chAddr}
 	var sweep *supersededSweep
@@ -113,6 +172,7 @@ func runEntryHistory(ctx context.Context, chAddr string, start, last, window uin
 			return err
 		}
 	}
+	var windows uint64
 	for lo := start; ; {
 		hi := last
 		if last-lo >= window {
@@ -122,9 +182,15 @@ func runEntryHistory(ctx context.Context, chAddr string, start, last, window uin
 		if err != nil {
 			return fmt.Errorf("window [%d,%d]: %w — %s", lo, hi, err, sweep.resumeHint(lo))
 		}
+		windows++
 		if !dryRun {
-			if err := landSponsorshipWindow(ctx, chAddr, sweep, &totals, lo, hi); err != nil {
+			if err := landSponsorshipWindow(ctx, chAddr, sweep, lo, hi); err != nil {
 				return err
+			}
+			// Before the totals: the watermark has passed this window, so a totals failure must not hide its skips.
+			progress(windows, hi)
+			if err := totals.follow(ctx, lo, hi); err != nil {
+				return fmt.Errorf("window [%d,%d] totals: %w", lo, hi, err)
 			}
 		}
 		fmt.Fprintf(os.Stderr, "ch-entry-history: window [%d,%d] done — %d sponsorship events (elapsed %s)\n",
@@ -136,16 +202,13 @@ func runEntryHistory(ctx context.Context, chAddr string, start, last, window uin
 	}
 }
 
-// landSponsorshipWindow finishes a written window: sweep what it replaced, advance the watermark, refresh its totals.
-func landSponsorshipWindow(ctx context.Context, chAddr string, sweep *supersededSweep, totals *sponsorshipTotalsFollower, lo, hi uint32) error {
+// landSponsorshipWindow finishes a written window: sweep what it replaced, then advance the watermark.
+func landSponsorshipWindow(ctx context.Context, chAddr string, sweep *supersededSweep, lo, hi uint32) error {
 	if err := sweep.window(ctx, lo, hi); err != nil {
 		return fmt.Errorf("window [%d,%d]: %w — %s", lo, hi, err, sweep.resumeHint(lo))
 	}
 	if err := setSponsorshipWatermark(ctx, chAddr, lo, hi); err != nil {
 		return fmt.Errorf("advance watermark to %d: %w", hi, err)
-	}
-	if err := totals.follow(ctx, lo, hi); err != nil {
-		return fmt.Errorf("window [%d,%d] totals: %w", lo, hi, err)
 	}
 	return nil
 }
@@ -157,6 +220,7 @@ var (
 	setSponsorshipWatermark     = clickhouse.SetSponsorshipWatermark
 	sponsorshipTotalsWatermark  = clickhouse.SponsorshipTotalsWatermark
 	sponsorshipEventsWatermark  = clickhouse.SponsorshipWatermark
+	sponsorshipIndexWatermark   = clickhouse.EntryIndexWatermark
 	sponsorshipServerNow        = clickhouse.ServerNow
 	deleteSupersededSponsorship = clickhouse.DeleteSupersededSponsorshipEvents
 	refreshSponsorshipTotals    = clickhouse.RefreshSponsorshipTotals

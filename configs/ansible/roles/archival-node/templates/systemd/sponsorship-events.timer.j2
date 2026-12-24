@@ -1,0 +1,19 @@
+# systemd timer: sponsorship lifecycle catch-up — every 10 minutes, the entry
+# index's own cadence, which it may never pass.
+#
+# Rendered by Ansible. Companion to sponsorship-events.service. Enabled by hand
+# once the history is filled (deploy/clickhouse/sponsorship_events.sql).
+
+[Unit]
+Description=sponsorship lifecycle catch-up, every 10 minutes
+Documentation=https://github.com/Stellar-Index/StellarIndex/blob/main/deploy/clickhouse/sponsorship_events.sql
+
+[Timer]
+OnBootSec=45min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=120
+Persistent=true
+Unit=sponsorship-events.service
+
+[Install]
+WantedBy=timers.target

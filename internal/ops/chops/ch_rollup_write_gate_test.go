@@ -104,6 +104,7 @@ func TestBoardRollupUnitsPassWrite(t *testing.T) {
 		"cohort-rollup.service.j2",
 		"entry-index.service.j2",
 		"lending-state.service.j2",
+		"sponsorship-events.service.j2",
 	} {
 		body := readRepoFile(t, "configs/ansible/roles/archival-node/templates/systemd/"+unit)
 		start := strings.Index(body, "ExecStart=")
@@ -239,6 +240,7 @@ func TestRollupUnitsCanWriteTheirLock(t *testing.T) {
 		{"cohort-rollup.service.j2", cohortRollupLockPath},
 		{"entry-index.service.j2", entryIndexLockPath},
 		{"lending-state.service.j2", lendingLockPath},
+		{"sponsorship-events.service.j2", sponsorshipLockPath},
 	} {
 		t.Run(tc.unit, func(t *testing.T) {
 			unit := readRepoFile(t, "configs/ansible/roles/archival-node/templates/systemd/"+tc.unit)
@@ -286,6 +288,18 @@ func TestRollupCLIsSerializeOnTheirLock(t *testing.T) {
 			name: "ch-entry-index",
 			run: func(lockFile string) error {
 				return chEntryIndex([]string{"-write", "-lock-file", lockFile})
+			},
+		},
+		{
+			name: "ch-entry-history",
+			run: func(lockFile string) error {
+				return chEntryHistory([]string{"-write", "-lock-file", lockFile})
+			},
+		},
+		{
+			name: "ch-entry-history -totals-only",
+			run: func(lockFile string) error {
+				return chEntryHistory([]string{"-totals-only", "-write", "-lock-file", lockFile})
 			},
 		},
 		{

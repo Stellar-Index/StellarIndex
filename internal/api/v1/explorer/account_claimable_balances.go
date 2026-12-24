@@ -109,7 +109,7 @@ func (h *Handler) writeAccountClaimables(w http.ResponseWriter, r *http.Request,
 		Account: account, ClaimableBalances: balances, ThroughLedger: wm, LowerBound: capped || scan.Unresolved > 0,
 		CoverageNote: accountClaimableNote(wm, capped, indexed, scan.Unresolved),
 	}
-	h.writeJSONAt(w, out, h.movementsStale(ctx, wm), false, time.Time{})
+	h.writeJSONAt(w, out, h.entryHistoryStale(ctx, wm), false, time.Time{})
 }
 
 // claimableBalancesFor keeps the balances whose claimants include the account; the reader's byte prefilter also

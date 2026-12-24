@@ -1397,6 +1397,9 @@ paths:
         CEILING: the feed ends at `through_ledger`, the entry index's
         watermark. While the index has not been built the route answers 503
         (`entry-index-not-built`).
+        `flags.stale` is set when it trails the lake tip by more than 432
+        ledgers, about 36 minutes, or the lake is stale: the jobs behind it
+        run every 10 to 12 minutes.
 
         LOWER BOUND: `lower_bound` is always true today. The index lists
         trustline changes only, so a claimable-balance or liquidity-pool
@@ -1500,6 +1503,9 @@ paths:
         CEILING: the history ends at `through_ledger`, the entry index's
         watermark. While the index has not been built the route answers 503
         (`entry-index-not-built`).
+        `flags.stale` is set when it trails the lake tip by more than 432
+        ledgers, about 36 minutes, or the lake is stale: the jobs behind it
+        run every 10 to 12 minutes.
       parameters:
         - { $ref: "#/components/parameters/AssetIdPath" }
       responses:
@@ -17077,6 +17083,9 @@ paths:
         CEILING: the feed ends at `through_ledger`, the entry index's
         watermark. Until the index is built on the deployment the route
         answers 503 (`entry-index-not-built`).
+        `flags.stale` is set when it trails the lake tip by more than 432
+        ledgers, about 36 minutes, or the lake is stale: the jobs behind it
+        run every 10 to 12 minutes.
 
         LOWER BOUND: a page may end short of `limit` when the walk over a
         sparse role hit its pass cap; it then carries `lower_bound` true and
@@ -17185,6 +17194,9 @@ paths:
         CEILING: the view runs through `through_ledger`, the entry index's
         watermark. Until the index is built on the deployment the route
         answers 503 (`entry-index-not-built`).
+        `flags.stale` is set when it trails the lake tip by more than 432
+        ledgers, about 36 minutes, or the lake is stale: the jobs behind it
+        run every 10 to 12 minutes.
 
         LOWER BOUND: one read examines the account's 200 most recent
         claimant ledgers and at most 500 balances. An account past either
@@ -17286,6 +17298,9 @@ paths:
         watermark, which is set only once the role has been built from the
         lake's first ledger. Until then the route answers 503
         (`signer-index-not-built`).
+        `flags.stale` is set when it trails the lake tip by more than 432
+        ledgers, about 36 minutes, or the lake is stale: the jobs behind it
+        run every 10 to 12 minutes.
 
         LOWER BOUND: one read examines the key's 200 most recent signer
         ledgers and at most 500 candidate accounts. Past either cap the
@@ -17385,6 +17400,9 @@ paths:
         CEILING: `through_ledger` is the entry-history watermark. Until the
         lifecycle is derived on the deployment the route answers 503
         (`sponsorships-not-built`).
+        `flags.stale` is set when it trails the lake tip by more than 432
+        ledgers, about 36 minutes, or the lake is stale: the jobs behind it
+        run every 10 to 12 minutes.
       parameters:
         - name: g_strkey
           in: path

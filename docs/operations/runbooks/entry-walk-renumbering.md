@@ -90,7 +90,7 @@ Views fed by every re-extract:
 | `ttl_live_until` | RMT(`version`), `key_hash` | windowed delete on the version range + reproject |
 | `contract_instance_changes` | RMT(`ingested_at`), `(contract_hash, ledger_seq, tx_hash, change_index)` | delete the old rows (orphans) |
 | `contract_instance_changes_old` | RMT(`ingested_at`), `(contract_hash, ledger_seq, change_index)` | same delete |
-| `sponsorship_events` | RMT(`ingested_at`), `(sponsor, sponsored, kind, key_id, ledger, tx_hash, op_index, change_index)` | only after step 6 passed (run earlier, it re-reads the old-numbered rows too): `ch-entry-history -from <lo> -write` rewrites each window, then deletes each earlier row it rewrote and reports the ones it did not |
+| `sponsorship_events` | RMT(`ingested_at`), `(sponsor, sponsored, kind, key_id, ledger, tx_hash, op_index, change_index)` | only after step 6 passed (run earlier, it re-reads the old-numbered rows too): `ch-entry-history -from <lo> -write`, run as the service user, rewrites each window, then deletes each earlier row it rewrote and reports the ones it did not |
 
 For the two `contract_instance_changes*` deletes exclude the 07-03 rows (`tx_hash = ''` and `ingested_at` on 07-03); `_old` has no `tx_hash`, so exclude by `ingested_at` date alone.
 
@@ -125,7 +125,7 @@ SETTINGS max_bytes_before_external_group_by = 8e9
 
 `ttl_live_until` gets the same delete (`version >= a<<32 AND version < b<<32`) and an `argMax` reproject over its own view expressions. Option B (side-by-side) is not used at lake scale.
 
-Pause these timers for the repair (stop `X.timer` after confirming `X.service` is inactive); restart once verified: holders-rollup, cohort-rollup, creators-rollup, sponsors-rollup, census-rollup, issuer-flags, ch-supply, supply-snapshot, supply-verify-rollup, verify-network-state, verify-served-values, compute-completeness, compute-completeness-sdex, compute-completeness-sep41, verify-lake. Leave ch-live-catchup running.
+Pause these timers for the repair (stop `X.timer` after confirming `X.service` is inactive); restart once verified: holders-rollup, cohort-rollup, creators-rollup, sponsors-rollup, census-rollup, issuer-flags, ch-supply, supply-snapshot, supply-verify-rollup, verify-network-state, verify-served-values, compute-completeness, compute-completeness-sdex, compute-completeness-sep41, verify-lake, entry-index, lending-state, sponsorship-events. Leave ch-live-catchup running.
 
 ### Targeted: ledger-upgrade rows only
 

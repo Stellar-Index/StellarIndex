@@ -329,9 +329,22 @@ func movementsSplit(wm uint32) (chCeiling, pgFloor uint32) {
 // matching lakeStaleThreshold. The derive tracks the tip every 1-30 s, so more lag means it stopped or hit a lake hole.
 const cap67MovementsStaleLedgers uint32 = 60
 
+// entryHistoryStaleLedgers bounds the reads paced by timers: the entry index runs every 10-12 min and the sponsorship derive, which may
+// not pass it, on the same cadence, so a healthy one trails by up to two cycles. Three cycles (36 min of ~5 s ledgers) means one stopped.
+const entryHistoryStaleLedgers uint32 = 432
+
 // movementsStale is the feed's flags.stale: the lake is stale, or `wm` trails the lake tip by more than [cap67MovementsStaleLedgers].
 // wm == 0 (no archive) is not stale (the coverage note scopes it), and an unreadable lake watermark degrades to not-stale.
 func (h *Handler) movementsStale(ctx context.Context, wm uint32) bool {
+	return h.trailsLake(ctx, wm, cap67MovementsStaleLedgers)
+}
+
+// entryHistoryStale is movementsStale for the reads behind the entry index or sponsorship watermark.
+func (h *Handler) entryHistoryStale(ctx context.Context, wm uint32) bool {
+	return h.trailsLake(ctx, wm, entryHistoryStaleLedgers)
+}
+
+func (h *Handler) trailsLake(ctx context.Context, wm, limit uint32) bool {
 	if h.LakeWatermark == nil {
 		return false
 	}
@@ -339,7 +352,7 @@ func (h *Handler) movementsStale(ctx context.Context, wm uint32) bool {
 	if !ok {
 		return false
 	}
-	return lakeStale || (wm > 0 && tip > wm && tip-wm > cap67MovementsStaleLedgers)
+	return lakeStale || (wm > 0 && tip > wm && tip-wm > limit)
 }
 
 // fetchSEP41MovementsTail reads the Postgres recent-tail half of the merge. coverageNote is non-empty when no reader is wired or the read

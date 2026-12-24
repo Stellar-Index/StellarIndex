@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Stellar-Index/StellarIndex/internal/entryhistory"
 	"github.com/Stellar-Index/StellarIndex/internal/events"
+	"github.com/Stellar-Index/StellarIndex/internal/ops/opsutil"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blnt"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
@@ -310,7 +312,7 @@ func TestRunEntryHistory_WritesOnlySponsorshipEvents(t *testing.T) {
 	}
 	totals := stubSponsorshipTotals(t, 0, nil)
 	st := newEntryHistoryStats()
-	if err := runEntryHistory(context.Background(), "unused", ehLedger, ehLedger+2, 10, false, st); err != nil {
+	if err := runEntryHistory(context.Background(), "unused", ehLedger, ehLedger+2, 10, false, st, func(uint64, uint32) {}); err != nil {
 		t.Fatalf("runEntryHistory: %v", err)
 	}
 	if len(inserted) != 1 || inserted[0].Sponsor != ehAlice || inserted[0].Sponsored != ehBob ||
@@ -373,11 +375,17 @@ func TestRunEntryHistory_ReDeriveDeletesSupersededRows(t *testing.T) {
 			}
 			stubSponsorshipTotals(t, 0, nil).events = tc.watermark
 
-			if err := runEntryHistory(context.Background(), "unused", tc.start, 16, 3, false, newEntryHistoryStats()); err != nil {
+			var windows uint64
+			var cursor uint32
+			progress := func(w uint64, c uint32) { windows, cursor = w, c }
+			if err := runEntryHistory(context.Background(), "unused", tc.start, 16, 3, false, newEntryHistoryStats(), progress); err != nil {
 				t.Fatalf("runEntryHistory: %v", err)
 			}
 			if !slices.Equal(sweeps, tc.wantSweeps) {
 				t.Fatalf("deletes (lo, hi, rows inserted so far) = %v, want %v", sweeps, tc.wantSweeps)
+			}
+			if want := uint64(16-tc.start)/3 + 1; windows != want || cursor != 16 {
+				t.Errorf("last progress = %d windows through %d, want %d through 16", windows, cursor, want)
 			}
 		})
 	}
@@ -544,5 +552,113 @@ func TestLendingPoolFromDeploy_RealBLNTEvent(t *testing.T) {
 	ev.ContractID = blnt.MainnetBackstop
 	if _, err := lendingPoolFromDeploy(ev); err == nil {
 		t.Error("a deploy from a non-factory contract was accepted")
+	}
+}
+
+// heartbeatValue is the last sample of metric in a heartbeat textfile, "" when absent.
+func heartbeatValue(t *testing.T, file, metric string) string {
+	t.Helper()
+	b, err := os.ReadFile(file) //nolint:gosec // a path under t.TempDir
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, metric+"{") {
+			got = line[strings.LastIndex(line, " ")+1:]
+		}
+	}
+	return got
+}
+
+// TestSponsorshipDerive_Heartbeat pins what the lag and skipped-record alerts read from the heartbeat file.
+func TestSponsorshipDerive_Heartbeat(t *testing.T) {
+	const thru = 5000
+	totalsDown := errors.New("totals down")
+	bad := clickhouse.EntryHistorySourceRow{} // no entry image: the projector refuses it
+	for _, tc := range []struct {
+		name        string
+		start, last uint32
+		index       uint32
+		totals      error
+		wantErr     string
+		cursor      string
+		skipped     string
+	}{
+		{"nothing to derive reports the watermark", thru + 1, thru, thru, nil, "", "5000", "0"},
+		{"a re-derive below the watermark still reports it", 100, 109, thru, nil, "skipped as undecodable", "5000", "1"},
+		{"a catch-up stops at the index and reports it", thru + 1, thru + 50, thru + 20, nil, "skipped as undecodable", "5020", "2"},
+		{"a totals failure keeps the landed window's skip", thru + 1, thru + 10, thru + 20, totalsDown, "totals down", "5010", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origStream, origInsert, origSet, origNow, origDel, origIdx := streamSponsorshipCandidates, insertSponsorshipEvents, setSponsorshipWatermark, sponsorshipServerNow, deleteSupersededSponsorship, sponsorshipIndexWatermark
+			t.Cleanup(func() {
+				streamSponsorshipCandidates, insertSponsorshipEvents, setSponsorshipWatermark, sponsorshipServerNow, deleteSupersededSponsorship, sponsorshipIndexWatermark = origStream, origInsert, origSet, origNow, origDel, origIdx
+			})
+			streamSponsorshipCandidates = func(_ context.Context, _ string, _, _ uint32, fn func(clickhouse.EntryHistorySourceRow) error) error {
+				return fn(bad)
+			}
+			insertSponsorshipEvents = func(_ context.Context, _ string, rows []clickhouse.SponsorshipEvent) (int64, error) {
+				return int64(len(rows)), nil
+			}
+			setSponsorshipWatermark = func(context.Context, string, uint32, uint32) error { return nil }
+			sponsorshipServerNow = func(context.Context, string) (time.Time, error) { return time.Time{}, nil }
+			deleteSupersededSponsorship = func(context.Context, string, uint32, uint32, time.Time) (uint64, error) { return 0, nil }
+			sponsorshipIndexWatermark = func(context.Context, string) (uint32, error) { return tc.index, nil }
+			stubSponsorshipTotals(t, 0, tc.totals).events = thru
+
+			file := filepath.Join(t.TempDir(), "hb.prom")
+			r := sponsorshipRun{chAddr: "unused", window: 10, hb: opsutil.NewJobHeartbeat(sponsorshipJob, file, nil)}
+			r.hb.Start()
+			err := r.derive(context.Background(), tc.start, tc.last)
+			r.hb.Stop(err == nil)
+			if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("derive = %v, want %q", err, tc.wantErr)
+			}
+			if got := heartbeatValue(t, file, "stellarindex_ops_job_progress_cursor"); got != tc.cursor {
+				t.Errorf("cursor = %q, want %s", got, tc.cursor)
+			}
+			if got := heartbeatValue(t, file, "stellarindex_ops_job_skipped_total"); got != tc.skipped {
+				t.Errorf("skipped = %q, want %s", got, tc.skipped)
+			}
+		})
+	}
+}
+
+// TestChEntryHistory_DefaultLocks: each mode contends on its own default lock, so the two timers never block each other.
+func TestChEntryHistory_DefaultLocks(t *testing.T) {
+	if _, err := os.Stat(filepath.Dir(sponsorshipLockPath)); err == nil {
+		t.Skip("the deployed lock directory exists here")
+	}
+	for _, tc := range []struct {
+		lock string
+		args []string
+	}{
+		{sponsorshipLockPath, []string{"-write"}},
+		{lendingLockPath, []string{"-lending-only", "-write"}},
+	} {
+		t.Run(filepath.Base(tc.lock), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			release, err := acquireRollupLock("test", tc.lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if err := chEntryHistory(append(tc.args, "-ch-addr", "127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "already locked") {
+				t.Fatalf("chEntryHistory %v with %s held: %v, want lock contention", tc.args, tc.lock, err)
+			}
+		})
+	}
+}
+
+// TestChEntryHistory_FailsWhenItsHeartbeatCannotBeWritten: a frozen cursor would read as a stalled derive.
+func TestChEntryHistory_FailsWhenItsHeartbeatCannotBeWritten(t *testing.T) {
+	hb := filepath.Join(t.TempDir(), "hb.prom")
+	if err := os.MkdirAll(filepath.Join(hb, "occupied"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	err := chEntryHistory([]string{"-write", "-ch-addr", "127.0.0.1:1", "-lock-file", filepath.Join(t.TempDir(), "l.lock"), "-heartbeat", hb})
+	if err == nil || !strings.Contains(err.Error(), hb) {
+		t.Fatalf("chEntryHistory = %v, want an error naming the unwritable heartbeat %s", err, hb)
 	}
 }

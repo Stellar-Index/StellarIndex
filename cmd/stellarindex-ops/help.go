@@ -56,13 +56,14 @@ Subcommands:
                           A one-shot run exits non-zero when more transfer
                           events failed to decode than -max-decode-errors
                           (default 0); -follow logs them per window.
-  ch-entry-history -ch-addr ADDR [-from N] [-to N] [-window N] [-floor-ledger N] [-max-decode-errors N] [-write]
+  ch-entry-history -ch-addr ADDR [-from N] [-to N] [-window N] [-floor-ledger N] [-lock-file PATH] [-heartbeat PATH] [-max-decode-errors N] [-write]
                           Derive the sponsorship lifecycle
                           (stellar.sponsorship_events) from the paired pre/post
                           images of the classic entry changes that can carry a
                           transition. Resumes from its sponsorship_events
                           watermark and never writes past the entry_index
-                          watermark. Without -write it counts events.
+                          watermark; sponsorship-events.timer runs it every
+                          10 min. Without -write it counts events.
   ch-entry-history -lending-only -ch-addr ADDR [-from N] [-to N] [-floor-ledger N] [-lock-file PATH] [-heartbeat PATH] [-print-prefixes | -prove [-interest] | -lending-contract C,...] [-interest-init | -interest-only | -interest-pool C...] [-interest-max-windows N] [-interest-max-unordered N] [-interest-max-versions N] [-write]
                           Derive stellar.lending_state_hourly: the verbatim
                           last change per hour of every Blend and BLNT pool

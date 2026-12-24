@@ -5,7 +5,7 @@ status: draft
 severity: P3
 ---
 
-# Runbook — `stellarindex_ops_job_heartbeat_stale` / `stellarindex_ops_job_no_progress` / `stellarindex_ops_job_run_failed` / `stellarindex_entry_index_lagging` / `stellarindex_lending_state_lagging` / `stellarindex_lending_interest_lagging` / `stellarindex_lending_interest_redo_pending` / `stellarindex_lending_interest_proof_failed` / `stellarindex_lending_interest_proof_stale` / `stellarindex_lending_interest_unexplained_versions`
+# Runbook — `stellarindex_ops_job_heartbeat_stale` / `stellarindex_ops_job_no_progress` / `stellarindex_ops_job_run_failed` / `stellarindex_entry_index_lagging` / `stellarindex_lending_state_lagging` / `stellarindex_sponsorship_events_lagging` / `stellarindex_lending_interest_lagging` / `stellarindex_lending_interest_redo_pending` / `stellarindex_lending_interest_proof_failed` / `stellarindex_lending_interest_proof_stale` / `stellarindex_lending_interest_unexplained_versions`
 
 ## At a glance
 
@@ -201,13 +201,15 @@ Run it as the service user: `sudo -u stellarindex stellarindex-ops <job> …` (t
 
 ## Records skipped
 
-`stellarindex_ops_job_records_skipped` (P3 ticket) fires when `stellarindex_ops_job_skipped_total{reason!~"topic_not_token_shaped|not_token_shaped|judged_non_token"}` has risen over the last 3 hours (one skip fires it; it keeps firing 1 h). `ch-cap67-movements` and `ch-backfill` report it; the `ch-cap67-movements` `-follow` daemon drops a transfer/mint/burn/clawback event it cannot decode and advances the watermark, so `stellar.account_movements` lacks that event's rows. The raw event stays in `stellar.contract_events`.
+`stellarindex_ops_job_records_skipped` (P3 ticket) fires when `stellarindex_ops_job_skipped_total{reason!~"topic_not_token_shaped|not_token_shaped|judged_non_token"}` has risen over the last 3 hours (one skip fires it; it keeps firing 1 h). `ch-cap67-movements`, `ch-backfill` and `ch-entry-history` report it (the last has its own steps below); the `ch-cap67-movements` `-follow` daemon drops a transfer/mint/burn/clawback event it cannot decode and advances the watermark, so `stellar.account_movements` lacks that event's rows. The raw event stays in `stellar.contract_events`.
 
 Reasons: `topic_not_token_shaped` (an event without the address topics a token event carries, e.g. a pool's one-topic `mint`) and `not_token_shaped` (token-shaped topics whose body is neither a bare i128 nor a map with `amount`, e.g. an NFT's u32 id) are expected traffic, are metered and never alert; so is `judged_non_token`, a contract recorded in `judgedNonToken` (`internal/storage/clickhouse/supply_judged.go`) for that one reason. `token_topic_not_token_shaped` (`ch-cap67-movements` only) is a `topic_not_token_shaped` event from a contract whose token events decoded in the same window: a token emitting an event the topic rule would hide, named in the window's log line. `topic_unparseable` is a topic that is not ScVal XDR; `amount_not_i128` and `body_unparseable` are token-shaped bodies whose amount did not decode; `decode_failed` is a token-shaped body the decoder still refused (topics, close time). The one-shot run's `-max-decode-errors` budget counts only the alerting reasons.
 
 1. `journalctl -u <unit> | grep 'events skipped (decode)'` names each window `[lo,hi]`, its counts by reason, and the first 8 alerting `contract:reason` pairs.
 2. Read those contracts' events in the window from `stellar.contract_events` and find why the decoder refused them. A real token whose body shape changed is a decoder bug. A contract that is not a token: record the ledger, tx and body as evidence and open the PR adding it to `judgedNonToken` with that reason.
 3. After a decoder fix, re-derive the windows: `stellarindex-ops ch-cap67-movements -write -from <lo> -to <hi>` (idempotent; a `<lo>` above watermark+1, or above the floor before any watermark exists, is refused). The one-shot run exits non-zero if anything is still skipped.
+
+For `ops_job="ch-entry-history"`, `decode_failed` is an entry change in `stellar.ledger_entry_changes` whose images did not decode, so `stellar.sponsorship_events` lacks its transition. `journalctl -u sponsorship-events.service | grep 'changes skipped (decode)'` names the window. After a decoder fix, stop `sponsorship-events.timer`, re-derive with `sudo -u stellarindex stellarindex-ops ch-entry-history -from <lo> -to <hi> -write`, then start the timer.
 
 ## Entry index lagging
 
@@ -230,6 +232,17 @@ Check and fix:
 1. Timer alive: `systemctl list-timers lending-state.timer` and `journalctl -u lending-state.service -n 50`. The timer is enabled by hand as the last step of the runbook in `deploy/clickhouse/lending_state.sql`.
 2. A refused window names its reason: `is not contiguous` (lake hole; wait for `ch-backfill`), `lacks known pools` (the lake is missing a factory `deploy` event), or `without intra-ledger order` (the lake range's `intra_ledger_seq` must be re-derived first, then the range deleted and replayed per the replay decision rule in `docs/architecture/ingest-pipeline.md`).
 3. The initial catch-up fires this alert until it reaches the tip; that is progress while `progress_cursor` keeps rising.
+
+## Sponsorship events lagging
+
+`stellarindex_sponsorship_events_lagging` fires when the ledger `ch-entry-history` has derived through (its heartbeat's `progress_cursor`) trails the ledgerstream cursor by more than 20,000 ledgers for 30 minutes. A host where the job never reported stays quiet. The table backs `/v1/accounts/{g_strkey}/sponsorships`; a stall keeps serving an old ledger's arrangements, named in `through_ledger`.
+
+Check and fix:
+
+1. Timer alive: `systemctl list-timers sponsorship-events.timer` and `journalctl -u sponsorship-events.service -n 50`. The timer is enabled by hand as the last step of the runbook in `deploy/clickhouse/sponsorship_events.sql`.
+2. `nothing to derive` names the limit it met: `entry_index watermark` (the index it follows has stalled; see [Entry index lagging](#entry-index-lagging)) or `contiguous tip` (a lake hole right above the watermark; wait for `ch-backfill`). Either is normal when the table is current.
+3. A refused window names its reason: `is not contiguous` (lake hole; wait for `ch-backfill`), or `stellar.operations` rows missing for tx-bearing ledgers (fill operations first).
+4. `already locked` means a manual `-write` run holds the lock. Stop the timer for such a run and start it again only once the run has exited 0.
 
 ## Lending interest lagging
 

@@ -83,7 +83,7 @@ func (h *Handler) AccountSignerOn(w http.ResponseWriter, r *http.Request) {
 		out.CoverageNote += fmt.Sprintf("; only the key's %d most recent signer ledgers (at most %d accounts) were examined, so older "+
 			"arrangements may be missing", signerOnLedgerCap, signerOnAccountCap)
 	}
-	h.writeJSONAt(w, out, h.movementsStale(ctx, wm), false, time.Time{})
+	h.writeJSONAt(w, out, h.entryHistoryStale(ctx, wm), false, time.Time{})
 }
 
 func (h *Handler) accountSignerOnError(w http.ResponseWriter, r *http.Request, ctx context.Context, err error, account string) {
