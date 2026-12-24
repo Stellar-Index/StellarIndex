@@ -129,7 +129,7 @@ const accountGraphNote = "History, not live state. Creation edges are immutable.
 	"sponsorships in force: revocations_issued is an account-level figure, " +
 	"not attributed to an edge, and an arrangement also ends silently when " +
 	"the sponsored entry is deleted or the account merges away. " +
-	"/v1/accounts/{g_strkey}/sponsorships lists each arrangement and whether it is in force."
+	"The account's sponsorships route lists the arrangements in force, one direction at a time."
 
 // parseGraphRelation reads the optional ?relation= selector. Empty means "no outbound page", the bounded default: the caller must
 // name the direction, whose edge list can run to hundreds of thousands of rows.

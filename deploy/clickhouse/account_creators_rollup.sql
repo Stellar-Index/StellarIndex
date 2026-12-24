@@ -70,9 +70,7 @@
 -- the API serves the span verbatim.
 --
 -- SCOPE: the CREATOR relationship only (funder -> created account, immutable
--- history). The SPONSOR relationship has a different source
--- (LedgerEntry.ext.v1.sponsoringID inside entry_xdr, not projected) and is
--- deliberately absent rather than approximated.
+-- history). Who pays an entry's reserve now is stellar.sponsorship_events.
 
 -- Narrow, deduplicated projection of every account creation, written one lake
 -- partition at a time by both arms. Not served; it gives the walked passes a

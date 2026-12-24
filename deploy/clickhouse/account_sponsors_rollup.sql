@@ -153,8 +153,7 @@ AS stellar.account_sponsors_stats;
 -- inside body_xdr, which this cycle does not decode, so a revocation cannot be
 -- attributed to an edge. Entries also stop being sponsored by deletion or
 -- account merge, which emit no operation. A "currently sponsoring" edge would
--- overstate; the live set needs the sponsoringID inside each ledger entry,
--- which is not projected.
+-- overstate; the live set is stellar.sponsorship_events.
 --
 -- ONE ROW PER DISTINCT (sponsor, sponsored) PAIR. The pair count equals the
 -- board's distinct_sponsored_total and the event count its sponsorships_total,
