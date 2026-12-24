@@ -477,7 +477,7 @@ func (s *Server) revenueVerdicts(ctx context.Context, sums []timescale.LendingRe
 	reasons := make([]string, len(assets))
 	forEachBounded(s.logger, len(assets), readFanoutConcurrency, func(i int) {
 		if d := last[assets[i]]; !d.IsZero() { // no amount: nothing to value, nothing to refuse
-			reasons[i] = usdReadRefusal(s.revenueDayRead(ctx, assets[i], d, 0)) // distinct indices
+			reasons[i] = s.assetVerdict(ctx, assets[i], d) // distinct indices
 		}
 	})
 	out := map[string]string{}

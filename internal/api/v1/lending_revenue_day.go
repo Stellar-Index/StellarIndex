@@ -41,6 +41,16 @@ func (s *Server) revenueDayRead(ctx context.Context, assetC string, day time.Tim
 	return s.reserveUSDWalk(ctx, assetC, sc, clickhouse.LendingHistoryQuery{From: day, To: day.Add(23 * time.Hour)}, budget)
 }
 
+// assetVerdict is why assetC's stored days are refused as a whole, read from a walk of day; a verdict on that day's window
+// alone refuses none of the others.
+func (s *Server) assetVerdict(ctx context.Context, assetC string, day time.Time) string {
+	r := s.revenueDayRead(ctx, assetC, day, 0)
+	if r.windowOnly {
+		return ""
+	}
+	return usdReadRefusal(r)
+}
+
 // valueRevenueDay values one day's hour rows with read, through the same bucket valuer as /revenue. A day with nothing
 // to value is zero without a read; walk is called only when one is needed.
 func valueRevenueDay(day time.Time, hours []clickhouse.LendingRevenueBucket, walk func() reserveUSDRead) revenueDay {

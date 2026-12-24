@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
 
 // RevenueExactForTest is one reserve's exact USD: the seven legs (nil when unvalued) and its hour counts.
@@ -33,6 +34,11 @@ func (s *Server) RevenueDayForTest(ctx context.Context, asset string, day time.T
 		out.Outcome = "refused"
 	}
 	return out
+}
+
+// RevenueVerdictForTest is the refusal the protocol revenue windows apply to all of asset's stored days, last on day.
+func (s *Server) RevenueVerdictForTest(ctx context.Context, asset string, day time.Time) string {
+	return s.revenueVerdicts(ctx, []timescale.LendingRevenueUSDBucketSum{{Asset: asset, LastAmountDay: day}})[asset]
 }
 
 // RevenueWindowForTest values rev as GET /revenue does (interval 1d) and returns each reserve's exact totals.

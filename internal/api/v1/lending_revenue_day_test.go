@@ -12,6 +12,7 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/pricingguard"
 	"github.com/Stellar-Index/StellarIndex/internal/sources/blend"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
+	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 	"github.com/Stellar-Index/StellarIndex/internal/xdrjson"
 )
 
@@ -165,6 +166,16 @@ func (e sacNameExplorer) SACClassicAssetName(context.Context, string) (string, b
 	return e.name, true, nil
 }
 
+// excludedBase is a gate excluding base's USD book for the day before and the day from at; no base excludes nothing.
+func excludedBase(base string, at time.Time) v1.PriceExclusionGate {
+	if base == "" {
+		return assetExclGate(exclTable{})
+	}
+	return assetExclGate(exclTable{rows: []timescale.SourceExclusion{{
+		ID: 1, Source: "soroswap", Base: base, Quote: "fiat:USD", From: at.Add(-24 * time.Hour), Until: at.Add(24 * time.Hour),
+	}}})
+}
+
 // failingPairHistory fails the reads of one pair.
 type failingPairHistory struct {
 	*lockedHistoryReader
@@ -192,21 +203,26 @@ func TestLendingRevenueDay_WrapperFeedOutcomeIsKept(t *testing.T) {
 	}
 	day := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	priced := map[string]map[time.Time]string{sac + "/fiat:USD": {day.Add(time.Hour): "2"}}
+	both := map[string]map[time.Time]string{classic.String() + "/fiat:USD": {day.Add(time.Hour): "9"}, sac + "/fiat:USD": {day.Add(time.Hour): "2"}}
 	proxy := classic.String() + "/crypto:USDC"
 	for _, tc := range []struct {
 		name            string
 		prices          map[string]map[time.Time]string
 		thin            map[string]bool
-		fails           string
+		fails, excluded string
 		outcome, reason string
+		verdict         string // on the asset's every stored day
 		hours           int
 	}{
 		{name: "wrapper feed prices it", prices: priced, outcome: "valued", hours: 1},
 		{name: "wrapper market is thin", prices: priced, thin: map[string]bool{sac: true}, outcome: "refused", reason: "withheld"},
-		{name: "wrapper read failed", prices: priced, fails: sac + "/fiat:USD", outcome: "degraded"},
-		{name: "classic read incomplete, no wrapper price", fails: proxy, outcome: "degraded"},
-		{name: "classic read incomplete, wrapper thin", prices: priced, thin: map[string]bool{sac: true}, fails: proxy, outcome: "degraded"},
-		{name: "classic read incomplete, wrapper priced", prices: priced, fails: proxy, outcome: "degraded"},
+		{name: "wrapper read failed", prices: priced, fails: sac + "/fiat:USD", outcome: "degraded", verdict: "price_read_failed"},
+		{name: "classic read incomplete, no wrapper price", fails: proxy, outcome: "degraded", verdict: "price_read_failed"},
+		{name: "classic read incomplete, wrapper thin", prices: priced, thin: map[string]bool{sac: true}, fails: proxy, outcome: "degraded", verdict: "price_read_failed"},
+		{name: "classic read incomplete, wrapper priced", prices: priced, fails: proxy, outcome: "degraded", verdict: "price_read_failed"},
+		{name: "classic market is thin", prices: both, thin: map[string]bool{classic.String(): true}, outcome: "refused", reason: "withheld", verdict: "withheld"},
+		{name: "classic price excluded, wrapper priced", prices: both, excluded: classic.String(), outcome: "refused", reason: "withheld"},
+		{name: "wrapper price excluded", prices: priced, excluded: sac, outcome: "refused", reason: "withheld"},
 		{name: "neither has a price", outcome: "valued", reason: "unpriced"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,10 +231,14 @@ func TestLendingRevenueDay_WrapperFeedOutcomeIsKept(t *testing.T) {
 				History:       failingPairHistory{pairPrices(tc.prices), tc.fails},
 				TokenDecimals: &lockstepDecStub{d: 7, found: true},
 				Substance:     pricingguard.NewSubstanceGate(thinStore{thin: tc.thin}, pricingguard.SubstanceGateOptions{}),
+				Exclusions:    excludedBase(tc.excluded, day),
 			})
 			r := srv.RevenueDayForTest(context.Background(), sac, day, revenueDayHours(day.Add(2*time.Hour)))
 			if r.Outcome != tc.outcome || r.Reason != tc.reason || r.Priced != tc.hours || (r.Legs[0] != nil) != (tc.hours > 0) {
 				t.Fatalf("day %+v; want %s reason %q with %d hours priced", r, tc.outcome, tc.reason, tc.hours)
+			}
+			if got := srv.RevenueVerdictForTest(context.Background(), sac, day); got != tc.verdict {
+				t.Fatalf("verdict on every stored day %q; want %q", got, tc.verdict)
 			}
 		})
 	}

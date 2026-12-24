@@ -167,6 +167,9 @@ func (s *Server) reserveUSDSeriesFor(ctx context.Context, assetC string, sc rese
 type reserveUSDRead struct {
 	series  reserveUSDSeries
 	verdict bool
+	// windowOnly: the verdict is about the walked window (an exclusion that emptied it, or the fallback feed's own market),
+	// so it refuses that window and says nothing of the asset's other days.
+	windowOnly bool
 }
 
 // reserveUSDWalk is [Server.reserveUSDSeriesFor] with its verdicts told apart; budget bounds the walk's reads once it
@@ -182,10 +185,11 @@ func (s *Server) reserveUSDWalk(ctx context.Context, assetC string, sc reserveSc
 		return reserveUSDRead{series: reserveUSDSeries{reason: exclusionPriceWithheld}, verdict: true}
 	}
 	out := s.walkUSDRead(ctx, asset, q, budget)
-	if out.series.reason == backstopUSDUnpriced && !out.series.degraded {
+	if out.series.reason == backstopUSDUnpriced {
 		// A feed keyed by the wrapper's own contract id still prices it.
 		if raw, err := canonical.ParseAsset(assetC); err == nil && !raw.Equal(asset) {
 			out = s.walkUSDRead(ctx, raw, q, budget)
+			out.windowOnly = out.verdict
 		}
 	}
 	out.series.dec = sc.dec
@@ -225,7 +229,7 @@ func (s *Server) walkUSDRead(ctx context.Context, asset canonical.Asset, q click
 	read := boundedChartRead(s.chartVWAPReader(gran), q.To.Add(step))
 	pts, res, err := s.chartSeriesPoints(ctx, pair, chartWindow{from: q.From.Add(-maxAge), gran: gran, budget: budget}, read)
 	if reason, degraded, verdict := usdWalkRefusal(pts, res, err); reason != "" {
-		return reserveUSDRead{series: reserveUSDSeries{reason: reason, degraded: degraded}, verdict: verdict}
+		return reserveUSDRead{series: reserveUSDSeries{reason: reason, degraded: degraded, withheld: !res.withheldFrom.IsZero()}, verdict: verdict, windowOnly: verdict && err == nil}
 	}
 	if reason, degraded := s.usdLatestThinRefusal(ctx, pair, res); reason != "" {
 		return reserveUSDRead{series: reserveUSDSeries{reason: reason, degraded: degraded}, verdict: !degraded}
@@ -247,7 +251,8 @@ func (s *Server) walkUSDRead(ctx context.Context, asset canonical.Asset, q click
 	return reserveUSDRead{series: out}
 }
 
-// usdWalkRefusal is why a walked series values nothing; verdict marks an operator withholding, while an unread input is
+// usdWalkRefusal is why a walked series values nothing: "unpriced" only when every read answered and none held a price.
+// verdict marks an operator withholding, an exclusion that removed every price included, while an unread input is
 // degraded, not a verdict.
 func usdWalkRefusal(pts []HistoryPoint, res chartWalkResult, err error) (reason string, degraded, verdict bool) {
 	switch {
@@ -257,10 +262,14 @@ func usdWalkRefusal(pts []HistoryPoint, res chartWalkResult, err error) (reason 
 		return exclusionPriceWithheld, false, true
 	case err != nil:
 		return exclusionPriceReadFailed, true, false
-	case len(pts) == 0:
-		return backstopUSDUnpriced, res.degraded, false
+	case len(pts) > 0:
+		return "", false, false
+	case res.degraded:
+		return exclusionPriceReadFailed, true, false
+	case !res.withheldFrom.IsZero():
+		return exclusionPriceWithheld, false, true
 	}
-	return "", false, false
+	return backstopUSDUnpriced, false, false
 }
 
 // usdLatestThinRefusal is the market-cap chart's thin-book guard on a walked series, so history never values a token the
