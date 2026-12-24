@@ -125,7 +125,7 @@ SETTINGS max_bytes_before_external_group_by = 8e9
 
 `ttl_live_until` gets the same delete (`version >= a<<32 AND version < b<<32`) and an `argMax` reproject over its own view expressions. Option B (side-by-side) is not used at lake scale.
 
-Pause these timers for the repair (stop `X.timer` after confirming `X.service` is inactive); restart once verified: holders-rollup, cohort-rollup, creators-rollup, sponsors-rollup, census-rollup, issuer-flags, ch-supply, supply-snapshot, supply-verify-rollup, verify-network-state, verify-served-values, compute-completeness, compute-completeness-sdex, compute-completeness-sep41, verify-lake. Leave ch-live-catchup running.
+Pause these timers for the repair (stop `X.timer` after confirming `X.service` is inactive); restart once verified: holders-rollup, cohort-rollup, creators-rollup, sponsors-rollup, census-rollup, issuer-flags, ch-supply, supply-snapshot, supply-verify-rollup, verify-network-state, verify-served-values, compute-completeness, compute-completeness-sdex, compute-completeness-sep41, verify-lake, entry-index, lending-state, sponsorship-events. Leave ch-live-catchup running.
 
 ### Targeted: ledger-upgrade rows only
 

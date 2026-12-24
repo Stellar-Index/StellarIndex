@@ -1255,6 +1255,26 @@ groups:
             window (lake hole, or same-ledger changes without intra-ledger
             order), or the initial catch-up is still running.
 
+      # The sponsorship lifecycle (stellar.sponsorship_events) backs each account's sponsorships in force; a stalled
+      # derive keeps serving an old ledger's. As for the lending state, a host whose timer never ran stays quiet.
+      - alert: stellarindex_sponsorship_events_lagging
+        expr: max(stellarindex_cursor_last_ledger{source="ledgerstream"}) - max(stellarindex_ops_job_progress_cursor{ops_job="ch-entry-history"}) > 20000
+        for: 30m
+        labels:
+          severity: ticket
+          team: stellarindex
+          component: ingestion
+        annotations:
+          runbook_url: https://github.com/Stellar-Index/StellarIndex/blob/main/docs/operations/runbooks/ops-job-stalled.md#sponsorship-events-lagging
+          summary: "sponsorship lifecycle trails the ledgerstream cursor by more than 20000 ledgers"
+          description: |
+            stellar.sponsorship_events, derived by
+            sponsorship-events.timer, is more than 20000 ledgers behind
+            the ledgerstream cursor for 30 min. Either the timer is
+            silent, the derive is refusing a window (lake hole, or ledgers
+            without operations rows), the entry index it follows has
+            stalled, or a catch-up is still running.
+
       # stellar.lending_interest_hourly trails lending_state_hourly, which it is derived against: measured from the
       # state pass's cursor, so a state stall is not paged twice. The timer's pass catches up at most one 100,000-ledger
       # window and skips beyond it, so the threshold is that window: a lag over it persists until the backfill chunks

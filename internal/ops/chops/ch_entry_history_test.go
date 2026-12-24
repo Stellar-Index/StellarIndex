@@ -310,7 +310,7 @@ func TestRunEntryHistory_WritesOnlySponsorshipEvents(t *testing.T) {
 	}
 	totals := stubSponsorshipTotals(t, 0, nil)
 	st := newEntryHistoryStats()
-	if err := runEntryHistory(context.Background(), "unused", ehLedger, ehLedger+2, 10, false, st); err != nil {
+	if err := runEntryHistory(context.Background(), "unused", ehLedger, ehLedger+2, 10, false, st, func(uint64, uint32) {}); err != nil {
 		t.Fatalf("runEntryHistory: %v", err)
 	}
 	if len(inserted) != 1 || inserted[0].Sponsor != ehAlice || inserted[0].Sponsored != ehBob ||
@@ -373,11 +373,17 @@ func TestRunEntryHistory_ReDeriveDeletesSupersededRows(t *testing.T) {
 			}
 			stubSponsorshipTotals(t, 0, nil).events = tc.watermark
 
-			if err := runEntryHistory(context.Background(), "unused", tc.start, 16, 3, false, newEntryHistoryStats()); err != nil {
+			var windows uint64
+			var cursor uint32
+			progress := func(w uint64, c uint32) { windows, cursor = w, c }
+			if err := runEntryHistory(context.Background(), "unused", tc.start, 16, 3, false, newEntryHistoryStats(), progress); err != nil {
 				t.Fatalf("runEntryHistory: %v", err)
 			}
 			if !slices.Equal(sweeps, tc.wantSweeps) {
 				t.Fatalf("deletes (lo, hi, rows inserted so far) = %v, want %v", sweeps, tc.wantSweeps)
+			}
+			if want := uint64(16-tc.start)/3 + 1; windows != want || cursor != 16 {
+				t.Errorf("last progress = %d windows through %d, want %d through 16", windows, cursor, want)
 			}
 		})
 	}

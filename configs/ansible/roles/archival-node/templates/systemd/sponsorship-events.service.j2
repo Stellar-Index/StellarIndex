@@ -1,0 +1,54 @@
+# systemd unit: sponsorship lifecycle catch-up.
+#
+# Rendered by Ansible. Derives stellar.sponsorship_events and its totals from
+# stellar.ledger_entry_changes (deploy/clickhouse/sponsorship_events.sql).
+#
+# Each run resumes from the sponsorship_events watermark and stops at the
+# entry_index watermark. A second firing while one runs exits on the flock.
+
+[Unit]
+Description=Stellar Index — sponsorship lifecycle catch-up
+Documentation=https://github.com/Stellar-Index/StellarIndex/blob/main/deploy/clickhouse/sponsorship_events.sql
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/sponsorship-events
+EnvironmentFile=-/etc/default/stellarindex
+EnvironmentFile=-/etc/default/stellarindex-ops
+
+Environment=CH_ADDR=127.0.0.1:9300
+Environment=EXTRA_FLAGS=
+
+ExecStart=/usr/local/bin/stellarindex-ops ch-entry-history \
+  -ch-addr ${CH_ADDR} \
+  -write \
+  $EXTRA_FLAGS
+
+User=stellarindex
+Group=stellarindex
+
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+# The flock and the heartbeat textfile; ProtectSystem=strict leaves both
+# directories read-only unless they are listed here.
+ReadWritePaths=/var/lib/stellarindex /var/lib/node_exporter/textfile_collector
+
+# A steady-state run covers about 120 ledgers. The ceiling allows a catch-up
+# after a stall; fill the history by hand first (runbook step 3).
+TimeoutStartSec=12h
+
+# The client holds one flush of events; the pairing memory is the server's.
+MemoryMax=4G
+MemorySwapMax=0
+# Batch-class weights: this must never starve galexie's captive core.
+CPUWeight=25
+IOWeight=25
+
+[Install]
+WantedBy=multi-user.target

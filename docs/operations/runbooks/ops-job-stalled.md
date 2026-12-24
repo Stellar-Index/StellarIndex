@@ -5,7 +5,7 @@ status: draft
 severity: P3
 ---
 
-# Runbook — `stellarindex_ops_job_heartbeat_stale` / `stellarindex_ops_job_no_progress` / `stellarindex_ops_job_run_failed` / `stellarindex_entry_index_lagging` / `stellarindex_lending_state_lagging` / `stellarindex_lending_interest_lagging` / `stellarindex_lending_interest_redo_pending` / `stellarindex_lending_interest_proof_failed` / `stellarindex_lending_interest_proof_stale` / `stellarindex_lending_interest_unexplained_versions`
+# Runbook — `stellarindex_ops_job_heartbeat_stale` / `stellarindex_ops_job_no_progress` / `stellarindex_ops_job_run_failed` / `stellarindex_entry_index_lagging` / `stellarindex_lending_state_lagging` / `stellarindex_sponsorship_events_lagging` / `stellarindex_lending_interest_lagging` / `stellarindex_lending_interest_redo_pending` / `stellarindex_lending_interest_proof_failed` / `stellarindex_lending_interest_proof_stale` / `stellarindex_lending_interest_unexplained_versions`
 
 ## At a glance
 
@@ -230,6 +230,16 @@ Check and fix:
 1. Timer alive: `systemctl list-timers lending-state.timer` and `journalctl -u lending-state.service -n 50`. The timer is enabled by hand as the last step of the runbook in `deploy/clickhouse/lending_state.sql`.
 2. A refused window names its reason: `is not contiguous` (lake hole; wait for `ch-backfill`), `lacks known pools` (the lake is missing a factory `deploy` event), or `without intra-ledger order` (the lake range's `intra_ledger_seq` must be re-derived first, then the range deleted and replayed per the replay decision rule in `docs/architecture/ingest-pipeline.md`).
 3. The initial catch-up fires this alert until it reaches the tip; that is progress while `progress_cursor` keeps rising.
+
+## Sponsorship events lagging
+
+`stellarindex_sponsorship_events_lagging` fires when the ledger `ch-entry-history` has derived through (its heartbeat's `progress_cursor`) trails the ledgerstream cursor by more than 20,000 ledgers for 30 minutes. A host where the job never reported stays quiet. The table backs `/v1/accounts/{g_strkey}/sponsorships`; a stall keeps serving an old ledger's arrangements, named in `through_ledger`.
+
+Check and fix:
+
+1. Timer alive: `systemctl list-timers sponsorship-events.timer` and `journalctl -u sponsorship-events.service -n 50`. The timer is enabled by hand as the last step of the runbook in `deploy/clickhouse/sponsorship_events.sql`.
+2. `nothing to derive`: the entry index it follows has stalled; see [Entry index lagging](#entry-index-lagging).
+3. A refused window names its reason: `is not contiguous` (lake hole; wait for `ch-backfill`), or `stellar.operations` rows missing for tx-bearing ledgers (fill operations first).
 
 ## Lending interest lagging
 
