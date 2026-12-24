@@ -61,8 +61,10 @@ func TestProcessLedger_TransactionIndexIsApplyOrder(t *testing.T) {
 		firstEnv, secondEnv = envY, envX
 	}
 	unreadable := xdr.TransactionResultMeta{Result: xdr.TransactionResultPair{TransactionHash: xdr.Hash{0xEE}}}
+	// The set holds as many transactions as the results, as the reader requires; none hashes to the unreadable entry.
+	unmatched, _ := txIndexTx(t, 0x30, nil)
 	lcm := mkEntryWalkLedger(9_000_002,
-		[]xdr.TransactionEnvelope{secondEnv, firstEnv},
+		[]xdr.TransactionEnvelope{secondEnv, firstEnv, unmatched},
 		[]xdr.TransactionResultMeta{unreadable, first, second})
 
 	strA, err := contractIDToStrkey(provContractA)
