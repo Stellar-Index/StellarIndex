@@ -2,6 +2,7 @@ package v1_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -219,5 +220,88 @@ func TestLendingPoolBadDebt_ReadsAssetsTogether(t *testing.T) {
 				t.Errorf("outstanding usd %v, want %s 0.25 and %s %v", usd, first, other, tc.want)
 			}
 		})
+	}
+}
+
+// badDebtPerAssetRates serves each asset its own d_rate at every event's transaction.
+type badDebtPerAssetRates struct {
+	badDebtExplorer
+	rates map[string]int64
+}
+
+func (e badDebtPerAssetRates) LendingReservesAtTxs(_ context.Context, _, _ string, assets []string, txs []clickhouse.LendingTxRef) (map[clickhouse.LendingTxReserve]blend.ReserveData, error) {
+	out := map[clickhouse.LendingTxReserve]blend.ReserveData{}
+	for _, tx := range txs {
+		for _, a := range assets {
+			out[clickhouse.LendingTxReserve{LendingTxRef: tx, Asset: a}] = blend.ReserveData{Version: blend.PoolV2, DRate: big.NewInt(e.rates[a])}
+		}
+	}
+	return out, nil
+}
+
+// TestLendingPoolBadDebt_ManyAssetsKeepTheirOwnMarks: with more reserves than are read at once, every part is valued at its own
+// asset's rate and at the price of its own event's hour, and a thin asset costs only itself.
+func TestLendingPoolBadDebt_ManyAssetsKeepTheirOwnMarks(t *testing.T) {
+	const n, thin = 6, 6
+	now, vol := time.Now().UTC(), "1000"
+	var assets []string
+	var events []timescale.LendingBadDebtEvent
+	var reserves []clickhouse.BlendReserveState
+	pts, rates, owed, index := map[string][]v1.HistoryPoint{}, map[string]int64{}, map[string]*big.Int{}, map[string]int{}
+	for i := 1; i <= n; i++ {
+		a := mkCStrkey(t, byte(20+i))
+		point := func(age time.Duration, price string) v1.HistoryPoint {
+			return v1.HistoryPoint{Bucket: now.Add(-age).Truncate(time.Hour), VWAP: price, VolumeUSD: &vol, Sources: []string{"soroswap"}}
+		}
+		assets, index[a] = append(assets, a), i
+		pts[a] = []v1.HistoryPoint{point(28*time.Hour, fmt.Sprintf("0.0%d", i)), point(2*time.Hour, fmt.Sprintf("0.%d0", i))}
+		rates[a], owed[a] = int64(1_000_000_000_000+i*100_000_000_000), big.NewInt(1_000_000_000)
+		reserves = append(reserves, clickhouse.BlendReserveState{Asset: a, Data: blend.ReserveData{Version: blend.PoolV2, DRate: big.NewInt(rates[a])}})
+		events = append(events,
+			timescale.LendingBadDebtEvent{Kind: timescale.BadDebtKindMoved, Asset: a, DTokens: "1000000000", Ledger: 101, TxHash: liqTxA, Ts: now.Add(-26 * time.Hour)},
+			timescale.LendingBadDebtEvent{Kind: timescale.BadDebtKindDefaulted, Asset: a, DTokens: "1000000000", Ledger: 103, TxHash: liqTxA, Ts: now.Add(-30 * time.Minute)})
+	}
+	thinAsset := assets[thin-1]
+	ts := startHTTPTest(t, v1.New(v1.Options{
+		Explorer: badDebtPerAssetRates{badDebtExplorer{
+			stubExplorerReader: &stubExplorerReader{poolInstance: &clickhouse.PoolInstance{Backstop: mkCStrkey(t, 9)}, reserves: reserves},
+			pos:                clickhouse.LendingAccountPositions{Readable: true, Borrow: owed, Ledger: 103},
+		}, rates},
+		Lending: &stubBadDebtLending{stubLendingReader: stubLendingReader{assets: assets}, events: events}, VerifiedCurrencies: newTestCatalogue(t),
+		History:   liqPerAssetReader{&stubHistoryReader{}, pts, nil},
+		Substance: pricingguard.NewSubstanceGate(thinStore{thin: map[string]bool{thinAsset: true}}, pricingguard.SubstanceGateOptions{}),
+		Cursors:   badDebtCursors{last: 103},
+	}).Handler())
+	status, body := fetch(t, ts.URL+"/v1/lending/pools/"+liqTestPool+"/bad-debt")
+	if status != http.StatusOK {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	data := decodeMap(t, body)["data"].(map[string]any)
+	got := data["reserves"].([]any)
+	if len(got) != n {
+		t.Fatalf("%d reserves, want %d", len(got), n)
+	}
+	for _, r := range got {
+		res := r.(map[string]any)
+		i := index[res["asset"].(string)]
+		// 100 d-tokens at d_rate 1.i, at 0.0i the day before and 0.i0 since.
+		cents := 100*i + 10*i*i
+		for part, want := range map[string]any{
+			"moved_to_backstop": fmt.Sprintf("%d.%02d", cents/100, cents%100), "socialised_to_suppliers": fmt.Sprintf("%d.00", cents/10), "outstanding": fmt.Sprintf("%d.00", cents/10),
+		} {
+			p, ok := res[part].(map[string]any)
+			if i == thin {
+				want = nil
+			}
+			if !ok || p["usd"] != want || p["underlying"] != fmt.Sprintf("%d", 1_000_000_000+i*100_000_000) {
+				t.Errorf("asset %d %s = %v, want usd %v at d_rate 1.%d", i, part, res[part], want, i)
+			}
+		}
+	}
+	totals := data["totals_usd"].(map[string]any)
+	for part, want := range map[string]string{"moved_to_backstop": "20.50", "socialised_to_suppliers": "205.00", "outstanding": "205.00"} {
+		if tot, _ := totals[part].(map[string]any); tot["usd"] != want || tot["lower_bound"] != true || len(tot["excluded"].([]any)) != 1 {
+			t.Errorf("total %s = %v, want %s without the thin asset", part, tot, want)
+		}
 	}
 }
