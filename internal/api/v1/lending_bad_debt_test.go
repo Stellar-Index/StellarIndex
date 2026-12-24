@@ -2,6 +2,7 @@ package v1_test
 
 import (
 	"context"
+	"io"
 	"math/big"
 	"net/http"
 	"testing"
@@ -163,5 +164,60 @@ func TestLendingPoolBadDebt_UnknownPoolIs404(t *testing.T) {
 	ts := startHTTPTest(t, v1.New(v1.Options{Lending: &stubBadDebtLending{stubLendingReader: stubLendingReader{version: &unknown}}}).Handler())
 	if status, body := fetch(t, ts.URL+"/v1/lending/pools/"+liqTestPool+"/bad-debt"); status != http.StatusNotFound {
 		t.Fatalf("status %d: %s", status, body)
+	}
+}
+
+// TestLendingPoolBadDebt_ReadsAssetsTogether: the price series of the assets the backstop owes are read concurrently, and one read
+// that panics costs only its own asset, on an uncached page.
+func TestLendingPoolBadDebt_ReadsAssetsTogether(t *testing.T) {
+	first, other, backstop := mkCStrkey(t, 4), mkCStrkey(t, 5), mkCStrkey(t, 9)
+	vol := "1000"
+	pts := []v1.HistoryPoint{{Bucket: time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour), VWAP: "0.50", VolumeUSD: &vol, Sources: []string{"soroswap"}}}
+	rate := blend.ReserveData{Version: blend.PoolV2, DRate: big.NewInt(1_000_000_000_000)}
+	ex := badDebtExplorer{
+		stubExplorerReader: &stubExplorerReader{
+			poolInstance: &clickhouse.PoolInstance{Backstop: backstop},
+			reserves:     []clickhouse.BlendReserveState{{Asset: first, Data: rate}, {Asset: other, Data: rate}},
+		},
+		pos: clickhouse.LendingAccountPositions{Readable: true, Borrow: map[string]*big.Int{first: big.NewInt(5_000_000), other: big.NewInt(5_000_000)}, Ledger: 103},
+	}
+	for name, tc := range map[string]struct {
+		panics map[string]bool
+		want   any
+	}{
+		"both read":       {want: "0.25"},
+		"one read panics": {panics: map[string]bool{other: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := startHTTPTest(t, v1.New(v1.Options{
+				Explorer: ex, Lending: &stubBadDebtLending{stubLendingReader: stubLendingReader{assets: []string{first, other}}},
+				VerifiedCurrencies: newTestCatalogue(t), Cursors: badDebtCursors{last: 103},
+				History: &liqOverlapReader{
+					stubHistoryReader: &stubHistoryReader{points: pts, twapPoints: pts},
+					want:              2, panics: tc.panics, seen: map[string]bool{}, all: make(chan struct{}),
+				},
+			}).Handler())
+			resp, err := http.Get(ts.URL + "/v1/lending/pools/" + liqTestPool + "/bad-debt") //nolint:noctx // test server
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d err %v: %s", resp.StatusCode, err, body)
+			}
+			if cc := resp.Header.Get("Cache-Control"); (cc == "no-store") != (tc.panics != nil) {
+				t.Errorf("Cache-Control = %q, want no-store only when a read failed", cc)
+			}
+			usd := map[string]any{}
+			for _, r := range decodeMap(t, body)["data"].(map[string]any)["reserves"].([]any) {
+				res, _ := r.(map[string]any)
+				out, _ := res["outstanding"].(map[string]any)
+				usd[res["asset"].(string)] = out["usd"]
+			}
+			if usd[first] != "0.25" || usd[other] != tc.want {
+				t.Errorf("outstanding usd %v, want %s 0.25 and %s %v", usd, first, other, tc.want)
+			}
+		})
 	}
 }
