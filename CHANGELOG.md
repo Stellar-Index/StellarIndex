@@ -20,6 +20,28 @@ subjects, not per PR — see CONTRIBUTING.md §Changelog.
 
 ## [Unreleased]
 
+## [v0.165.0] - 2026-12-24
+
+Tested against Stellar protocol 30. No migrations; the schema version stays at 249. No `pkg/*` break.
+
+Before deploying to a lake with history, apply `deploy/clickhouse/tx_hash_lookup.sql` and fill it in the order that file gives. Without it `GET /v1/tx/{hash}` stays right but slow, and the MEV and `trades.tx_index` lookups fail.
+
+### Changed
+
+- **storage:** transaction lookups read `stellar.tx_hash_lookup`, keyed on the raw 32-byte hash, in place of `stellar.tx_hash_index`, which held each hash as 64 hex characters and about 2.9 copies per transaction (#4651). The old table can be dropped once no older binary may run.
+- **api:** first volume-ordered `/v1/pools` pages filtered by `base` or `quote` are served from the shared pools listing instead of their own scan (#4646).
+- **api:** a liquidations page reads its assets' prices concurrently (#4649).
+- **ops:** every API proxy drops `CF-IPCountry`, and the test-net proxy can resolve the client address behind Cloudflare, off by default. The privacy page describes the edge (#4647).
+
+### Fixed
+
+- **indexer:** `savUSD_FUNDAMENTAL/USD` is registered as savUSD against the dollar, and the bare feed is quoted in avUSD (#4644). Rows stored earlier need the `projected-rebuild` its pull request describes.
+- **ops:** the ledger exporter restarts after a clean exit too (#4645), and the nightly archive checks retry once after the next fill (#4643).
+
+### Added
+
+- **ops:** `lake-slice-check` proves that every ledger change in a lake partition survives its deduplication, before and after the merge (#4642, #4650).
+
 ## [v0.164.1] - 2026-12-21
 
 Tested against Stellar protocol 30. No migrations; the schema version stays at 249. No `pkg/*` break. Built with Go 1.27.5.
@@ -71,13 +93,3 @@ Tested against Stellar protocol 30. Migration 0249; the schema version is 249. N
 ### Fixed
 
 - **api:** the `/v1/markets` listing computes its lower-bound volume flag with one join instead of one probe per market (#4612). The statement took about 17 s on the reference deployment and its background refresh timed out; it now takes about 1 s and returns the same rows.
-
-## [v0.161.1] - 2026-12-07
-
-Tested against Stellar protocol 30. No migrations; the schema version stays at 248. No `pkg/*` break.
-
-### Fixed
-
-- **aggregator:** a freeze release whose first attempt to close its `freeze_events` row failed now closes the row at the release time when it is retried, not at the retry time; a pair with several frozen windows closes at its last window's end (#4606). A retried close stores no release ledger.
-- **api:** for a market frozen in some windows only, `/v1/price` serves the held value of the shortest window that is still frozen and reports `frozen: true` with that window's `window_seconds`, instead of a value from a window that is not frozen (#4607). A market frozen because a leg of its route is frozen is still treated as frozen in every window.
-
