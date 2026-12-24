@@ -165,21 +165,21 @@ func (e sacNameExplorer) SACClassicAssetName(context.Context, string) (string, b
 	return e.name, true, nil
 }
 
-// failingPairHistory fails the reads of one base asset.
+// failingPairHistory fails the reads of one pair.
 type failingPairHistory struct {
 	*lockedHistoryReader
-	base string
+	pair string
 }
 
 func (r failingPairHistory) HistoryPointsInRange(ctx context.Context, p canonical.Pair, g string, from, to time.Time, limit int) ([]v1.HistoryPoint, error) {
-	if p.Base.String() == r.base {
+	if p.String() == r.pair {
 		return nil, errors.New("price read timed out")
 	}
 	return r.lockedHistoryReader.HistoryPointsInRange(ctx, p, g, from, to, limit)
 }
 
 // A SAC whose classic asset has no price falls back to the feed of its own contract id, and that read's refusal or
-// failure is the day's: neither is a final "unpriced".
+// failure is the day's, never a final "unpriced"; an incomplete classic read is retried whatever the wrapper answers.
 func TestLendingRevenueDay_WrapperFeedOutcomeIsKept(t *testing.T) {
 	const issuer = "GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA"
 	classic, err := canonical.NewClassicAsset("AQUA", issuer)
@@ -192,6 +192,7 @@ func TestLendingRevenueDay_WrapperFeedOutcomeIsKept(t *testing.T) {
 	}
 	day := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	priced := map[string]map[time.Time]string{sac + "/fiat:USD": {day.Add(time.Hour): "2"}}
+	proxy := classic.String() + "/crypto:USDC"
 	for _, tc := range []struct {
 		name            string
 		prices          map[string]map[time.Time]string
@@ -202,8 +203,10 @@ func TestLendingRevenueDay_WrapperFeedOutcomeIsKept(t *testing.T) {
 	}{
 		{name: "wrapper feed prices it", prices: priced, outcome: "valued", hours: 1},
 		{name: "wrapper market is thin", prices: priced, thin: map[string]bool{sac: true}, outcome: "refused", reason: "withheld"},
-		{name: "wrapper read failed", prices: priced, fails: sac, outcome: "degraded"},
-		{name: "classic read failed and wrapper has no price", fails: classic.String(), outcome: "degraded"},
+		{name: "wrapper read failed", prices: priced, fails: sac + "/fiat:USD", outcome: "degraded"},
+		{name: "classic read incomplete, no wrapper price", fails: proxy, outcome: "degraded"},
+		{name: "classic read incomplete, wrapper thin", prices: priced, thin: map[string]bool{sac: true}, fails: proxy, outcome: "degraded"},
+		{name: "classic read incomplete, wrapper priced", prices: priced, fails: proxy, outcome: "degraded"},
 		{name: "neither has a price", outcome: "valued", reason: "unpriced"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
