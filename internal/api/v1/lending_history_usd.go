@@ -185,8 +185,9 @@ func (s *Server) reserveUSDWalk(ctx context.Context, assetC string, sc reserveSc
 	if out.series.reason == backstopUSDUnpriced {
 		// A feed keyed by the wrapper's own contract id still prices it.
 		if raw, err := canonical.ParseAsset(assetC); err == nil && !raw.Equal(asset) {
-			if alt := s.walkUSDRead(ctx, raw, q, budget); alt.series.reason == "" {
-				out = alt
+			unread := out.series.degraded
+			if out = s.walkUSDRead(ctx, raw, q, budget); out.series.reason == backstopUSDUnpriced {
+				out.series.degraded = out.series.degraded || unread
 			}
 		}
 	}
