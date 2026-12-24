@@ -70,7 +70,8 @@
 -- the API serves the span verbatim.
 --
 -- SCOPE: the CREATOR relationship only (funder -> created account, immutable
--- history). Who pays an entry's reserve now is stellar.sponsorship_events.
+-- history). Who pays an entry's reserve derives from
+-- stellar.sponsorship_events.
 
 -- Narrow, deduplicated projection of every account creation, written one lake
 -- partition at a time by both arms. Not served; it gives the walked passes a
