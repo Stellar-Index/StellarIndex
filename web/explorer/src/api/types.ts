@@ -7568,13 +7568,11 @@ export interface paths {
          *     EVERYTHING HERE IS HISTORY, and the always-present `note` says
          *     so. A creation edge is immutable. A sponsorship edge means an
          *     arrangement was **started**, never that one is in force:
-         *     `RevokeSponsorship` names the entry it revokes inside XDR this
-         *     index does not decode, so `revocations_issued` is an
-         *     ACCOUNT-level figure that cannot be attributed to any edge, and
-         *     an arrangement also lapses silently when the sponsored entry is
-         *     deleted or the account merges away. No field here may be read as
-         *     live sponsorship state; observing that needs each ledger entry's
-         *     `sponsoringID`, which is not projected.
+         *     `revocations_issued` is an ACCOUNT-level figure that is not
+         *     attributed to any edge, and an arrangement also lapses silently
+         *     when the sponsored entry is deleted or the account merges away.
+         *     No field here may be read as live sponsorship state;
+         *     `/accounts/{g_strkey}/sponsorships` serves that.
          *
          *     CARDINALITY IS THE SHAPE. Inbound is bounded by construction —
          *     at most 25 edges per direction with the EXACT total and a
@@ -9660,9 +9658,8 @@ export interface components {
             sponsorships_started: number;
             /**
              * @description RevokeSponsorship operations this account was the SOURCE of.
-             *     An account-level fact that CANNOT be attributed to any edge:
-             *     the revoked entry is named inside body_xdr, which this index
-             *     does not decode. Also a lower bound on arrangements that
+             *     An account-level fact, not attributed to any edge. Also a
+             *     lower bound on arrangements that
              *     ended, because an entry stops being sponsored when it is
              *     deleted too, and that emits no operation at all.
              */

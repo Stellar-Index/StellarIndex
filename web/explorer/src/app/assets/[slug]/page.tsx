@@ -887,7 +887,11 @@ export default async function AssetDetailPage({ params }: { params: Params }) {
     return (
       <Container className="space-y-6 py-8">
         <PageHeader
-          breadcrumbs={[{ label: 'Assets', href: '/assets' }, { label: slug }]}
+          breadcrumbs={[
+            { label: 'Home', href: '/' },
+            { label: 'Assets', href: '/assets' },
+            { label: slug },
+          ]}
           title={slug}
         />
         <AssetClientFallback slug={slug} />
@@ -992,6 +996,7 @@ export default async function AssetDetailPage({ params }: { params: Params }) {
       <header className="space-y-3">
         <PageHeader
           breadcrumbs={[
+            { label: 'Home', href: '/' },
             { label: 'Assets', href: '/assets' },
             { label: assetSymbol(coin) },
           ]}
@@ -1669,6 +1674,7 @@ function VerifiedCurrencyView({
       <header className="space-y-3">
         <PageHeader
           breadcrumbs={[
+            { label: 'Home', href: '/' },
             { label: 'Assets', href: '/assets' },
             { label: view.ticker },
           ]}
