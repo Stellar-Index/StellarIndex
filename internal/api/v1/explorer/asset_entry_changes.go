@@ -107,7 +107,7 @@ func (h *Handler) AssetEntryChanges(w http.ResponseWriter, r *http.Request) {
 		CoverageNote: assetEntryChangesNote(wm, partial, lookupFailed),
 	}
 	fr.note(w)
-	h.writeJSONAt(w, out, fr.stale || h.movementsStale(ctx, wm), fr.degraded || lookupFailed, asOf)
+	h.writeJSONAt(w, out, fr.stale || h.entryHistoryStale(ctx, wm), fr.degraded || lookupFailed, asOf)
 }
 
 // assetEntryFirstWalk is a cached first page: the walk at the max limit and the watermark it was walked through.

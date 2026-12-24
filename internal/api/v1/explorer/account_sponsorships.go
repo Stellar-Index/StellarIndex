@@ -133,7 +133,7 @@ func (h *Handler) AccountSponsorships(w http.ResponseWriter, r *http.Request) {
 		h.accountSponsorshipsError(w, r, ctx, err, account)
 		return
 	}
-	h.writeJSONAt(w, out, h.movementsStale(ctx, wm), false, time.Time{})
+	h.writeJSONAt(w, out, h.entryHistoryStale(ctx, wm), false, time.Time{})
 }
 
 func (h *Handler) accountSponsorshipsPage(ctx context.Context, account, direction, side, state string,

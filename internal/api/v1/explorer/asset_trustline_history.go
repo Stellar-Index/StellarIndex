@@ -66,7 +66,7 @@ func (h *Handler) AssetTrustlineHistory(w http.ResponseWriter, r *http.Request) 
 	if lookupFailed {
 		out.CoverageNote += "; the contract could not be resolved to a classic asset, so this history may be empty"
 	}
-	h.writeJSONAt(w, out, h.movementsStale(ctx, wm), lookupFailed, time.Time{})
+	h.writeJSONAt(w, out, h.entryHistoryStale(ctx, wm), lookupFailed, time.Time{})
 }
 
 func (h *Handler) assetTrustlineHistoryError(w http.ResponseWriter, r *http.Request, ctx context.Context, err error, asset string) {

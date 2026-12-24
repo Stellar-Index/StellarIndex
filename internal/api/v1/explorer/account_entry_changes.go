@@ -95,7 +95,7 @@ func (h *Handler) AccountEntryChanges(w http.ResponseWriter, r *http.Request) {
 		Account: account, Roles: roles, Changes: page.rows, NextCursor: page.next,
 		ThroughLedger: wm, LowerBound: lowerBound, CoverageNote: accountEntryChangesNote(wm, roles, lowerBound),
 	}
-	h.writeJSONAt(w, out, h.movementsStale(ctx, wm), false, time.Time{})
+	h.writeJSONAt(w, out, h.entryHistoryStale(ctx, wm), false, time.Time{})
 }
 
 // parseEntryRoles reads ?role= as a comma-separated subset of owner, claimant and sponsor; the default leaves
