@@ -2,6 +2,7 @@ package v1_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -330,6 +331,107 @@ func TestLendingPoolLiquidations_ReadsAssetsTogether(t *testing.T) {
 			for _, l := range f["lot"].([]any) {
 				if leg, _ := l.(map[string]any); leg["asset"] == other && leg["reason"] != tc.reason {
 					t.Errorf("leg = %v, want reason %v", leg, tc.reason)
+				}
+			}
+		})
+	}
+}
+
+// liqPerAssetReader serves each asset its own USD series and panics on the assets in panics.
+type liqPerAssetReader struct {
+	*stubHistoryReader
+	pts    map[string][]v1.HistoryPoint
+	panics map[string]bool
+}
+
+func (r liqPerAssetReader) HistoryPointsInRange(_ context.Context, p canonical.Pair, _ string, _, _ time.Time, _ int) ([]v1.HistoryPoint, error) {
+	asset := p.Base.String()
+	if r.panics[asset] {
+		panic("history read")
+	}
+	if p.Quote.Type != canonical.AssetFiat {
+		return nil, nil
+	}
+	return r.pts[asset], nil
+}
+
+// liqPerAssetRates serves each asset its own b_rate, leaving out assets it has none for; a nil map panics.
+type liqPerAssetRates struct {
+	*stubExplorerReader
+	bRate map[string]int64
+}
+
+func (r liqPerAssetRates) LendingReservesAtTxs(_ context.Context, _, _ string, assets []string, txs []clickhouse.LendingTxRef) (map[clickhouse.LendingTxReserve]blend.ReserveData, error) {
+	if r.bRate == nil {
+		panic("reserve read")
+	}
+	out := map[clickhouse.LendingTxReserve]blend.ReserveData{}
+	for _, tx := range txs {
+		for _, a := range assets {
+			if rate, ok := r.bRate[a]; ok {
+				out[clickhouse.LendingTxReserve{LendingTxRef: tx, Asset: a}] = blend.ReserveData{Version: blend.PoolV2, BRate: big.NewInt(rate), DRate: big.NewInt(1_000_000_000_000)}
+			}
+		}
+	}
+	return out, nil
+}
+
+// TestLendingPoolLiquidations_ManyAssetsKeepTheirOwnMarks: with more assets than the page reads at once, every leg is valued from its
+// own price and its own rate, a missing one says why, and a panicking reserve read reads as unread, not as a rate never recorded.
+func TestLendingPoolLiquidations_ManyAssetsKeepTheirOwnMarks(t *testing.T) {
+	const n = 9
+	vol := "1000"
+	now := time.Now().UTC()
+	lot, pts, rates, index := map[string]string{}, map[string][]v1.HistoryPoint{}, map[string]int64{}, map[string]int{}
+	for i := 1; i <= n; i++ {
+		a := mkCStrkey(t, byte(20+i))
+		lot[a], index[a] = "1000000000", i
+		pts[a] = []v1.HistoryPoint{{Bucket: now.Add(-2 * time.Hour).Truncate(time.Hour), VWAP: fmt.Sprintf("0.%d0", i), VolumeUSD: &vol, Sources: []string{"soroswap"}}}
+		rates[a] = int64(1_000_000_000_000 + i*100_000_000_000)
+	}
+	thin, unread, unrated := mkCStrkey(t, 23), mkCStrkey(t, 25), mkCStrkey(t, 27)
+	delete(rates, unrated)
+	// 100 b-tokens of asset i at b_rate 1.i and price 0.i0.
+	usd := func(i int) string { return fmt.Sprintf("%d.00", 10*i+i*i) }
+	for name, tc := range map[string]struct {
+		rates   map[string]int64
+		reason  func(asset string) any
+		lotUSD  any
+		partial any
+	}{
+		"own marks": {rates: rates, lotUSD: "502.00", partial: true, reason: func(a string) any {
+			switch a {
+			case thin:
+				return "price_thin_market"
+			case unread:
+				return "price_unread"
+			case unrated:
+				return "rate_at_fill_unrecorded"
+			}
+			return nil
+		}},
+		"reserve read panics": {partial: false, reason: func(string) any { return "rate_unread" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lr := &stubLiquidationReader{fills: []timescale.LendingLiquidationFill{{
+				LendingEventPos: timescale.LendingEventPos{Ts: now.Add(-30 * time.Minute).Truncate(time.Second), Ledger: 100, TxHash: liqTxA},
+				User:            mkCStrkey(t, 6), Filler: mkCStrkey(t, 7), FillPercent: "100", HasAmounts: true, Lot: lot, Bid: map[string]string{},
+			}}}
+			f := liqRouteFirstFill(t, startHTTPTest(t, v1.New(v1.Options{
+				Explorer: liqPerAssetRates{&stubExplorerReader{}, tc.rates}, Lending: lr, VerifiedCurrencies: newTestCatalogue(t),
+				History:   liqPerAssetReader{&stubHistoryReader{}, pts, map[string]bool{unread: true}},
+				Substance: pricingguard.NewSubstanceGate(thinStore{thin: map[string]bool{thin: true}}, pricingguard.SubstanceGateOptions{}),
+			}).Handler()))
+			legs := f["lot"].([]any)
+			if len(legs) != n || f["lot_usd"] != tc.lotUSD || f["lot_usd_lower_bound"] != tc.partial {
+				t.Errorf("%d legs, lot_usd %v lower_bound %v, want %d %v %v", len(legs), f["lot_usd"], f["lot_usd_lower_bound"], n, tc.lotUSD, tc.partial)
+			}
+			for _, l := range legs {
+				leg := l.(map[string]any)
+				a := leg["asset"].(string)
+				want := tc.reason(a)
+				if want == nil && leg["usd"] != usd(index[a]) || want != nil && leg["usd"] != nil || leg["reason"] != want {
+					t.Errorf("asset %d leg = %v, want usd %s or reason %v", index[a], leg, usd(index[a]), want)
 				}
 			}
 		})
