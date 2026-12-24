@@ -246,17 +246,19 @@ func TestLendingRevenueDay_WrapperFeedOutcomeIsKept(t *testing.T) {
 	}
 }
 
-// An exclusion that takes out the substantial book leaves a thin one as the day's latest: that day is refused, and the
-// asset's other stored days are not.
-func TestLendingRevenueDay_ExclusionLeavingAThinBookRefusesThatDayOnly(t *testing.T) {
+// A thin latest market refuses the asset's every stored day, whether or not an exclusion took other prices out of the walk:
+// excluding a source never puts a thin token's days back into a total.
+func TestLendingRevenueDay_ThinMarketRefusesEveryDayDespiteAnExclusion(t *testing.T) {
 	tok := mkCStrkey(t, 5)
 	day := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	main, side := tok+"/fiat:USD", tok+"/crypto:USDC"
 	for _, tc := range []struct {
-		name, excluded, outcome string
+		name, excluded, outcome, verdict string
+		thin                             map[string]bool
 	}{
-		{"no exclusion", "", "valued"},
-		{"main book excluded", tok, "refused"},
+		{"substantial main book", "", "valued", "", map[string]bool{side: true}},
+		{"main book excluded, thin side book left", tok, "refused", "withheld", map[string]bool{side: true}},
+		{"thin with an excluded book beside it", tok, "refused", "withheld", map[string]bool{side: true, main: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hist := pairPrices(map[string]map[time.Time]string{main: {day.Add(5 * time.Hour): "2"}, side: {day.Add(time.Hour): "2"}})
@@ -264,11 +266,11 @@ func TestLendingRevenueDay_ExclusionLeavingAThinBookRefusesThatDayOnly(t *testin
 			srv := v1.New(v1.Options{
 				Explorer: &stubExplorerReader{}, Lending: &stubLendingReader{version: ptrVersion(blend.PoolV2)}, History: hist,
 				TokenDecimals: &lockstepDecStub{d: 7, found: true}, Exclusions: excludedBase(tc.excluded, day),
-				Substance: pricingguard.NewSubstanceGate(thinStore{pairs: map[string]bool{side: true}}, pricingguard.SubstanceGateOptions{}),
+				Substance: pricingguard.NewSubstanceGate(thinStore{pairs: tc.thin}, pricingguard.SubstanceGateOptions{}),
 			})
 			r := srv.RevenueDayForTest(context.Background(), tok, day, revenueDayHours(day.Add(6*time.Hour)))
-			if got := srv.RevenueVerdictForTest(context.Background(), tok, day); r.Outcome != tc.outcome || got != "" {
-				t.Fatalf("day %+v, verdict on every stored day %q; want %s and none", r, got, tc.outcome)
+			if got := srv.RevenueVerdictForTest(context.Background(), tok, day); r.Outcome != tc.outcome || got != tc.verdict {
+				t.Fatalf("day %+v, verdict on every stored day %q; want %s and %q", r, got, tc.outcome, tc.verdict)
 			}
 		})
 	}
