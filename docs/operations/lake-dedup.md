@@ -60,7 +60,7 @@ W=/usr/local/sbin/run-heavy-job.sh
 $W lake-slice-before /usr/local/bin/lake-slice-check before 54   # hours; resumable, re-run to continue
 # Then as one chain. The repeated `before` is instant and refuses if the partition changed since.
 $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
-  HEAVY_MIN_DATA_KB=1503238554 $W lake-slice-dedup /usr/local/bin/lake-dedup-driver ledger_entry_changes:54 &&  # stops below 1.4 TiB free
+  HEAVY_MIN_DATA_KB=1073741824 $W lake-slice-dedup /usr/local/bin/lake-dedup-driver ledger_entry_changes:54 &&  # stops below 1 TiB free
   $W lake-slice-after /usr/local/bin/lake-slice-check after 54
 ```
 
@@ -87,7 +87,9 @@ $W lake-slice-before /usr/local/bin/lake-slice-check before 54 &&
   floor, and logs `no merge left running`, then `merges are on again`. After a `WARNING`, or when either line is missing, follow
   `runbooks/ops-job-stalled.md` before anything else. A cancelled merge changes nothing: run the chain again. If it then says `STALE`, the
   merge had already finished: run `after` alone.
-- The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days.
+- The rewrite needs about half the partition's size free at once, and snapshots pin the old parts for about two days, so
+  back-to-back partitions add up. Below 1.3 TiB free `stellarindex_zfs_pool_free_critical` pages: expected during a run,
+  and it clears as the snapshots rotate.
   Take a backup restore check (`runbooks/ch-lake-backup.md`) before the first partition.
 
 ## Verify

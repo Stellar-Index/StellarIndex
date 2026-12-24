@@ -115,7 +115,7 @@ BASELINE="scripts/ci/lint-lake-dedup.baseline"
 # the archives; their sanctioned aggregating reads sit in the baseline with
 # the reason each is safe.
 LAKE_TABLES="ledgers|transactions|operations|operation_results|operation_participants"
-LAKE_TABLES="$LAKE_TABLES|contract_events|ledger_entry_changes|supply_flows|tx_hash_index"
+LAKE_TABLES="$LAKE_TABLES|contract_events|ledger_entry_changes|supply_flows|tx_hash_index|tx_hash_lookup"
 LAKE_TABLES="$LAKE_TABLES|ledger_entries_current|ledger_entries_current_v2|ttl_live_until"
 LAKE_TABLES="$LAKE_TABLES|account_movements|movements_by_asset|ops_by_source|account_op_types"
 LAKE_TABLES="$LAKE_TABLES|account_activity|contract_active_ledgers|contract_instance_changes"
