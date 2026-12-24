@@ -159,7 +159,7 @@ mkmakefile() { # mkmakefile FILE PKGS...
 extras_of() {
   INTEGRATION_SHARD_LIST_FILE="$STUB" INTEGRATION_SHARD_DRY_RUN=1 \
     INTEGRATION_SHARD_MAKEFILE="$1" "$SUT" 0 4 2>&1 >/dev/null |
-    sed -n 's/^integration-shard: shard-0-only packages from [^:]*: //p'
+    sed -n 's/^integration-shard: running the non-sharded packages: //p'
 }
 
 mkmakefile "$TMP/mk3" './test/integration/...' './cmd/stellarindex-ops/...' './internal/ops/archive/...'
@@ -205,6 +205,17 @@ if [[ -n "$got" && "$got" != *"./test/integration/..."* ]]; then
   ok "the repo Makefile's INT_TEST_PKGS resolves ($got)"
 else
   bad "repo Makefile derivation looks wrong: '$got'"
+fi
+
+# ─── 7. the packages run somewhere: with shard 0, or as CI's own job ────
+runs_pkgs() { INTEGRATION_SHARD_LIST_FILE="$STUB" INTEGRATION_SHARD_DRY_RUN=1 "$SUT" "$1" 4 2>&1 >/dev/null | grep -c 'running the non-sharded packages: \./'; }
+if [[ "$(runs_pkgs 0)$(runs_pkgs 1)$(runs_pkgs packages)" == 101 ]]; then ok "shard 0 and 'packages' run the packages, shard 1 does not"; else bad "wrong shard runs the packages"; fi
+if [[ "$(INTEGRATION_SHARD_PACKAGES=separate runs_pkgs 0)" == 0 ]]; then ok "shard 0 leaves them to 'packages' when asked"; else bad "shard 0 still runs separated packages"; fi
+want_matrix="[$(seq -s , 0 $((CI_N - 1)) | sed 's/,$//; s/,/, /g'), packages]"
+if grep -qxF "        shard: $want_matrix" .github/workflows/ci.yml && grep -q '^ *INTEGRATION_SHARD_PACKAGES: separate$' .github/workflows/ci.yml; then
+  ok "ci.yml runs every shard and the packages job"
+else
+  bad "ci.yml has no shard matrix '$want_matrix', or shard 0 is not told the packages are separate"
 fi
 
 echo "integration-shard-test: $pass passed, $fail failed"

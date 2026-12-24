@@ -693,7 +693,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, packages]
     # BLOCKING: a suite that is only ever compiled, never run, rots
     # silently; running it is what keeps it true.
     steps:
@@ -725,11 +725,13 @@ jobs:
         # a Docker daemon. Same go test flags as `make test-integration`
         # (which stays the developer entry point), narrowed to this shard's
         # tests; the per-slice go-test deadline (15m) lives in the script
-        # and the job timeout above is its ceiling. Shard 0 also runs the
-        # non-sharded INT_TEST_PKGS packages (seconds).
+        # and the job timeout above is its ceiling. `packages` runs the
+        # non-sharded INT_TEST_PKGS packages: with a slice they near that ceiling.
+        env:
+          INTEGRATION_SHARD_PACKAGES: separate
         run: ./scripts/ci/integration-shard.sh "${{ matrix.shard }}" 8
       - name: lake slice check against a real ClickHouse
-        if: matrix.shard == 0
+        if: matrix.shard == 'packages'
         env:
           CH_IMAGE: mirror.gcr.io/clickhouse/clickhouse-server:26.5
         run: bash deploy/clickhouse/lake-slice-check-test.sh

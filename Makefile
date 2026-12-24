@@ -55,7 +55,7 @@ BINARIES := \
 # test/controlwiring's TestEveryIntegrationTaggedTestIsInIntTestPkgs
 # fails the default suite when one appears.
 # This variable is the SINGLE source of truth for the integration-suite
-# package set: scripts/ci/integration-shard.sh derives its shard-0-only
+# package set: scripts/ci/integration-shard.sh derives its non-sharded
 # package list from `make print-int-test-pkgs` at run time (a hand-copied
 # duplicate would let a package added here run locally and
 # compile in CI but be executed by no shard). Add a package

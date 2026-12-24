@@ -5,13 +5,14 @@
 #
 # The sorted `go test -list '^Test'` output is deterministic, and line i goes to shard (i mod
 # SHARD_COUNT), so shards partition the suite (integration-shard-test.sh pins that).
-# Shard 0 also runs the non-sharded packages, derived from the Makefile (`make
+# Shard 0 also runs the non-sharded packages, or a run with SHARD_INDEX `packages` runs only those
+# (CI does, since they and a slice together near the job limit). They are derived from the Makefile (`make
 # print-int-test-pkgs`) so a package added there cannot be run by no shard.
 #
 # Fail-closed: an empty shard or listing, a bad index, or fewer tests than shards exits non-zero.
 #
 # Usage: scripts/ci/integration-shard.sh SHARD_INDEX SHARD_COUNT
-#   SHARD_INDEX in [0, SHARD_COUNT), SHARD_COUNT >= 1.
+#   SHARD_INDEX in [0, SHARD_COUNT) or `packages`, SHARD_COUNT >= 1.
 # Env (tests / local use):
 #   INTEGRATION_SHARD_LIST_FILE  read test names from this file instead of
 #                                `go test -list` (one name per line).
@@ -20,6 +21,7 @@
 #   INTEGRATION_SHARD_TIMEOUT    go test -timeout for the slice (default 15m:
 #                                an eighth of the serial suite is ~10 min on
 #                                a CI runner).
+#   INTEGRATION_SHARD_PACKAGES=separate  shard 0 leaves the non-sharded packages to `packages`.
 #   INTEGRATION_SHARD_MAKEFILE   makefile to read INT_TEST_PKGS from (default
 #                                `Makefile`); the self-test points it at
 #                                fixtures to prove the derivation tracks.
@@ -35,12 +37,12 @@ die() { echo "integration-shard: FAIL — $*" >&2; exit 1; }
 
 [ $# -eq 2 ] || die "usage: $0 SHARD_INDEX SHARD_COUNT (got $# args)"
 idx="$1"; count="$2"
-[[ "$idx" =~ ^[0-9]+$ ]] || die "SHARD_INDEX must be a non-negative integer, got '$idx'"
+[[ "$idx" =~ ^([0-9]+|packages)$ ]] || die "SHARD_INDEX must be a non-negative integer or 'packages', got '$idx'"
 [[ "$count" =~ ^[0-9]+$ ]] || die "SHARD_COUNT must be a positive integer, got '$count'"
 [ "$count" -ge 1 ] || die "SHARD_COUNT must be >= 1, got $count"
-[ "$idx" -lt "$count" ] || die "SHARD_INDEX $idx out of range for SHARD_COUNT $count"
+[ "$idx" = packages ] || [ "$idx" -lt "$count" ] || die "SHARD_INDEX $idx out of range for SHARD_COUNT $count"
 
-# Shard-0-only packages: INT_TEST_PKGS minus SHARDED_PKG. Fail closed on anything odd, since
+# Non-sharded packages: INT_TEST_PKGS minus SHARDED_PKG. Fail closed on anything odd, since
 # the shard would otherwise run a different suite than the Makefile target.
 command -v make >/dev/null || die "make not on PATH — cannot derive INT_TEST_PKGS from $MAKEFILE"
 [ -r "$MAKEFILE" ] || die "makefile not readable: $MAKEFILE"
@@ -56,6 +58,13 @@ for pkg in "${int_pkgs_arr[@]}"; do
 done
 [ "$sharded_listed" -eq 1 ] ||
   die "INT_TEST_PKGS ($int_pkgs) does not list $SHARDED_PKG — this script shards that package by test name, so the Makefile target and the shards have diverged"
+
+run_extra_pkgs() {
+  echo "integration-shard: running the non-sharded packages: ${EXTRA_PKGS[*]:-(none)}" >&2
+  [ "${INTEGRATION_SHARD_DRY_RUN:-0}" = "1" ] && return 0
+  [ "${#EXTRA_PKGS[@]}" -eq 0 ] || go test -tags=integration -timeout "$TIMEOUT" "${EXTRA_PKGS[@]}"
+}
+if [ "$idx" = packages ]; then run_extra_pkgs; exit; fi
 
 # Full sorted listing (identical on every shard).
 if [ -n "${INTEGRATION_SHARD_LIST_FILE:-}" ]; then
@@ -79,9 +88,10 @@ n_mine="$(printf '%s\n' "$mine" | wc -l | tr -d ' ')"
 regex="^($(printf '%s\n' "$mine" | paste -sd '|' -))\$"
 
 echo "integration-shard: shard $idx of $count — $n_mine of $total tests in $SHARDED_PKG" >&2
-echo "integration-shard: shard-0-only packages from $MAKEFILE: ${EXTRA_PKGS[*]:-(none)}" >&2
+echo "integration-shard: non-sharded packages from $MAKEFILE: ${EXTRA_PKGS[*]:-(none)}" >&2
 if [ "${INTEGRATION_SHARD_DRY_RUN:-0}" = "1" ]; then
   echo "integration-shard: -run $regex" >&2
+  if [ "$idx" -eq 0 ] && [ "${INTEGRATION_SHARD_PACKAGES:-}" != separate ]; then run_extra_pkgs; fi
   printf '%s\n' "$mine"
   exit 0
 fi
@@ -89,7 +99,4 @@ fi
 # Same flags as the Makefile's test-integration; -v gives per-test timing for later weighted splits.
 go test -tags=integration -v -timeout "$TIMEOUT" -run "$regex" "$SHARDED_PKG"
 
-if [ "$idx" -eq 0 ] && [ "${#EXTRA_PKGS[@]}" -gt 0 ]; then
-  echo "integration-shard: shard 0 also runs the non-sharded packages: ${EXTRA_PKGS[*]}" >&2
-  go test -tags=integration -timeout "$TIMEOUT" "${EXTRA_PKGS[@]}"
-fi
+if [ "$idx" -eq 0 ] && [ "${INTEGRATION_SHARD_PACKAGES:-}" != separate ]; then run_extra_pkgs; fi
