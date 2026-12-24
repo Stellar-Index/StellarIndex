@@ -274,15 +274,9 @@ func liquidationAssets(protocol string, fills []timescale.LendingLiquidationFill
 // liquidationReadConcurrency bounds one page's reads: each asset's series is several statements, so a page must not hold much of the pool.
 const liquidationReadConcurrency = 4
 
-// liquidationMarks reads each asset's marks over the page's window concurrently: one price series per asset and one reserve read for
-// the page.
-func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model string, fills []timescale.LendingLiquidationFill, flags *Flags) map[string]*liqMarks {
-	assets := liquidationAssets(protocol, fills)
-	out := make(map[string]*liqMarks, len(assets))
-	if len(assets) == 0 {
-		return out
-	}
-	oldest, newest := fills[0].Ts, fills[0].Ts
+// liqFillSpan is the times of the oldest and newest of the fills, which must not be empty.
+func liqFillSpan(fills []timescale.LendingLiquidationFill) (oldest, newest time.Time) {
+	oldest, newest = fills[0].Ts, fills[0].Ts
 	for _, f := range fills {
 		if f.Ts.Before(oldest) {
 			oldest = f.Ts
@@ -291,6 +285,18 @@ func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model str
 			newest = f.Ts
 		}
 	}
+	return oldest, newest
+}
+
+// liquidationMarks reads each asset's marks over the page's window concurrently: one price series per asset and one reserve read for
+// the page.
+func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model string, fills []timescale.LendingLiquidationFill, flags *Flags) map[string]*liqMarks {
+	assets := liquidationAssets(protocol, fills)
+	out := make(map[string]*liqMarks, len(assets))
+	if len(assets) == 0 {
+		return out
+	}
+	oldest, newest := liqFillSpan(fills)
 	var priced, rateAssets []string
 	for asset, needRate := range assets {
 		priced = append(priced, asset)
