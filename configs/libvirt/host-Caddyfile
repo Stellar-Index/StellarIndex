@@ -38,11 +38,15 @@
 				}
 				request>headers>X-Api-Key delete
 				request>headers>Referer delete
+				request>headers>Cf-Ipcountry delete
 				request>headers>X-Reason delete
 				resp_headers>Location delete
 			}
 		}
 	}
+
+	# Present only while the api.* hosts are Cloudflare-proxied (setup-host-proxy.sh, TRUST_CLOUDFLARE_CLIENT_IP=1).
+	import cloudflare-client-ip*.caddy
 }
 
 # Shared by every site block. Mirrors the access-log filter and response
@@ -68,6 +72,7 @@
 				}
 				request>headers>X-Api-Key delete
 				request>headers>Referer delete
+				request>headers>Cf-Ipcountry delete
 				request>headers>X-Reason delete
 				resp_headers>Location delete
 			}
@@ -80,6 +85,8 @@ api.testnet.stellarindex.io {
 	import edge
 	reverse_proxy 192.168.122.10:3000 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up -CF-IPCountry
 	}
 }
 
@@ -90,6 +97,8 @@ api.futurenet.stellarindex.io {
 	import edge
 	reverse_proxy 192.168.122.20:3000 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up -CF-IPCountry
 	}
 }
 

@@ -75,7 +75,7 @@ Every key and dashboard session is refused until the same call sets `active`; te
 
 Objection covers only the legitimate-interests processing in `/privacy` §3:
 
-- Audit log, request logs, rate-limit and invalid-key counters, sign-in request records, CDN edge logs: keep, on compelling security grounds, citing the retention in `/privacy` §6.
+- Audit log, request logs, rate-limit and invalid-key counters, sign-in request records, CDN edge logs and edge abuse filtering: keep, on compelling security grounds, citing the retention in `/privacy` §6.
 - `/v1/signup` hash: `DEL signup:email:<hash>` and revoke the key it names with the `DELETE /v1/admin/keys/<key_id>?identifier=…` call in section 1, with `identifier` set to the key's owner (a signup key's owner is `signup-…`, not `acct:`).
 - Sign-in device cookie: they can clear it in their browser.
 

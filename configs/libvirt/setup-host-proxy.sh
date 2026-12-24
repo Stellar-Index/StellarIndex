@@ -7,6 +7,10 @@
 #   rsync -a configs/libvirt/ root@95.217.126.13:/root/libvirt/
 #   ssh root@95.217.126.13 'cd /root/libvirt && ./setup-host-proxy.sh'
 #
+# Set TRUST_CLOUDFLARE_CLIENT_IP=1 only while BOTH api.* records are
+# Cloudflare-proxied; a run without it removes the trust, as a return to
+# DNS-only must.
+#
 # Caddy auto-provisions Let's Encrypt certs for the grey (DNS-only) api.*
 # domains via HTTP-01, so :80 and :443 must be reachable from the internet.
 set -euo pipefail
@@ -30,11 +34,16 @@ if ! command -v caddy >/dev/null 2>&1; then
 	apt-get update
 	apt-get install -y caddy
 else
-	echo "== Caddy already installed: $(caddy version | head -1) =="
+	echo "== Caddy already installed: $(caddy version) =="
 fi
 
 # ── Deploy the Caddyfile ───────────────────────────────────────────────────
 install -D -m 0644 "$CADDYFILE_SRC" /etc/caddy/Caddyfile
+if [[ "${TRUST_CLOUDFLARE_CLIENT_IP:-0}" == 1 ]]; then
+	install -m 0644 "$(dirname "$CADDYFILE_SRC")/cloudflare-client-ip.caddy" /etc/caddy/cloudflare-client-ip.caddy
+else
+	rm -f /etc/caddy/cloudflare-client-ip.caddy
+fi
 echo "== validating /etc/caddy/Caddyfile =="
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
@@ -42,5 +51,5 @@ caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 systemctl enable caddy
 systemctl restart caddy
 sleep 2
-systemctl --no-pager --lines=0 status caddy | head -3
+systemctl is-active caddy
 echo "== Caddy deployed. Certs provision on first request to each grey api.* host. =="

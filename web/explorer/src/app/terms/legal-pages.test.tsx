@@ -108,8 +108,15 @@ describe('legal pages', () => {
         // Storage: only the one-shot sessionStorage reload flag
         // (assets/[slug]/AssetClientFallback.tsx); nothing writes localStorage.
         /It sets one sessionStorage flag/,
-        // api.* is not behind Cloudflare, so CF-IPCountry is never populated.
+        // Our proxies drop CF-IPCountry, so a session's country is never populated.
         /a country code where the request carries one \(empty in production\)/,
+        // The edge terminates TLS for a proxied API host; auth and account answers are private, no-store.
+        /API traffic passes through its proxy where an API host is behind it/,
+        /including any API key, webhook secret, sign-in link or code, email address, session cookie or account export they carry/,
+        /answers to sign-in and account requests are not stored there/,
+        /decrypting them in transit to filter abuse and cache public answers/,
+        /An erasure does not reach .*Cloudflare.s edge request logs/,
+        /2026-12-24 — API traffic can pass through Cloudflare/,
         // Client error beacon (functions/client-errors.js) and the issuer icon proxy.
         /sends an error report/,
         /loads them from our own .*\/icon.* endpoint/,

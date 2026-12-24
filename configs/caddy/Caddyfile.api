@@ -44,6 +44,7 @@
 				}
 				request>headers>X-Api-Key delete
 				request>headers>Referer delete
+				request>headers>Cf-Ipcountry delete
 				request>headers>X-Reason delete
 				resp_headers>Location delete
 			}
@@ -212,6 +213,7 @@ api.stellarindex.io {
 			header_up X-Real-IP {client_ip}
 			header_up X-Forwarded-For {client_ip}
 			header_up X-Forwarded-Proto {scheme}
+			header_up -CF-IPCountry
 		}
 	}
 
@@ -255,6 +257,7 @@ api.stellarindex.io {
 		header_up X-Real-IP {client_ip}
 		header_up X-Forwarded-For {client_ip}
 		header_up X-Forwarded-Proto {scheme}
+		header_up -CF-IPCountry
 	}
 
 	# Access logs — JSON to journald, picks up centralized log
@@ -338,6 +341,7 @@ api.stellarindex.io {
 				}
 				request>headers>X-Api-Key delete
 				request>headers>Referer delete
+				request>headers>Cf-Ipcountry delete
 				request>headers>X-Reason delete
 				resp_headers>Location delete
 			}

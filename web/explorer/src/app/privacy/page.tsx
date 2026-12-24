@@ -23,9 +23,15 @@ export const metadata: Metadata = {
   alternates: { canonical: '/privacy' },
 };
 
-const LAST_UPDATED = '2026-09-30';
+const LAST_UPDATED = '2026-12-24';
 
-const POLICY_HISTORY = [{ date: '2026-09-30', note: 'first published' }];
+const POLICY_HISTORY = [
+  { date: '2026-09-30', note: 'first published' },
+  {
+    date: '2026-12-24',
+    note: 'API traffic can pass through Cloudflare as well as the web site (sections 2, 3, 5 and 8)',
+  },
+];
 
 export default function PrivacyPage() {
   return (
@@ -122,15 +128,22 @@ export default function PrivacyPage() {
           query carried. All are used only for operations, security, and abuse
           investigation.
         </p>
-        {/* source: web/explorer/wrangler.toml, web/explorer/functions/client-errors.js, web/explorer/src/components/RouteError.tsx */}
+        {/* source: web/explorer/wrangler.toml, web/explorer/functions/client-errors.js, web/explorer/src/components/RouteError.tsx, internal/api/v1/middleware/cachecontrol.go (private, no-store on auth and account routes) */}
         <p>
           The explorer web site is served by Cloudflare, a processor acting
-          under its data-processing agreement with us (section 5). Its edge sees
-          your IP address and requests to the site in transit and keeps request
-          logs under Cloudflare&rsquo;s own retention, which we do not set. If a
-          page fails to render, the explorer sends an error report (the error
-          message, a digest, the page section and the page path — no account
-          data) to Cloudflare, where it lands in our function logs.
+          under its data-processing agreement with us (section 5), and API
+          traffic passes through its proxy where an API host is behind it. The
+          edge sees your IP address and, decrypted, both your requests and our
+          answers in transit, including any API key, webhook secret, sign-in
+          link or code, email address, session cookie or account export they
+          carry. It keeps request logs, which can include the full address
+          requested, under Cloudflare&rsquo;s own retention, which we do not
+          set. For a proxied API host it can hold copies of public answers for a
+          short time so they load faster; answers to sign-in and account
+          requests are not stored there. If a page fails to render, the explorer
+          sends an error report (the error message, a digest, the page section
+          and the page path — no account data) to Cloudflare, where it lands in
+          our function logs.
         </p>
         {/* source: web/explorer/public/_headers (img-src), web/explorer/functions/icon.js */}
         <p>
@@ -194,9 +207,8 @@ export default function PrivacyPage() {
               def: 'Per-account request counts by day and by endpoint (successful, client-error, server-error and rate-limited) for your quota and the usage chart in your dashboard, plus short-lived per-minute rate-limit counters. All keys on an account share one set of counters. These are counts, not request bodies.',
             },
             {
-              // The API host is not behind Cloudflare (docs/operations/explorer-deployment.md:
-              // api.* is DNS-only), so CF-IPCountry is a client-reachable header that
-              // is empty in production (handlers.go).
+              // Our proxies drop CF-IPCountry (TestCaddyfilesDropTheCountryHeader), so the
+              // country handlers.go would store is always empty in production.
               term: 'Sessions',
               def: 'For each dashboard session: creation time, last-seen time, the first and most recent IP address, the user agent, and a country code where the request carries one (empty in production).',
             },
@@ -236,7 +248,7 @@ export default function PrivacyPage() {
             },
             {
               term: 'Legitimate interests',
-              def: 'Our legitimate interest in keeping the Service secure and available, and enforcing fair use (Art. 6(1)(f)): the audit log, anonymous request logs, per-IP rate-limit counters (IPv6 per /64), invalid-API-key counters, the sign-in device cookie, the sign-in request records, the CDN edge logs, client error reports, the POST /v1/signup email hash, and the proxied asset-icon requests.',
+              def: 'Our legitimate interest in keeping the Service secure and available, and enforcing fair use (Art. 6(1)(f)): the audit log, anonymous request logs, per-IP rate-limit counters (IPv6 per /64), invalid-API-key counters, the sign-in device cookie, the sign-in request records, the CDN edge logs, abuse filtering and caching of public answers at the CDN edge, client error reports, the POST /v1/signup email hash, and the proxied asset-icon requests.',
             },
             {
               term: 'Legal obligation',
@@ -294,7 +306,7 @@ export default function PrivacyPage() {
           rows={[
             {
               term: 'Cloudflare',
-              def: 'Serves this explorer web site from its edge network (CDN), keeps edge request logs, and receives the client error reports described in section 2. United States; data-processing agreement with standard contractual clauses.',
+              def: 'Serves this explorer web site and carries API requests and answers over its edge network (CDN) where an API host is behind it, decrypting them in transit to filter abuse and cache public answers, keeps edge request logs, and receives the client error reports described in section 2. United States; data-processing agreement with standard contractual clauses.',
             },
             {
               term: 'Resend',
@@ -507,16 +519,16 @@ export default function PrivacyPage() {
           by our staff keep the staff member&rsquo;s), and with the account
           name, email address, account identifiers, key labels, passkey names,
           webhook receiver hostnames and suspension reasons stripped from their
-          details; daily usage counts
-          are re-labelled with a random identifier and age out after 12 months;
-          and a hash of the account name is kept so the name cannot be reused.
-          An erasure does not reach database backups and snapshots, which are
-          kept for the periods in section 6; server logs, which age out after
-          about ten weeks; or copies of sent email held by our email provider
-          under its own retention. Erased accounts are not re-created from a
-          backup restore: our restore runbook is required to re-apply erasures
-          before the API serves; if a restore predates your erasure request,
-          tell us and we will erase again.
+          details; daily usage counts are re-labelled with a random identifier
+          and age out after 12 months; and a hash of the account name is kept so
+          the name cannot be reused. An erasure does not reach database backups
+          and snapshots, which are kept for the periods in section 6; server
+          logs, which age out after about ten weeks; Cloudflare&rsquo;s edge
+          request logs; or copies of sent email held by our email provider, both
+          under the provider&rsquo;s own retention. Erased accounts are not
+          re-created from a backup restore: our restore runbook is required to
+          re-apply erasures before the API serves; if a restore predates your
+          erasure request, tell us and we will erase again.
         </p>
         <p>
           You also have the right to complain to a supervisory authority. The UK
