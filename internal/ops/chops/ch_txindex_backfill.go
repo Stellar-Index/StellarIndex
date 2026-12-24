@@ -67,7 +67,11 @@ func chTxIndexBackfill(args []string) error {
 	ctx, cancel := opsutil.SignalContext()
 	defer cancel()
 
-	last, err := resolveBackfillTop(ctx, plan.chAddr, plan.from, plan.to)
+	resolve := func() (uint32, error) { return resolveBackfillTop(ctx, plan.chAddr, plan.from, plan.to) }
+	if plan.coversHistory() {
+		resolve = func() (uint32, error) { return resolveHistoryTop(ctx, plan.chAddr) }
+	}
+	last, err := resolve()
 	if err != nil {
 		return err
 	}
@@ -89,7 +93,7 @@ func chTxIndexBackfill(args []string) error {
 		return err
 	}
 	if !plan.coversHistory() {
-		logf("partial range; coverage marker NOT written (needs a run from ledger %d to the tip)", genesisLedger)
+		logf("partial range; coverage marker NOT written (needs one run from ledger %d to the tip, or the insert in deploy/clickhouse/tx_hash_lookup.sql after its comparison passes)", genesisLedger)
 		return nil
 	}
 	if err := clickhouse.MarkTxHashIndexCovered(ctx, plan.chAddr, plan.from, last); err != nil {
