@@ -12026,7 +12026,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/stellar/go-stellar-sdk v0.8.0
+github.com/stellar/go-stellar-sdk v0.9.0
 License: see text
 
 Copyright 2016 Stellar Development Foundation and contributors.
