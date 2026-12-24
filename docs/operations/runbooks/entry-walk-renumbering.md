@@ -1,6 +1,6 @@
 ---
 title: Runbook — entry-walk renumbering (intra_ledger_seq walk-version bump)
-last_verified: 2026-10-06
+last_verified: 2026-12-24
 status: draft
 severity: P2
 ---
@@ -11,7 +11,7 @@ severity: P2
 
 Operator-run repair, three steps.
 
-Deploy-time procedure, not a paging condition. Run once per `dispatcher.EntryWalkVersion` bump (current value 3: each `LedgerEntryChanges` block is walked in ledger-key order, `internal/entrywalk.Canonical`).
+Deploy-time procedure, not a paging condition. Run once per `dispatcher.EntryWalkVersion` bump (current value 4: every transaction's `TxChangesBefore` in a CAP-63 parallel phase precedes the phase's first operation, `internal/entrywalk.ApplyBlocks`). Version 4 moves only `intra_ledger_seq`, and only in ledgers with a parallel phase: its repair is [targeted](#targeted-parallel-phase-order-version-4), not the per-partition cycle.
 
 - Skipped: `ledger_entries_current` rows from the old walk keep a position from a numbering that no longer exists, and a corrective reproject is silently discarded by its RMT version. Balance observations stamp `walk_version` (migration 0199), so a re-derive under the bumped binary lands there; only a renumbering shipped WITHOUT a bump strands them.
 - Done wrong: worse than skipping. The seed writes at `MaxUint32`, unbeatable within its `walk_version`; seeding from an un-repaired source makes a stale balance permanently unfixable. Follow the steps in order.
@@ -126,6 +126,27 @@ SETTINGS max_bytes_before_external_group_by = 8e9
 `ttl_live_until` gets the same delete (`version >= a<<32 AND version < b<<32`) and an `argMax` reproject over its own view expressions. Option B (side-by-side) is not used at lake scale.
 
 Pause these timers for the repair (stop `X.timer` after confirming `X.service` is inactive); restart once verified: holders-rollup, cohort-rollup, creators-rollup, sponsors-rollup, census-rollup, issuer-flags, ch-supply, supply-snapshot, supply-verify-rollup, verify-network-state, verify-served-values, compute-completeness, compute-completeness-sdex, compute-completeness-sep41, verify-lake. Leave ch-live-catchup running.
+
+### Targeted: parallel-phase order (version 4)
+
+Version 3 walked a parallel phase one transaction at a time, so a sequence bump holding the older balance could rank after an earlier transaction's payment to the same account. The keys `(ledger_seq, tx_hash, op_index, change_index)` do not move, so a re-insert replaces every row and leaves no orphan. The final balance is wrong only where no fee refund to that account follows.
+
+1. List the ledgers, in windows of 500 from the first protocol-23 ledger. A break is a pre-image that differs from the change before it:
+
+   ```sql
+   SELECT DISTINCT ledger_seq FROM (
+     SELECT ledger_seq, arraySort(x -> x.1, groupUniqArray((intra_ledger_seq, change_type = 'state', cityHash64(entry_xdr)))) AS w
+     FROM stellar.ledger_entry_changes FINAL
+     WHERE ledger_seq BETWEEN {a} AND {b} AND entry_type = 'account'
+     GROUP BY ledger_seq, key_xdr)
+   WHERE arrayExists(i -> i > 1 AND w[i].2 AND NOT w[i-1].2 AND w[i].3 != w[i-1].3, arrayEnumerate(w))
+   ORDER BY ledger_seq FORMAT TSV
+   ```
+
+   A partition still numbered by version 2 or older breaks in nearly every ledger: repair it with the per-partition cycle first.
+2. `run-heavy-job.sh phase-order stellarindex-ops ch-backfill -config /etc/stellarindex.toml -ledgers phase.txt -bucket galexie-archive -changes-only -write`, at most 2000 ledgers a file.
+3. Re-run the query over the same windows: it must return nothing.
+4. Repair the projection for those ledgers with Option A below, delete first: a stale row can hold a higher position than its correction.
 
 ### Targeted: ledger-upgrade rows only
 

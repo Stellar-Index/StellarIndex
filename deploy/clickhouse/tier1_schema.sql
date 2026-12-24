@@ -270,6 +270,8 @@ CREATE TABLE IF NOT EXISTS stellar.ledger_entry_changes
     --                                               changes in op_index /
     --                                               change_index order,
     --                                               tx-changes-after)
+    --            In a CAP-63 parallel phase every tx's tx-changes-before comes
+    --            first, then the rest tx by tx.
     --   phase 3  every tx's post-apply fee changes (P23 Soroban refunds)
     -- This mirrors the SDK's canonical ingest.LedgerChangeReader state machine
     -- (feeChangesState -> metaChangesState -> postTxApplyState) and
@@ -281,7 +283,7 @@ CREATE TABLE IF NOT EXISTS stellar.ledger_entry_changes
     -- 0 is old-binary-safe and what legacy rows carry until re-derived; snapshot/seed
     -- backfill rows stamp 4294967295 (math.MaxUint32, authoritative final state).
     --
-    -- POSITIONS ARE SCOPED TO dispatcher.EntryWalkVersion (currently 3). Version 3
+    -- POSITIONS ARE SCOPED TO dispatcher.EntryWalkVersion (currently 4). Version 3
     -- renumbered every ledger, so a legacy ledger_entries_current row can carry a
     -- HIGHER version than its correction and win FINAL. This table is versioned on
     -- ingested_at, so a re-insert corrects a row whose key did not move; but the key

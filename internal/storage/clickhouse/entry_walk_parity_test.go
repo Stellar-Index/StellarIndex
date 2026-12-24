@@ -3,6 +3,7 @@ package clickhouse_test
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/network"
@@ -47,6 +48,7 @@ type parityTx struct {
 	seed         byte
 	success      bool
 	fee          []int64 // phase 1
+	before       []int64 // phase 2, ahead of the operation
 	apply        []int64 // phase 2 (one operation)
 	postApplyFee []int64 // phase 3 (P23 Soroban refund)
 }
@@ -115,7 +117,8 @@ func buildParityLedger(t *testing.T, seq uint32, txs []parityTx) xdr.LedgerClose
 			TxApplyProcessing: xdr.TransactionMeta{
 				V: 3,
 				V3: &xdr.TransactionMetaV3{
-					Operations: []xdr.OperationMeta{{Changes: toChanges(spec.apply)}},
+					TxChangesBefore: toChanges(spec.before),
+					Operations:      []xdr.OperationMeta{{Changes: toChanges(spec.apply)}},
 				},
 			},
 			PostTxApplyFeeProcessing: toChanges(spec.postApplyFee),
@@ -257,6 +260,63 @@ func TestEntryWalkParity_DispatcherAndLakeAgree(t *testing.T) {
 			t.Errorf("position %d carries IntraLedgerSeq %d, want %d (dense, monotonic)",
 				i, spy.steps[i].Seq, i)
 		}
+	}
+}
+
+// TestEntryWalkParity_ParallelPhaseAppliesEverySequenceBumpFirst: in a CAP-63 phase tx 2's sequence bump, taken before tx 1's
+// payment to the same account, must not rank after it and become the ledger-final balance. A sequential phase stays tx by tx.
+func TestEntryWalkParity_ParallelPhaseAppliesEverySequenceBumpFirst(t *testing.T) {
+	txs := []parityTx{
+		{seed: 0x71, success: true, before: []int64{10}, apply: []int64{11}},
+		{seed: 0x72, success: true, before: []int64{20}},
+		{seed: 0x73, success: true, before: []int64{30}, apply: []int64{31}},
+		{seed: 0x74, success: true, before: []int64{40}, apply: []int64{41}},
+	}
+	for _, tc := range []struct {
+		name     string
+		parallel bool
+		want     []int64
+	}{
+		{"sequential", false, []int64{10, 11, 20, 30, 31, 40, 41}},
+		{"one sequential tx then a parallel phase", true, []int64{10, 11, 20, 30, 40, 31, 41}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lcm := buildParityLedger(t, 4712, txs)
+			set := lcm.V2.TxSet.V1TxSet
+			envs := (*set.Phases[0].V0Components)[0].TxsMaybeDiscountedFee.Txs
+			if tc.parallel {
+				(*set.Phases[0].V0Components)[0].TxsMaybeDiscountedFee.Txs = envs[:1]
+				set.Phases = append(set.Phases, xdr.TransactionPhase{V: 1, ParallelTxsComponent: &xdr.ParallelTxsComponent{
+					ExecutionStages: []xdr.ParallelTxExecutionStage{{envs[1:3]}, {envs[3:]}},
+				}})
+			}
+			spy := &spyDecoder{}
+			d := dispatcher.New()
+			d.AddEntryDecoder(spy)
+			if _, err := d.ProcessLedger(lcm, parityPassphrase); err != nil {
+				t.Fatal(err)
+			}
+			ext, err := clickhouse.ExtractLedger(lcm, parityPassphrase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var live, lake []int64
+			for i, s := range spy.steps {
+				live = append(live, s.Balance)
+				if s.Seq != uint32(i) {
+					t.Errorf("live position %d carries IntraLedgerSeq %d", i, s.Seq)
+				}
+			}
+			for i, row := range ext.Changes {
+				lake = append(lake, row.Balance)
+				if row.IntraLedgerSeq != uint32(i) {
+					t.Errorf("lake position %d carries IntraLedgerSeq %d", i, row.IntraLedgerSeq)
+				}
+			}
+			if !slices.Equal(live, tc.want) || !slices.Equal(lake, tc.want) {
+				t.Fatalf("live %v, lake %v, want %v", live, lake, tc.want)
+			}
+		})
 	}
 }
 
