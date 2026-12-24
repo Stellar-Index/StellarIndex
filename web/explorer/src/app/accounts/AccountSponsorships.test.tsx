@@ -50,7 +50,10 @@ function resp(match: boolean | null) {
         match,
       },
       through_ledger: 64802921,
-      coverage_note: '',
+      coverage_note:
+        match === null
+          ? 'the in-force totals are a lower bound and the proof is not comparable'
+          : '',
     },
   };
 }
@@ -73,10 +76,14 @@ describe('AccountSponsorshipsPanel', () => {
     expect(screen.getByText('1,200')).toBeTruthy();
   });
 
-  it('skips the comparison when the entry changed after the derivation', async () => {
+  it('gives the API reason when the proof is not comparable', async () => {
     vi.mocked(apiGet).mockResolvedValueOnce(resp(null));
     renderWithClient(<AccountSponsorshipsPanel id={G} />);
-    expect(await screen.findByText(/not compared/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        /totals are a lower bound and the proof is not comparable\./,
+      ),
+    ).toBeTruthy();
   });
 
   it('reads a not-built 503 as not derived yet, not a failure', async () => {

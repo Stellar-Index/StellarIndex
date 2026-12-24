@@ -262,7 +262,7 @@ export function AccountRelationEdges({
         first.{' '}
         {creation
           ? 'A funded figure of 0 XLM is real, not missing: since CAP-33 an account can be created with no balance of its own, its reserve covered by a sponsor.'
-          : 'Each row counts arrangements this pair BEGAN. It is never a count of sponsorships in force — an arrangement also ends silently when the sponsored entry is deleted or the account merges away.'}
+          : 'Each row counts arrangements this pair BEGAN. It is never a count of sponsorships in force — an arrangement also ends silently when the sponsored entry is deleted or the account merges away. The account page counts the sponsorships in force and names the ledger it counted through.'}
       </p>
     </Panel>
   );

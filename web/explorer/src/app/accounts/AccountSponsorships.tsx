@@ -73,21 +73,21 @@ export function AccountSponsorshipsPanel({ id }: { id: string }) {
       ? 'The account entry’s own counters agree with these totals.'
       : proof.match === false
         ? `The account entry counts ${numFmt.format(proof.num_sponsoring)} sponsoring and ${numFmt.format(proof.num_sponsored)} sponsored reserves; the derived totals disagree.`
-        : 'The account entry changed after the derivation, so its counters are not compared.';
+        : `${data.coverage_note}.`;
 
   return (
     <Panel title={title} source={source} bodyClassName="space-y-4">
       <StatGrid>
         <StatCell>
           <Stat
-            label="Sponsoring now"
+            label="Sponsoring"
             value={numFmt.format(sponsoring.in_force)}
             sub={`${numFmt.format(sponsoring.in_force_reserve_count)} reserves`}
           />
         </StatCell>
         <StatCell>
           <Stat
-            label="Sponsored now"
+            label="Sponsored"
             value={numFmt.format(sponsored.in_force)}
             sub={`${numFmt.format(sponsored.in_force_reserve_count)} reserves`}
           />

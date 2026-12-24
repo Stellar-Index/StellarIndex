@@ -126,10 +126,10 @@ const (
 // accountGraphNote is served on every response: the endpoint's risk is being read as live state, so the disclaimer is in the payload.
 const accountGraphNote = "History, not live state. Creation edges are immutable. " +
 	"Sponsorship edges count arrangements STARTED and are never a count of " +
-	"sponsorships in force: a revocation names its target inside XDR this " +
-	"index does not decode, so revocations_issued is an account-level figure " +
-	"that cannot be attributed to an edge, and an arrangement also ends " +
-	"silently when the sponsored entry is deleted or the account merges away."
+	"sponsorships in force: revocations_issued is an account-level figure, " +
+	"not attributed to an edge, and an arrangement also ends silently when " +
+	"the sponsored entry is deleted or the account merges away. " +
+	"The account's sponsorships route lists the arrangements in force as of its through_ledger, one direction at a time."
 
 // parseGraphRelation reads the optional ?relation= selector. Empty means "no outbound page", the bounded default: the caller must
 // name the direction, whose edge list can run to hundreds of thousands of rows.

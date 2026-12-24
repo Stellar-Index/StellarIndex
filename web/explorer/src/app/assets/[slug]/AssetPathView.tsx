@@ -170,6 +170,7 @@ export function AssetPathView() {
     <div className="space-y-4">
       <PageHeader
         breadcrumbs={[
+          { label: 'Home', href: '/' },
           { label: 'Assets', href: '/assets' },
           { label: d.code ?? slug },
         ]}

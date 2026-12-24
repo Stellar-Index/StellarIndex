@@ -7013,10 +7013,10 @@ export interface paths {
          *
          *     SCOPE. This is the creator relationship only: funder → created
          *     account, from the `CreateAccount` operation. It is NOT sponsorship.
-         *     Who currently pays an entry's base reserve is a different question
-         *     over a different source (`LedgerEntry.ext.v1.sponsoringID`) and is
-         *     not served by this API yet — nothing here should be read as a
-         *     sponsorship figure.
+         *     Who currently pays an entry's base reserve is a different question,
+         *     served per account, as of its `through_ledger`, by
+         *     `/accounts/{g_strkey}/sponsorships` — nothing here should be read as
+         *     a sponsorship figure.
          *
          *     Ordered by `accounts_created` descending, ties broken by account id,
          *     so the ranking is stable across cycles. `totals` describe the whole
@@ -7064,9 +7064,10 @@ export interface paths {
          *     done, never what is currently in force. An arrangement also lapses
          *     when the sponsored entry is deleted or the sponsored account merges
          *     away, and neither emits a sponsorship operation — so a "currently
-         *     sponsoring" count derived from this source would OVERSTATE, and none
-         *     is served. Observing the live set requires the `sponsoringID` carried
-         *     inside each ledger entry, which this API does not expose.
+         *     sponsoring" count derived from this source would OVERSTATE, and this
+         *     board serves none. `/accounts/{g_strkey}/sponsorships` serves one
+         *     account's arrangements in force as of its `through_ledger`; its
+         *     `coverage_note` says when the totals are a lower bound.
          *
          *     `sponsorships_started` and `distinct_sponsored` differ sharply when a
          *     sponsor re-sponsors the same accounts repeatedly, which is common;
@@ -7562,19 +7563,17 @@ export interface paths {
          *     sponsor/creator league tables aggregate: who created and
          *     sponsored THIS account (inbound), and whom it created and
          *     sponsored (outbound). The per-account counterpart of
-         *     `/accounts/creators` and `/accounts/sponsors`, and the only
-         *     surface that answers the inbound question.
+         *     `/accounts/creators` and `/accounts/sponsors`.
          *
          *     EVERYTHING HERE IS HISTORY, and the always-present `note` says
          *     so. A creation edge is immutable. A sponsorship edge means an
          *     arrangement was **started**, never that one is in force:
-         *     `RevokeSponsorship` names the entry it revokes inside XDR this
-         *     index does not decode, so `revocations_issued` is an
-         *     ACCOUNT-level figure that cannot be attributed to any edge, and
-         *     an arrangement also lapses silently when the sponsored entry is
-         *     deleted or the account merges away. No field here may be read as
-         *     live sponsorship state; observing that needs each ledger entry's
-         *     `sponsoringID`, which is not projected.
+         *     `revocations_issued` is an ACCOUNT-level figure that is not
+         *     attributed to any edge, and an arrangement also lapses silently
+         *     when the sponsored entry is deleted or the account merges away.
+         *     No field here may be read as live sponsorship state;
+         *     `/accounts/{g_strkey}/sponsorships` serves that as of its
+         *     `through_ledger`, for one `direction` at a time.
          *
          *     CARDINALITY IS THE SHAPE. Inbound is bounded by construction —
          *     at most 25 edges per direction with the EXACT total and a
@@ -9660,9 +9659,8 @@ export interface components {
             sponsorships_started: number;
             /**
              * @description RevokeSponsorship operations this account was the SOURCE of.
-             *     An account-level fact that CANNOT be attributed to any edge:
-             *     the revoked entry is named inside body_xdr, which this index
-             *     does not decode. Also a lower bound on arrangements that
+             *     An account-level fact, not attributed to any edge. Also a
+             *     lower bound on arrangements that
              *     ended, because an entry stops being sponsored when it is
              *     deleted too, and that emits no operation at all.
              */
@@ -34348,7 +34346,7 @@ export interface operations {
                      *             "computed_at": "2026-09-09T12:00:00Z"
                      *           }
                      *         },
-                     *         "note": "History, not live state. Creation edges are immutable. Sponsorship edges count arrangements STARTED and are never a count of sponsorships in force."
+                     *         "note": "History, not live state. Creation edges are immutable. Sponsorship edges count arrangements STARTED and are never a count of sponsorships in force: revocations_issued is an account-level figure, not attributed to an edge, and an arrangement also ends silently when the sponsored entry is deleted or the account merges away. The account's sponsorships route lists the arrangements in force as of its through_ledger, one direction at a time."
                      *       },
                      *       "as_of": "2026-09-09T12:05:00Z",
                      *       "flags": {

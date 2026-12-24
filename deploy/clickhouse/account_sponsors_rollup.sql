@@ -14,9 +14,9 @@
 --
 -- SOURCE: the operation stream, not ledger entries. The sponsorship STATE (who
 -- pays an entry's base reserve) lives in LedgerEntry.ext.v1.sponsoringID
--- inside entry_xdr and is projected as no column; the operations are already
--- decoded in stellar.operations. So this rollup answers the history question,
--- not the state question.
+-- inside entry_xdr, and its transitions are stellar.sponsorship_events; the
+-- operations are already decoded in stellar.operations. So this rollup answers
+-- the history question, not the state question.
 --
 -- ONLY THE OPERATIONS THAT APPLIED. stellar.operations keeps the operations of
 -- FAILED transactions by design, and a sponsorship inside a failed transaction
@@ -153,8 +153,7 @@ AS stellar.account_sponsors_stats;
 -- inside body_xdr, which this cycle does not decode, so a revocation cannot be
 -- attributed to an edge. Entries also stop being sponsored by deletion or
 -- account merge, which emit no operation. A "currently sponsoring" edge would
--- overstate; the live set needs the sponsoringID inside each ledger entry,
--- which is not projected.
+-- overstate; the live set derives from stellar.sponsorship_events.
 --
 -- ONE ROW PER DISTINCT (sponsor, sponsored) PAIR. The pair count equals the
 -- board's distinct_sponsored_total and the event count its sponsorships_total,
