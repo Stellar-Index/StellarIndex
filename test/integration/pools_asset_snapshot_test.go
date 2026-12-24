@@ -133,4 +133,44 @@ func TestPoolsAssetPagesFromSnapshotMatchFilteredQuery(t *testing.T) {
 			t.Errorf("filter=%+v page 1 + page 2 =\n %+v\nwant the one-page listing\n %+v", filter, got, all)
 		}
 	}
+
+	// 1,800 more pools, every 10 tied on volume, so pages are cut at the route's default and maximum limits inside a tie.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO trades (source, ledger, tx_hash, op_index, ts, base_asset, quote_asset, base_amount, quote_amount, usd_volume)
+		SELECT 'sdex', 71000000 + i, lpad(to_hex(900000 + i), 64, '0'), 0, $1,
+		       CASE WHEN i % 2 = 0 THEN tok ELSE hub END, CASE WHEN i % 2 = 0 THEN hub ELSE tok END, 100, 7, (i / 10) * 3
+		FROM (SELECT i, 'T' || lpad(i::text, 4, '0') || '-' || $2 AS tok,
+		             CASE i % 3 WHEN 0 THEN 'native' WHEN 1 THEN $3 ELSE $4 END AS hub
+		      FROM generate_series(1, 1800) i) t`,
+		now.Add(-12*time.Minute), "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", xlmSAC, usdc); err != nil {
+		t.Fatalf("seed bulk pools: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `CALL refresh_continuous_aggregate('pools_per_source_1h', NULL, NULL)`); err != nil {
+		t.Fatalf("refresh pools_per_source_1h: %v", err)
+	}
+	cache = v1.NewCachedMarketsReader(direct, time.Minute)
+	full := 0
+	for _, a := range []string{"native", usdc} {
+		for _, filter := range []timescale.PoolsFilter{{Sources: sources, Asset: a}, {Sources: sources, Base: a}, {Sources: sources, Quote: a}} {
+			for _, limit := range []int{100, 500} {
+				want, wantNext, err := direct.AllPools(ctx, filter, "", limit, order)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, gotNext, err := cache.AllPools(ctx, filter, "", limit, order)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) || gotNext != wantNext {
+					t.Errorf("bulk filter=%+v limit=%d: %d rows next %q, want %d rows next %q", filter, limit, len(got), gotNext, len(want), wantNext)
+				}
+				if len(got) == limit && gotNext != "" {
+					full++
+				}
+			}
+		}
+	}
+	if full < 8 {
+		t.Errorf("%d bulk pages were cut at their limit, want at least 8 (fixture)", full)
+	}
 }

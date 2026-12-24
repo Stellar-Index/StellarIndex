@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Stellar-Index/StellarIndex/internal/api/swrverdict"
 	"github.com/Stellar-Index/StellarIndex/internal/canonical"
 	"github.com/Stellar-Index/StellarIndex/internal/storage/timescale"
 )
@@ -14,8 +13,7 @@ import (
 // poolsSnapshotOp labels the DEX-wide pools snapshot in the cache metrics, apart from the per-key "all_pools" scans.
 const poolsSnapshotOp = "pools_snapshot"
 
-// errPoolsSnapshotUnavailable tells a filtered page to take its own scan: the snapshot's fill failed or found no slot, or
-// the stored copy could only be served degraded.
+// errPoolsSnapshotUnavailable tells a filtered page to take its own scan: no snapshot is stored and its fill failed or found no slot.
 var errPoolsSnapshotUnavailable = errors.New("pools snapshot unavailable")
 
 // poolsSnapshotServes reports a request cut from the DEX-wide pools snapshot: a first volume-ordered page of every DEX, unfiltered
@@ -55,21 +53,12 @@ func (c *CachedMarketsReader) poolsSnapshotParts(filter timescale.PoolsFilter, l
 		}
 }
 
-// filteredPoolsFromSnapshot answers an asset, base or quote page from the snapshot, deciding under the same lock as the read. A cold
-// snapshot's page waits on the one fill (started here if none is in flight) up to its own deadline; a deadline passing while the fill
-// runs answers [errMarketsFillBusy], the route's retryable busy-listing 503, and starts no scan of its own. It returns
-// [errPoolsSnapshotUnavailable] when the fill failed or found no slot, or a filled copy could only be served degraded (with that
-// copy's observed-at), so the caller takes the per-key path.
+// filteredPoolsFromSnapshot answers an asset, base or quote page as the unfiltered page is answered: from the one snapshot, a filled
+// copy under the shared last-good rules, a cold one by waiting on its fill. A deadline passing while the fill runs answers
+// [errMarketsFillBusy], the route's retryable busy-listing 503, and starts no scan of its own. It returns
+// [errPoolsSnapshotUnavailable] only when there is no copy and the fill failed or found no slot.
 func (c *CachedMarketsReader) filteredPoolsFromSnapshot(ctx context.Context, filter timescale.PoolsFilter, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, error) {
-	key, fill, view := c.poolsSnapshotParts(filter, limit, order)
-	c.mu.Lock()
-	e, ok := c.entries[key]
-	if ok && !e.at.IsZero() && !c.poolsSnapshotCleanLocked(e) {
-		at := e.at
-		c.mu.Unlock()
-		return nil, "", at, false, errPoolsSnapshotUnavailable
-	}
-	rows, next, at, stale, err := c.fetchPoolsLocked(ctx, poolsSnapshotOp, key, marketsKeyDexHead, fill, view, e, ok)
+	rows, next, at, stale, err := c.poolsFromSnapshot(ctx, filter, limit, order)
 	switch {
 	case err == nil:
 		return rows, next, at, stale, nil
@@ -79,23 +68,6 @@ func (c *CachedMarketsReader) filteredPoolsFromSnapshot(ctx context.Context, fil
 		return nil, "", time.Time{}, false, errMarketsFillBusy
 	}
 	return nil, "", time.Time{}, false, ctx.Err()
-}
-
-// poolsSnapshotCleanLocked reports whether a filled snapshot entry serves without a degraded flag: fresh, or expired with a refresh
-// that can run and within its stale bound. A failed or overrun refresh, or no free refresh slot, would serve a degraded last-good
-// copy. Caller holds c.mu.
-func (c *CachedMarketsReader) poolsSnapshotCleanLocked(e *marketsCacheEntry) bool {
-	age := c.now().Sub(e.at)
-	if age < c.ttl {
-		return true
-	}
-	if lastGoodCause(e.refreshFailed, e.flight != nil, c.now().Sub(e.flightAt), marketsRefreshBudget) != "" {
-		return false
-	}
-	if e.flight == nil && len(c.refreshes) == cap(c.refreshes) {
-		return false
-	}
-	return !swrverdict.Stale(age, c.ttl, marketsRefreshBudget, false)
 }
 
 // poolsMatch is the store's asset, base and quote predicate over the snapshot's canonically oriented rows; a nil set is no filter.

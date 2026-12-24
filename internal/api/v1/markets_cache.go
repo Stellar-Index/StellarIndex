@@ -321,20 +321,7 @@ func (c *CachedMarketsReader) AllPoolsStale(ctx context.Context, filter timescal
 		if !errors.Is(err, errPoolsSnapshotUnavailable) {
 			return rows, next, at, stale, err
 		}
-		// Only fallbacks read the per-key entry, so it can be hours older than the snapshot just refused: serve the newer copy
-		// while the per-key refresh this read started runs.
-		snapshotAt := at
-		rows, next, at, stale, err = c.poolsPerKey(ctx, filter, cursor, limit, order)
-		if err == nil && at.Before(snapshotAt) {
-			return c.poolsFromSnapshot(ctx, filter, limit, order)
-		}
-		return rows, next, at, stale, err
 	}
-	return c.poolsPerKey(ctx, filter, cursor, limit, order)
-}
-
-// poolsPerKey serves a pools page from its own scan, cached per filter and page.
-func (c *CachedMarketsReader) poolsPerKey(ctx context.Context, filter timescale.PoolsFilter, cursor string, limit int, order timescale.MarketsOrder) ([]Pool, string, time.Time, bool, error) {
 	fetch := headLimit(cursor, limit)
 	key := newCacheKey("AllPools").
 		strSet(filter.Sources).
