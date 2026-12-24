@@ -12,6 +12,10 @@
 # one runs exits at once on the flock. The index is what per-account and
 # per-asset ledger walks read, so the companion timer keeps it minutes
 # behind the lake rather than days.
+#
+# The sponsorship lifecycle (stellar.sponsorship_events and its totals) is
+# derived second, because it never passes the entry_index watermark. A host
+# without its table fails the unit: apply deploy/clickhouse/sponsorship_events.sql.
 
 [Unit]
 Description=Stellar Index — entry index catch-up
@@ -32,6 +36,10 @@ ExecStart=/usr/local/bin/stellarindex-ops ch-entry-index \
   -ch-addr ${CH_ADDR} \
   -write \
   $EXTRA_FLAGS
+
+ExecStart=/usr/local/bin/stellarindex-ops ch-entry-history \
+  -ch-addr ${CH_ADDR} \
+  -write
 
 # De-privileged, same shape as the sibling oneshots.
 User=stellarindex

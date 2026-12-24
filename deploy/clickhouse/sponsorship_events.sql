@@ -27,6 +27,9 @@
 --      tx-bearing (a changes-only backfill range): fill operations first.
 --      Start no earlier than ledger 32747293, the first protocol-14 ledger on
 --      pubnet: no entry before it can carry a sponsor.
+--   4. entry-index.timer then keeps it current: its unit runs this derive from
+--      the watermark after each index catch-up. Finish step 3 first, or the
+--      first timer run does the whole history.
 
 CREATE TABLE IF NOT EXISTS stellar.sponsorship_events
 (
