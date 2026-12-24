@@ -80,22 +80,7 @@ func parallelPhaseEnds(lcm xdr.LedgerCloseMeta) []int {
 	}
 	var ends []int
 	for _, phase := range set.V1TxSet.Phases {
-		n := 0
-		if phase.V0Components != nil {
-			for _, c := range *phase.V0Components {
-				if c.TxsMaybeDiscountedFee != nil {
-					n += len(c.TxsMaybeDiscountedFee.Txs)
-				}
-			}
-		}
-		if phase.ParallelTxsComponent != nil {
-			for _, stage := range phase.ParallelTxsComponent.ExecutionStages {
-				for _, cluster := range stage {
-					n += len(cluster)
-				}
-			}
-		}
-		end := 0
+		n, end := phaseTxCount(phase), 0
 		if phase.ParallelTxsComponent != nil {
 			end = len(ends) + n
 		}
@@ -104,4 +89,23 @@ func parallelPhaseEnds(lcm xdr.LedgerCloseMeta) []int {
 		}
 	}
 	return ends
+}
+
+func phaseTxCount(phase xdr.TransactionPhase) int {
+	n := 0
+	if phase.V0Components != nil {
+		for _, c := range *phase.V0Components {
+			if c.TxsMaybeDiscountedFee != nil {
+				n += len(c.TxsMaybeDiscountedFee.Txs)
+			}
+		}
+	}
+	if phase.ParallelTxsComponent != nil {
+		for _, stage := range phase.ParallelTxsComponent.ExecutionStages {
+			for _, cluster := range stage {
+				n += len(cluster)
+			}
+		}
+	}
+	return n
 }
