@@ -288,13 +288,11 @@ func liqFillSpan(fills []timescale.LendingLiquidationFill) (oldest, newest time.
 	return oldest, newest
 }
 
-// liquidationMarks reads each asset's marks over the page's window concurrently: one price series per asset and one reserve read for
-// the page.
+// liquidationMarks reads the marks of every asset the page's fills need, over the page's window.
 func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model string, fills []timescale.LendingLiquidationFill, flags *Flags) map[string]*liqMarks {
 	assets := liquidationAssets(protocol, fills)
-	out := make(map[string]*liqMarks, len(assets))
 	if len(assets) == 0 {
-		return out
+		return map[string]*liqMarks{}
 	}
 	oldest, newest := liqFillSpan(fills)
 	var priced, rateAssets []string
@@ -304,7 +302,18 @@ func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model str
 			rateAssets = append(rateAssets, asset)
 		}
 	}
+	rates := func(f *Flags) (map[clickhouse.LendingTxReserve]blend.ReserveData, string) {
+		return s.liquidationRates(ctx, pool, model, rateAssets, fills, f)
+	}
+	return s.readLiqMarks(ctx, priced, rateAssets, oldest, newest, rates, flags)
+}
+
+// readLiqMarks reads one price series per priced asset and, when any asset needs rates, the one reserve read, concurrently.
+func (s *Server) readLiqMarks(ctx context.Context, priced, rateAssets []string, oldest, newest time.Time,
+	readRates func(*Flags) (map[clickhouse.LendingTxReserve]blend.ReserveData, string), flags *Flags,
+) map[string]*liqMarks {
 	var (
+		out    = make(map[string]*liqMarks, len(priced))
 		marks  = make([]*liqMarks, len(priced))
 		rates  map[clickhouse.LendingTxReserve]blend.ReserveData
 		reason = auctionUSDRateUnread
@@ -317,7 +326,7 @@ func (s *Server) liquidationMarks(ctx context.Context, pool, protocol, model str
 		if i < len(priced) {
 			marks[i] = s.liquidationPrices(ctx, priced[i], oldest, newest, &f)
 		} else if len(rateAssets) > 0 {
-			rates, reason = s.liquidationRates(ctx, pool, model, rateAssets, fills, &f)
+			rates, reason = readRates(&f)
 		}
 		degraded[i] = f.Degraded
 	})

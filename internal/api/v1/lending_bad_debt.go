@@ -256,26 +256,18 @@ func (s *Server) badDebtMarks(ctx context.Context, pool, model string, in badDeb
 			need[a] = true
 		}
 	}
-	out := make(map[string]*liqMarks, len(need))
 	assets := make([]string, 0, len(need))
 	for a := range need {
-		out[a] = s.liquidationPrices(ctx, a, oldest, in.now, flags)
 		assets = append(assets, a)
 	}
-	if len(txs) == 0 {
-		return out
+	var rateAssets []string
+	if len(txs) > 0 {
+		rateAssets = assets
 	}
-	rates, reason := s.liquidationRates(ctx, pool, model, assets, txs, flags)
-	for _, a := range assets {
-		m := out[a]
-		m.rateReason, m.rates = reason, map[clickhouse.LendingTxRef]blend.ReserveData{}
-		for k, d := range rates {
-			if k.Asset == a {
-				m.rates[k.LendingTxRef] = d
-			}
-		}
+	rates := func(f *Flags) (map[clickhouse.LendingTxReserve]blend.ReserveData, string) {
+		return s.liquidationRates(ctx, pool, model, rateAssets, txs, f)
 	}
-	return out
+	return s.readLiqMarks(ctx, assets, rateAssets, oldest, in.now, rates, flags)
 }
 
 // badDebtWrittenThrough is the lowest last-committed ledger over the source's event-table writers: each commits its cursor only
