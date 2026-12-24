@@ -8,8 +8,8 @@ import (
 	"github.com/Stellar-Index/StellarIndex/internal/storage/clickhouse"
 )
 
-// chTxIndexBackfill fills stellar.tx_hash_index (GET /v1/tx/{hash} lookup) from stellar.transactions history in windowed, resumable
-// INSERT…SELECT chunks (the tx_hash_index_mv MV covers later rows). Run the full backfill alone, under the root-<2G watchdog: heavy CH load
+// chTxIndexBackfill fills stellar.tx_hash_lookup (GET /v1/tx/{hash} lookup) from stellar.transactions history in windowed, resumable
+// INSERT…SELECT chunks (the tx_hash_lookup_mv MV covers later rows). Run the full backfill alone, under the root-<2G watchdog: heavy CH load
 // can wedge the CH log channel on the small root partition. A bare invocation is refused (needs -from, -to or -full); each window prints a
 // resume point.
 type txIndexBackfillPlan struct {
@@ -76,11 +76,11 @@ func chTxIndexBackfill(args []string) error {
 	}
 
 	if !opsutil.PrintWriteBanner(plan.write) {
-		fmt.Fprintf(os.Stderr, "ch-txindex-backfill: would fill stellar.tx_hash_index for ledgers %d..%d (window %d) on %s\n",
+		fmt.Fprintf(os.Stderr, "ch-txindex-backfill: would fill stellar.tx_hash_lookup for ledgers %d..%d (window %d) on %s\n",
 			plan.from, last, plan.window, plan.chAddr)
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "ch-txindex-backfill: filling stellar.tx_hash_index for ledgers %d..%d (window %d) on %s\n",
+	fmt.Fprintf(os.Stderr, "ch-txindex-backfill: filling stellar.tx_hash_lookup for ledgers %d..%d (window %d) on %s\n",
 		plan.from, last, plan.window, plan.chAddr)
 	logf := func(format string, a ...any) {
 		fmt.Fprintf(os.Stderr, "ch-txindex-backfill: "+format+"\n", a...)

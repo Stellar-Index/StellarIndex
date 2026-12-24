@@ -193,10 +193,10 @@ func absentReadsEmpty(table string, err error) bool {
 type ExplorerReader struct {
 	conn driver.Conn
 
-	// Whether stellar.tx_hash_index exists; false means every hash lookup takes the bloom-skip-index scan.
+	// Whether stellar.tx_hash_lookup exists; false means every hash lookup takes the bloom-skip-index scan.
 	txIndexProbe schemaProbe
 
-	// txCoverageProbe probes stellar.tx_hash_index_coverage, written when ch-txindex-backfill
+	// txCoverageProbe probes stellar.tx_hash_lookup_coverage, written when ch-txindex-backfill
 	// finishes genesis to tip. Without a row the index is not proof of coverage, so a miss must not be a 404.
 	txCoverageProbe schemaProbe
 
@@ -372,8 +372,8 @@ func OpenExplorerReaderAuth(addr, username, password string) (*ExplorerReader, e
 func newExplorerReader(conn driver.Conn) *ExplorerReader {
 	return &ExplorerReader{
 		conn:                     conn,
-		txIndexProbe:             schemaProbe{name: "tx_hash_index"},
-		txCoverageProbe:          schemaProbe{name: "tx_hash_index_coverage"},
+		txIndexProbe:             schemaProbe{name: "tx_hash_lookup"},
+		txCoverageProbe:          schemaProbe{name: "tx_hash_lookup_coverage"},
 		opTypesCoverageProbe:     schemaProbe{name: "account_op_types_coverage"},
 		contractLedgersProbe:     schemaProbe{name: "contract_active_ledgers"},
 		instanceChangesProbe:     schemaProbe{name: "contract_instance_changes"},
@@ -1488,7 +1488,7 @@ func (r *ExplorerReader) AccountOperationTypeCounts(ctx context.Context, account
 	return out, rows.Err()
 }
 
-// TransactionByHash looks up one transaction by hex hash; a miss is authoritative absence only when tx_hash_index is covered (completion marker required), otherwise the slow bloom scan runs.
+// TransactionByHash looks up one transaction by hex hash; a miss is authoritative absence only when tx_hash_lookup is covered (completion marker required), otherwise the slow bloom scan runs.
 func (r *ExplorerReader) TransactionByHash(ctx context.Context, hash string) (TxSummary, bool, error) {
 	if r.txHashIndexAvailable(ctx) && r.txHashIndexCovered(ctx) {
 		tx, found, indexHit, err := r.txByHashIndexed(ctx, hash)
@@ -1506,19 +1506,19 @@ func (r *ExplorerReader) TransactionByHash(ctx context.Context, hash string) (Tx
 	return r.txByHashScan(ctx, hash)
 }
 
-// txHashIndexAvailable reports whether tx_hash_index exists AND holds a row: a per-hash miss is authoritative not-found, so an
+// txHashIndexAvailable reports whether tx_hash_lookup exists AND holds a row: a per-hash miss is authoritative not-found, so an
 // existing-but-EMPTY index (MV dropped or TRUNCATEd) would 404 every real hash. "Holds rows" is a lease ([schemaProbeLease]). This catches
 // total loss; the parity check catches partial divergence.
 func (r *ExplorerReader) txHashIndexAvailable(ctx context.Context) bool {
 	return r.probeSchema(ctx, &r.txIndexProbe,
-		`SELECT ledger_seq FROM stellar.tx_hash_index LIMIT 1`, true)
+		`SELECT ledger_seq FROM stellar.tx_hash_lookup LIMIT 1`, true)
 }
 
 // txHashIndexCovered reports whether ch-txindex-backfill recorded a completed genesis-to-tip run;
 // without it a non-empty index would turn historical hashes into wrong 404s.
 func (r *ExplorerReader) txHashIndexCovered(ctx context.Context) bool {
 	return r.probeSchema(ctx, &r.txCoverageProbe,
-		`SELECT covered_to FROM stellar.tx_hash_index_coverage LIMIT 1`, true)
+		`SELECT covered_to FROM stellar.tx_hash_lookup_coverage LIMIT 1`, true)
 }
 
 // accountOpTypesCovered reports whether the account_op_types backfill was verified and marked; until then the table misses history.
@@ -1700,7 +1700,7 @@ func (p *schemaProbe) observe(err error, verdict bool) {
 // may resolve via the scan).
 func (r *ExplorerReader) txByHashIndexed(ctx context.Context, hash string) (tx TxSummary, found, indexHit bool, err error) {
 	rows, err := r.conn.Query(ctx,
-		`SELECT ledger_seq FROM stellar.tx_hash_index WHERE tx_hash = ? LIMIT 1`, hash)
+		`SELECT ledger_seq FROM stellar.tx_hash_lookup WHERE tx_hash = unhex(?) LIMIT 1`, hash)
 	if err != nil {
 		return TxSummary{}, false, false, fmt.Errorf("clickhouse: tx index %s: %w", hash, err)
 	}

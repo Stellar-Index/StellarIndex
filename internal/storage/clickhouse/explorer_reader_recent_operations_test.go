@@ -14,7 +14,7 @@ import (
 )
 
 // Regression: RecentOperations needs a ledger lower bound on both arms, else a 50-row first page scanned ~10M
-// rows. These pin the SQL through the exported reader (stubConn/stubRows from tx_hash_index_test.go)
+// rows. These pin the SQL through the exported reader (stubConn/stubRows from tx_hash_lookup_test.go)
 // and the correctness half: a bounded page that comes back short must be retried unbounded, never truncated.
 
 // opsPage builds n descending light rows starting at `top`.

@@ -135,7 +135,7 @@ func openAgainstFake(t *testing.T, tables []string, noColumns ...string) (*Sink,
 // writes to (plus unrelated ones) opens cleanly, and the schema check really
 // ran through the driver.
 func TestOpenSinkAcceptsMigratedDatabase(t *testing.T) {
-	tables := append([]string{"tx_hash_index", "ledger_entries_current"}, sinkTables...)
+	tables := append([]string{"tx_hash_lookup", "ledger_entries_current"}, sinkTables...)
 	s, fake, err := openAgainstFake(t, tables)
 	if err != nil {
 		t.Fatalf("openSink against a fully migrated database: %v", err)

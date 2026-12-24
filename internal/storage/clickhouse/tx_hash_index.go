@@ -11,13 +11,13 @@ import (
 // txHashIndexBackfillQuery backs BackfillTxHashIndex's per-window INSERT...SELECT. FINAL on the source: stellar.transactions is
 // ReplacingMergeTree(ingested_at), so a re-ingested window can hold un-merged duplicate PARTS and without FINAL the INSERT
 // would index the STALE tx_hash beside the corrected one; FINAL is bounded by the ledger_seq window. The ARRAY JOIN indexes a
-// fee bump's inner hash beside its outer one, as tx_hash_index_inner_mv does.
-const txHashIndexBackfillQuery = `INSERT INTO stellar.tx_hash_index (tx_hash, ledger_seq, tx_index)
-	SELECT h, ledger_seq, tx_index FROM stellar.transactions FINAL
+// fee bump's inner hash beside its outer one, as tx_hash_lookup_inner_mv does.
+const txHashIndexBackfillQuery = `INSERT INTO stellar.tx_hash_lookup (tx_hash, ledger_seq, tx_index)
+	SELECT unhex(h), ledger_seq, tx_index FROM stellar.transactions FINAL
 	ARRAY JOIN arrayFilter(x -> x != '', [tx_hash, inner_tx_hash]) AS h
 	WHERE ledger_seq >= ? AND ledger_seq <= ?`
 
-// BackfillTxHashIndex fills stellar.tx_hash_index from stellar.transactions in inclusive windows via server-side INSERT...SELECT; an interrupt loses at most one window and a re-run is idempotent.
+// BackfillTxHashIndex fills stellar.tx_hash_lookup from stellar.transactions in inclusive windows via server-side INSERT...SELECT; an interrupt loses at most one window and a re-run is idempotent.
 func BackfillTxHashIndex(ctx context.Context, addr string, from, to, window uint32, logf func(format string, args ...any)) error {
 	if from == 0 || to < from || window == 0 {
 		return fmt.Errorf("clickhouse: tx-hash-index backfill: need 0 < from <= to and window > 0 (got from=%d to=%d window=%d)", from, to, window)
@@ -34,7 +34,7 @@ func BackfillTxHashIndex(ctx context.Context, addr string, from, to, window uint
 		}, logf)
 }
 
-// MarkTxHashIndexCovered records that tx_hash_index holds every transaction in [from, to] so an index miss is authoritative; call only after a genesis-to-tip BackfillTxHashIndex succeeded.
+// MarkTxHashIndexCovered records that tx_hash_lookup holds every transaction in [from, to] so an index miss is authoritative; call only after a genesis-to-tip BackfillTxHashIndex succeeded.
 func MarkTxHashIndexCovered(ctx context.Context, addr string, from, to uint32) error {
 	conn, err := openRead(ctx, addr)
 	if err != nil {
@@ -42,7 +42,7 @@ func MarkTxHashIndexCovered(ctx context.Context, addr string, from, to uint32) e
 	}
 	defer func() { _ = conn.Close() }()
 	if err := conn.Exec(ctx,
-		`INSERT INTO stellar.tx_hash_index_coverage (covered_from, covered_to) VALUES (?, ?)`, from, to); err != nil {
+		`INSERT INTO stellar.tx_hash_lookup_coverage (covered_from, covered_to) VALUES (?, ?)`, from, to); err != nil {
 		return fmt.Errorf("clickhouse: tx-hash-index coverage marker: %w", err)
 	}
 	return nil

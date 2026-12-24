@@ -81,7 +81,7 @@ func TestTxIndexes_ChunksAtTheBoundaryWithoutLosingHashes(t *testing.T) {
 	}
 }
 
-// TestTxIndexes_MissingHashesAreAbsentNotZero: the tx_hash_index backfill is windowed, so an unindexed hash
+// TestTxIndexes_MissingHashesAreAbsentNotZero: the tx_hash_lookup backfill is windowed, so an unindexed hash
 // returns no row and must be absent from the map; a zero entry would tell the MEV detector the tx was first
 // in its ledger.
 func TestTxIndexes_MissingHashesAreAbsentNotZero(t *testing.T) {
@@ -118,8 +118,8 @@ func TestTxIndexes_QueryShape(t *testing.T) {
 	}
 	q := conn.queries[0]
 	for _, s := range []string{
-		"stellar.tx_hash_index",
-		"WHERE tx_hash IN (?)",
+		"stellar.tx_hash_lookup",
+		"WHERE tx_hash IN (" + txHashKeys + ")",
 		"max(tx_index)",
 		"GROUP BY tx_hash",
 	} {
@@ -167,7 +167,7 @@ func TestTxIndexes_TruncatedStreamIsAnError(t *testing.T) {
 
 // TestTxIndexes_ChunkFailureIncrementsSkippedMetric is the visibility half of the abort contract: an aborted
 // lookup is otherwise silent past one log line, so obs.MEVLakeOrderLookupSkippedTotal must move to alert on
-// sustained MEMORY_LIMIT_EXCEEDED against stellar.tx_hash_index.
+// sustained MEMORY_LIMIT_EXCEEDED against stellar.tx_hash_lookup.
 func TestTxIndexes_ChunkFailureIncrementsSkippedMetric(t *testing.T) {
 	before := testutil.ToFloat64(obs.MEVLakeOrderLookupSkippedTotal)
 
@@ -229,7 +229,7 @@ func TestTxLedgerIndexes_KeepsEveryLedgerPerHash(t *testing.T) {
 		t.Errorf("unindexed hash bb is present as %+v", got["bb"])
 	}
 	q := conn.queries[0]
-	for _, s := range []string{"stellar.tx_hash_index", "WHERE tx_hash IN (?)", "ledger_seq", "GROUP BY tx_hash, ledger_seq"} {
+	for _, s := range []string{"stellar.tx_hash_lookup", "WHERE tx_hash IN (" + txHashKeys + ")", "ledger_seq", "GROUP BY tx_hash, ledger_seq"} {
 		if !strings.Contains(q, s) {
 			t.Errorf("TxLedgerIndexes query missing %q:\n%s", s, q)
 		}

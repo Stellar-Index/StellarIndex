@@ -89,7 +89,7 @@ func newFakeClock() *fakeClock {
 }
 
 // liveTxLake models one ClickHouse under one long-lived reader: a base stellar.transactions that always holds
-// the transaction, and a stellar.tx_hash_index flipped between populated, emptied and dropped. probeErr is
+// the transaction, and a stellar.tx_hash_lookup flipped between populated, emptied and dropped. probeErr is
 // what the availability probe alone returns.
 type liveTxLake struct {
 	indexRows   bool
@@ -100,7 +100,7 @@ type liveTxLake struct {
 func (l *liveTxLake) respond(q string) (driver.Rows, error) {
 	unknownTable := &clickhouse.Exception{
 		Code: 60, Name: "UNKNOWN_TABLE",
-		Message: "Table stellar.tx_hash_index does not exist",
+		Message: "Table stellar.tx_hash_lookup does not exist",
 	}
 	switch {
 	case isIndexProbe(q):
@@ -131,7 +131,7 @@ func (l *liveTxLake) respond(q string) (driver.Rows, error) {
 }
 
 // TestTransactionByHash_IndexEmptiedUnderLiveReaderStopsBeingAuthoritative: the probeSchema verdict is a
-// lease, not a process-lifetime latch, so after tx_hash_index is truncated the same reader stops serving
+// lease, not a process-lifetime latch, so after tx_hash_lookup is truncated the same reader stops serving
 // misses as authoritative 404s once the lease expires, with no restart.
 func TestTransactionByHash_IndexEmptiedUnderLiveReaderStopsBeingAuthoritative(t *testing.T) {
 	lake := &liveTxLake{indexExists: true, indexRows: true}
@@ -313,21 +313,21 @@ func TestProbeSchema_RenewalInDropRecreateGapDoesNotLatchAbsent(t *testing.T) {
 // serves the slow fallback — the gauge is the only place that shows.
 func TestProbeSchema_LatchedAbsenceIsExported(t *testing.T) {
 	conn := &probeConn{results: []error{
-		&clickhouse.Exception{Code: 60, Name: "UNKNOWN_TABLE", Message: "Table stellar.tx_hash_index does not exist"},
+		&clickhouse.Exception{Code: 60, Name: "UNKNOWN_TABLE", Message: "Table stellar.tx_hash_lookup does not exist"},
 	}}
-	gauge := obs.CHSchemaProbePresent.WithLabelValues("tx_hash_index")
+	gauge := obs.CHSchemaProbePresent.WithLabelValues("tx_hash_lookup")
 	gauge.Set(-1) // a fresh gauge reads 0 already; -1 proves the probe wrote it
 	r := newExplorerReader(conn)
 	ctx := context.Background()
 
 	if r.txHashIndexAvailable(ctx) || r.txHashIndexAvailable(ctx) {
-		t.Fatal("tx_hash_index reported available after UNKNOWN_TABLE")
+		t.Fatal("tx_hash_lookup reported available after UNKNOWN_TABLE")
 	}
 	if conn.calls != 1 {
 		t.Fatalf("conn.Query called %d times, want 1 (absence latches)", conn.calls)
 	}
 	if got := testutil.ToFloat64(gauge); got != 0 {
-		t.Errorf("stellarindex_ch_schema_probe_present{probe=tx_hash_index} = %v, want 0", got)
+		t.Errorf("stellarindex_ch_schema_probe_present{probe=tx_hash_lookup} = %v, want 0", got)
 	}
 }
 

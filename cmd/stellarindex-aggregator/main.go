@@ -735,7 +735,7 @@ func run(cfgPath string, dryRun bool) error {
 	// Every 5 min scans the recent served-row window for MEV patterns: arbitrage and wash trading
 	// from trades, liquidation cascades from blend_auctions x oracle_updates, and (when the lake is
 	// reachable) sandwich / oracle-sandwich, which need the intra-ledger tx order only the
-	// ClickHouse lake carries (stellar.tx_hash_index). Idempotent via the dedup key, so
+	// ClickHouse lake carries (stellar.tx_hash_lookup). Idempotent via the dedup key, so
 	// overlapping windows are safe.
 	mevHeartbeat, err := mev.NewRedisHeartbeat(mev.HeartbeatOptions{Cache: rdb, Logger: logger.With("component", "mev")})
 	if err != nil {

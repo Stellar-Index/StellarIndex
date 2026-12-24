@@ -2021,7 +2021,7 @@ A detector scan hit `ScanLimit`, so that tick covered only the newest rows. A su
 
 Counter, no labels.
 
-Tx hashes left unordered because a `stellar.tx_hash_index` lookup chunk failed (usually `MEMORY_LIMIT_EXCEEDED`); sandwich detectors skip the tick. Lower `txIndexChunk`.
+Tx hashes left unordered because a `stellar.tx_hash_lookup` lookup chunk failed (usually `MEMORY_LIMIT_EXCEEDED`); sandwich detectors skip the tick. Lower `txIndexChunk`.
 
 ### `stellarindex_tx_index_tag_lookup_skipped_total`
 
@@ -2231,7 +2231,7 @@ Per-refresh wall time. p95 nearing the refresh timeout predicts growing stale ag
 
 ### `stellarindex_ch_schema_probe_present`
 
-Gauge. Label `probe` (`tx_hash_index` | `contract_active_ledgers` |
+Gauge. Label `probe` (`tx_hash_lookup` | `contract_active_ledgers` |
 `contract_instance_changes` | `contract_instance_changes_tx_key` |
 `contracts_census_daily` | `accounts_stats` | `account_creators_rollup` |
 `account_sponsors_rollup` | `account_creator_edges` |

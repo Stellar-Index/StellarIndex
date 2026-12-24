@@ -672,7 +672,7 @@ Subcommands:
                           Back-tag trades.tx_index (intra-ledger apply
                           order, migration 0196) for every on-chain trade
                           in [-from, -to), read from the lake's
-                          stellar.tx_hash_index. The recovery half of the
+                          stellar.tx_hash_lookup. The recovery half of the
                           live pipeline.RunTxIndexTagger sweeper; run it
                           over history the 30-min lookback never saw (e.g.
                           after each SDEX history window). Windowed by ts
@@ -835,12 +835,12 @@ Subcommands:
                           (idempotent), -seed-flows -dry-run counts them.
                           A bare -seed-flows is refused.
   ch-txindex-backfill (-full | -from N | -to N) (-write | -dry-run) [-ch-addr H:P] [-window N]
-                          Fill stellar.tx_hash_index (the hash-ordered
+                          Fill stellar.tx_hash_lookup (the hash-ordered
                           GET /v1/tx/{hash} lookup table, perf-todo §4)
                           from stellar.transactions history in windowed,
                           resumable INSERT…SELECT chunks (idempotent —
                           ReplacingMergeTree keyed on tx_hash). The
-                          tx_hash_index_mv MV covers post-deploy ingest;
+                          tx_hash_lookup_mv MV covers post-deploy ingest;
                           this covers the history behind it. -to 0 = the
                           CONTIGUOUS lake tip from -from; an explicit -to
                           above it is refused (a hole in stellar.ledgers
