@@ -109,6 +109,11 @@ func (r sponsorshipRun) exec(totalsOnly bool) error {
 	if err != nil {
 		return err
 	}
+	return r.derive(ctx, start, last)
+}
+
+// derive runs [start, last], a -write run clamped to the entry_index watermark.
+func (r sponsorshipRun) derive(ctx context.Context, start, last uint32) error {
 	st := newEntryHistoryStats()
 	limit := "contiguous tip"
 	progress := func(uint64, uint32) {}
@@ -118,9 +123,8 @@ func (r sponsorshipRun) exec(totalsOnly bool) error {
 			return fmt.Errorf("read sponsorship_events watermark: %w", err)
 		}
 		progress = sponsorshipProgress(r.hb, thru, st)
-		progress(0, 0)
 		// The account route proves in-force sponsorships against the entry index, so the events never run ahead of it.
-		idx, err := clickhouse.EntryIndexWatermark(ctx, r.chAddr)
+		idx, err := sponsorshipIndexWatermark(ctx, r.chAddr)
 		if err != nil {
 			return fmt.Errorf("read entry_index watermark: %w", err)
 		}
@@ -139,11 +143,12 @@ func (r sponsorshipRun) exec(totalsOnly bool) error {
 	return enforceDecodeBudget("ch-entry-history", st.skipped, r.maxDecodeErrs)
 }
 
-// sponsorshipProgress reports each landed window. The cursor never reads below the watermark thru, since a re-derive
+// sponsorshipProgress reports the watermark thru at once, then each window as its events land. The cursor never reads below the watermark thru, since a re-derive
 // under it leaves the table as current as it was; a landed window's skips are counted because no later run revisits them.
 func sponsorshipProgress(hb *opsutil.JobHeartbeat, thru uint32, st *entryHistoryStats) func(windows uint64, cursor uint32) {
 	const reason = "decode_failed"
 	hb.Skipped(reason, 0)
+	hb.Progress(0, uint64(thru))
 	var reported uint64
 	return func(windows uint64, cursor uint32) {
 		hb.Progress(windows, uint64(max(cursor, thru)))
@@ -153,7 +158,7 @@ func sponsorshipProgress(hb *opsutil.JobHeartbeat, thru uint32, st *entryHistory
 }
 
 // runEntryHistory derives [start, last] window by window, advancing the
-// watermark after each written window, then refreshing its totals buckets and reporting progress.
+// watermark after each written window, then reporting progress and refreshing its totals buckets.
 func runEntryHistory(ctx context.Context, chAddr string, start, last, window uint32, dryRun bool, st *entryHistoryStats, progress func(windows uint64, cursor uint32)) error {
 	runStart := time.Now()
 	totals := sponsorshipTotalsFollower{addr: chAddr}
@@ -177,13 +182,17 @@ func runEntryHistory(ctx context.Context, chAddr string, start, last, window uin
 		if err != nil {
 			return fmt.Errorf("window [%d,%d]: %w — %s", lo, hi, err, sweep.resumeHint(lo))
 		}
+		windows++
 		if !dryRun {
-			if err := landSponsorshipWindow(ctx, chAddr, sweep, &totals, lo, hi); err != nil {
+			if err := landSponsorshipWindow(ctx, chAddr, sweep, lo, hi); err != nil {
 				return err
 			}
+			// Before the totals: the watermark has passed this window, so a totals failure must not hide its skips.
+			progress(windows, hi)
+			if err := totals.follow(ctx, lo, hi); err != nil {
+				return fmt.Errorf("window [%d,%d] totals: %w", lo, hi, err)
+			}
 		}
-		windows++
-		progress(windows, hi)
 		fmt.Fprintf(os.Stderr, "ch-entry-history: window [%d,%d] done — %d sponsorship events (elapsed %s)\n",
 			lo, hi, n, time.Since(runStart).Round(time.Second))
 		if hi >= last {
@@ -193,16 +202,13 @@ func runEntryHistory(ctx context.Context, chAddr string, start, last, window uin
 	}
 }
 
-// landSponsorshipWindow finishes a written window: sweep what it replaced, advance the watermark, refresh its totals.
-func landSponsorshipWindow(ctx context.Context, chAddr string, sweep *supersededSweep, totals *sponsorshipTotalsFollower, lo, hi uint32) error {
+// landSponsorshipWindow finishes a written window: sweep what it replaced, then advance the watermark.
+func landSponsorshipWindow(ctx context.Context, chAddr string, sweep *supersededSweep, lo, hi uint32) error {
 	if err := sweep.window(ctx, lo, hi); err != nil {
 		return fmt.Errorf("window [%d,%d]: %w — %s", lo, hi, err, sweep.resumeHint(lo))
 	}
 	if err := setSponsorshipWatermark(ctx, chAddr, lo, hi); err != nil {
 		return fmt.Errorf("advance watermark to %d: %w", hi, err)
-	}
-	if err := totals.follow(ctx, lo, hi); err != nil {
-		return fmt.Errorf("window [%d,%d] totals: %w", lo, hi, err)
 	}
 	return nil
 }
@@ -214,6 +220,7 @@ var (
 	setSponsorshipWatermark     = clickhouse.SetSponsorshipWatermark
 	sponsorshipTotalsWatermark  = clickhouse.SponsorshipTotalsWatermark
 	sponsorshipEventsWatermark  = clickhouse.SponsorshipWatermark
+	sponsorshipIndexWatermark   = clickhouse.EntryIndexWatermark
 	sponsorshipServerNow        = clickhouse.ServerNow
 	deleteSupersededSponsorship = clickhouse.DeleteSupersededSponsorshipEvents
 	refreshSponsorshipTotals    = clickhouse.RefreshSponsorshipTotals

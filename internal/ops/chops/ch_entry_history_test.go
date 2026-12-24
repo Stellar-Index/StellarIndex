@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -556,48 +555,71 @@ func TestLendingPoolFromDeploy_RealBLNTEvent(t *testing.T) {
 	}
 }
 
-// TestSponsorshipProgress pins what the lag and skipped-record alerts read from the heartbeat file.
-func TestSponsorshipProgress(t *testing.T) {
+// heartbeatValue is the last sample of metric in a heartbeat textfile, "" when absent.
+func heartbeatValue(t *testing.T, file, metric string) string {
+	t.Helper()
+	b, err := os.ReadFile(file) //nolint:gosec // a path under t.TempDir
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, metric+"{") {
+			got = line[strings.LastIndex(line, " ")+1:]
+		}
+	}
+	return got
+}
+
+// TestSponsorshipDerive_Heartbeat pins what the lag and skipped-record alerts read from the heartbeat file.
+func TestSponsorshipDerive_Heartbeat(t *testing.T) {
 	const thru = 5000
+	totalsDown := errors.New("totals down")
+	bad := clickhouse.EntryHistorySourceRow{} // no entry image: the projector refuses it
 	for _, tc := range []struct {
-		name       string
-		windows    []uint32
-		skipped    uint64
-		wantCursor string
+		name        string
+		start, last uint32
+		index       uint32
+		totals      error
+		wantErr     string
+		cursor      string
+		skipped     string
 	}{
-		{"nothing to derive reports the watermark", nil, 0, "5000"},
-		{"a re-derive below the watermark still reports it", []uint32{100, 200}, 0, "5000"},
-		{"a catch-up reports the last window", []uint32{5100, 5200}, 3, "5200"},
+		{"nothing to derive reports the watermark", thru + 1, thru, thru, nil, "", "5000", "0"},
+		{"a re-derive below the watermark still reports it", 100, 109, thru, nil, "skipped as undecodable", "5000", "1"},
+		{"a catch-up stops at the index and reports it", thru + 1, thru + 50, thru + 20, nil, "skipped as undecodable", "5020", "2"},
+		{"a totals failure keeps the landed window's skip", thru + 1, thru + 10, thru + 20, totalsDown, "totals down", "5010", "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			origStream, origInsert, origSet, origNow, origDel, origIdx := streamSponsorshipCandidates, insertSponsorshipEvents, setSponsorshipWatermark, sponsorshipServerNow, deleteSupersededSponsorship, sponsorshipIndexWatermark
+			t.Cleanup(func() {
+				streamSponsorshipCandidates, insertSponsorshipEvents, setSponsorshipWatermark, sponsorshipServerNow, deleteSupersededSponsorship, sponsorshipIndexWatermark = origStream, origInsert, origSet, origNow, origDel, origIdx
+			})
+			streamSponsorshipCandidates = func(_ context.Context, _ string, _, _ uint32, fn func(clickhouse.EntryHistorySourceRow) error) error {
+				return fn(bad)
+			}
+			insertSponsorshipEvents = func(_ context.Context, _ string, rows []clickhouse.SponsorshipEvent) (int64, error) {
+				return int64(len(rows)), nil
+			}
+			setSponsorshipWatermark = func(context.Context, string, uint32, uint32) error { return nil }
+			sponsorshipServerNow = func(context.Context, string) (time.Time, error) { return time.Time{}, nil }
+			deleteSupersededSponsorship = func(context.Context, string, uint32, uint32, time.Time) (uint64, error) { return 0, nil }
+			sponsorshipIndexWatermark = func(context.Context, string) (uint32, error) { return tc.index, nil }
+			stubSponsorshipTotals(t, 0, tc.totals).events = thru
+
 			file := filepath.Join(t.TempDir(), "hb.prom")
-			hb := opsutil.NewJobHeartbeat(sponsorshipJob, file, nil)
-			hb.Start()
-			st := newEntryHistoryStats()
-			progress := sponsorshipProgress(hb, thru, st)
-			progress(0, 0)
-			st.skipped = tc.skipped
-			for i, hi := range tc.windows {
-				progress(uint64(i+1), hi) //nolint:gosec // small test index
+			r := sponsorshipRun{chAddr: "unused", window: 10, hb: opsutil.NewJobHeartbeat(sponsorshipJob, file, nil)}
+			r.hb.Start()
+			err := r.derive(context.Background(), tc.start, tc.last)
+			r.hb.Stop(err == nil)
+			if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("derive = %v, want %q", err, tc.wantErr)
 			}
-			hb.Stop(true)
-			b, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
+			if got := heartbeatValue(t, file, "stellarindex_ops_job_progress_cursor"); got != tc.cursor {
+				t.Errorf("cursor = %q, want %s", got, tc.cursor)
 			}
-			for metric, want := range map[string]string{
-				"stellarindex_ops_job_progress_cursor{": tc.wantCursor,
-				"stellarindex_ops_job_skipped_total{":   strconv.FormatUint(tc.skipped, 10),
-			} {
-				got := ""
-				for _, line := range strings.Split(string(b), "\n") {
-					if strings.HasPrefix(line, metric) {
-						got = line[strings.LastIndex(line, " ")+1:]
-					}
-				}
-				if got != want {
-					t.Errorf("%s...} = %q, want %q", metric, got, want)
-				}
+			if got := heartbeatValue(t, file, "stellarindex_ops_job_skipped_total"); got != tc.skipped {
+				t.Errorf("skipped = %q, want %s", got, tc.skipped)
 			}
 		})
 	}
