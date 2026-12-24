@@ -32,7 +32,7 @@ func chEntryHistory(args []string) error {
 	printPrefixes := fs.Bool("print-prefixes", false, "with -lending-only: print the lending registry and key prefixes and exit (reads only)")
 	prove := fs.Bool("prove", false, "with -lending-only: check the history against the lake at the watermark (latest row per key, every registered contract's keys, one row per changed key and hour over [-from, -to]) and exit (reads only); a key it could not compare within its bounded lake read is listed and the run exits non-zero as INCOMPLETE")
 	lockFile := fs.String("lock-file", "", "flock serialising concurrent -write runs. Empty = "+sponsorshipLockPath+", or "+lendingLockPath+" with -lending-only")
-	heartbeat := fs.String("heartbeat", "", "ops-job heartbeat textfile path. Empty = "+opsutil.DefaultTextfileDir+"/ops_job_"+sponsorshipJob+".prom (ops_job_"+lendingJob+".prom with -lending-only) when that directory exists")
+	heartbeat := fs.String("heartbeat", "", "ops-job heartbeat textfile path. Empty = "+opsutil.DefaultTextfileDir+"/ops_job_ch_entry_history.prom (ops_job_ch_entry_history_lending.prom with -lending-only) when that directory exists")
 	contracts := fs.String("lending-contract", "", "with -lending-only -from: comma-separated registered contracts; re-derive only their keys over [-from, -to] (at most the watermark), never moving the watermark or the heartbeat, and arming the interest redo only if one is an interest pool")
 	var interest interestFlags
 	interest.register(fs)

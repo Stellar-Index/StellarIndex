@@ -1257,8 +1257,10 @@ groups:
 
       # The sponsorship lifecycle (stellar.sponsorship_events) backs each account's sponsorships in force; a stalled
       # derive keeps serving an old ledger's. As for the lending state, a host whose timer never ran stays quiet.
+      # A run reports cursor 0 until it has read its watermark: the 30 min maximum rides over that, and a watermark no run
+      # can read is stellarindex_ops_job_run_failed's ticket, not a lag of the whole chain.
       - alert: stellarindex_sponsorship_events_lagging
-        expr: max(stellarindex_cursor_last_ledger{source="ledgerstream"}) - max(stellarindex_ops_job_progress_cursor{ops_job="ch-entry-history"}) > 20000
+        expr: max(stellarindex_cursor_last_ledger{source="ledgerstream"}) - max(max_over_time(stellarindex_ops_job_progress_cursor{ops_job="ch-entry-history"}[30m]) > 0) > 20000
         for: 30m
         labels:
           severity: ticket

@@ -362,6 +362,7 @@ func entryHistorySeedLedgers(t *testing.T, ctx context.Context, addr string, seq
 func runEntryHistoryWrite(addr string, from, to uint32) error {
 	return chops.Run([]string{
 		"ch-entry-history", "-ch-addr", addr, "-write", "-floor-ledger", strconv.FormatUint(uint64(from), 10),
+		"-lock-file", filepath.Join(os.TempDir(), fmt.Sprintf("ch-entry-history-%d.lock", os.Getpid())),
 		"-from", strconv.FormatUint(uint64(from), 10), "-to", strconv.FormatUint(uint64(to), 10),
 	})
 }
