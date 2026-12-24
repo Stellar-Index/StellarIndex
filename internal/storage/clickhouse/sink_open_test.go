@@ -45,9 +45,9 @@ func (f *fakeCHServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 	switch {
 	case strings.Contains(q, "displayName()"):
-		names = []string{"displayName()", "version()", "revision()", "timezone()"}
-		types = []column.Type{"String", "String", "UInt32", "String"}
-		rows = [][]any{{"fake", "24.8.1.1", uint32(clickhouse.ClientTCPProtocolVersion), "UTC"}}
+		names = []string{"displayName()", "version()", "revision()", "serverTimezone()", "readonly"}
+		types = []column.Type{"String", "String", "UInt32", "String", "UInt8"}
+		rows = [][]any{{"fake", "24.8.1.1", uint32(clickhouse.ClientTCPProtocolVersion), "UTC", uint8(0)}}
 	case q == "SELECT 1":
 		names, types, rows = []string{"1"}, []column.Type{"UInt8"}, [][]any{{uint8(1)}}
 	case strings.Contains(q, "system.tables"):

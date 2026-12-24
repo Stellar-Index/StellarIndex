@@ -418,7 +418,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-cloud.google.com/go/auth v0.24.4
+cloud.google.com/go/auth v0.24.7
 License: see text
 
 Apache License
@@ -830,7 +830,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-cloud.google.com/go/bigquery v1.86.4
+cloud.google.com/go/bigquery v1.87.0
 License: see text
 
 Apache License
@@ -1448,7 +1448,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-cloud.google.com/go/monitoring v1.30.0
+cloud.google.com/go/monitoring v1.31.0
 License: see text
 
 Apache License
@@ -1654,7 +1654,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-cloud.google.com/go/storage v1.71.0
+cloud.google.com/go/storage v1.71.1
 License: see text
 
 Apache License
@@ -2093,7 +2093,7 @@ Copyright 2016-2023 ClickHouse, Inc.
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/ClickHouse/clickhouse-go/v2 v2.51.0
+github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 License: see text
 
 Copyright 2016-2023 ClickHouse, Inc.
@@ -2301,7 +2301,7 @@ Copyright 2016-2023 ClickHouse, Inc.
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.62.0
+github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.63.0
 License: see text
 
 Apache License
@@ -2507,7 +2507,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0
+github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.63.0
 License: see text
 
 Apache License
@@ -2713,7 +2713,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/andybalholm/brotli v1.2.8
+github.com/andybalholm/brotli v1.3.0
 License: see text
 
 Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
@@ -3214,7 +3214,7 @@ Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2 v1.48.1
+github.com/aws/aws-sdk-go-v2 v1.51.1
 License: see text
 
 Apache License
@@ -3424,7 +3424,7 @@ Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 Copyright 2014-2015 Stripe, Inc.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.28
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.1
 License: see text
 
 Apache License
@@ -3630,7 +3630,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/config v1.33.22
+github.com/aws/aws-sdk-go-v2/config v1.34.2
 License: see text
 
 Apache License
@@ -3836,7 +3836,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/credentials v1.21.4
+github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 License: see text
 
 Apache License
@@ -4042,7 +4042,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.10
+github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.16
 License: see text
 
 Apache License
@@ -4454,7 +4454,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.13
+github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19
 License: see text
 
 Apache License
@@ -4660,7 +4660,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.13
+github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19
 License: see text
 
 Apache License
@@ -4866,7 +4866,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.13
+github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19
 License: see text
 
 Apache License
@@ -5072,7 +5072,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.26
+github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.31
 License: see text
 
 Apache License
@@ -5278,7 +5278,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.14
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.20
 License: see text
 
 Apache License
@@ -5484,7 +5484,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.13
+github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.19
 License: see text
 
 Apache License
@@ -5690,7 +5690,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.13
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.1
 License: see text
 
 Apache License
@@ -5896,7 +5896,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
+github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 License: see text
 
 Apache License
@@ -6102,7 +6102,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/signin v1.14.1
+github.com/aws/aws-sdk-go-v2/service/signin v1.16.2
 License: see text
 
 Apache License
@@ -6308,7 +6308,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/sso v1.39.6
+github.com/aws/aws-sdk-go-v2/service/sso v1.41.2
 License: see text
 
 Apache License
@@ -6514,7 +6514,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.6
+github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.2
 License: see text
 
 Apache License
@@ -6720,7 +6720,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/aws-sdk-go-v2/service/sts v1.53.1
+github.com/aws/aws-sdk-go-v2/service/sts v1.57.2
 License: see text
 
 Apache License
@@ -6926,7 +6926,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/aws/smithy-go v1.28.10
+github.com/aws/smithy-go v1.31.2
 License: see text
 
 Apache License
@@ -7390,7 +7390,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/coder/websocket v1.8.15
+github.com/coder/websocket v1.8.17
 License: see text
 
 Copyright (c) 2025 Coder
@@ -7408,7 +7408,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------
-github.com/coreos/go-systemd/v22 v22.7.0
+github.com/coreos/go-systemd/v22 v22.8.0
 License: see text
 
 Apache License
@@ -7699,7 +7699,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be
+github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419
 License: see text
 
 Apache License
@@ -9654,7 +9654,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-github.com/googleapis/enterprise-certificate-proxy v0.3.25
+github.com/googleapis/enterprise-certificate-proxy v0.3.26
 License: see text
 
 Apache License
@@ -9860,7 +9860,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-github.com/googleapis/gax-go/v2 v2.27.0
+github.com/googleapis/gax-go/v2 v2.27.1
 License: see text
 
 Copyright 2016, Google Inc.
@@ -11687,7 +11687,7 @@ This product includes software developed at
 SoundCloud Ltd. (http://soundcloud.com/).
 
 ------------------------------------------------------------------------
-github.com/redis/go-redis/v9 v9.24.0
+github.com/redis/go-redis/v9 v9.24.1
 License: see text
 
 Copyright (c) 2013 The github.com/redis/go-redis Authors.
@@ -11820,7 +11820,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------
-github.com/spiffe/go-spiffe/v2 v2.8.1
+github.com/spiffe/go-spiffe/v2 v2.8.2
 License: see text
 
 Apache License
@@ -12392,7 +12392,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/auto/sdk v1.2.1
+go.opentelemetry.io/auto/sdk v1.2.2
 License: see text
 
 Apache License
@@ -13306,7 +13306,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/otel v1.47.0
+go.opentelemetry.io/otel v1.48.0
 License: see text
 
 Apache License
@@ -13542,7 +13542,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/otel/log v1.47.0
+go.opentelemetry.io/otel/log v1.48.0
 License: see text
 
 Apache License
@@ -13778,7 +13778,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/otel/metric v1.47.0
+go.opentelemetry.io/otel/metric v1.48.0
 License: see text
 
 Apache License
@@ -14014,7 +14014,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/otel/sdk v1.47.0
+go.opentelemetry.io/otel/sdk v1.48.0
 License: see text
 
 Apache License
@@ -14250,7 +14250,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/otel/sdk/metric v1.47.0
+go.opentelemetry.io/otel/sdk/metric v1.48.0
 License: see text
 
 Apache License
@@ -14486,7 +14486,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-go.opentelemetry.io/otel/trace v1.47.0
+go.opentelemetry.io/otel/trace v1.48.0
 License: see text
 
 Apache License
@@ -14746,7 +14746,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------
-go.yaml.in/yaml/v3 v3.0.5
+go.yaml.in/yaml/v3 v3.0.6
 License: see text
 
 This project is covered by two different licenses: MIT and Apache.
@@ -14814,7 +14814,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------
-golang.org/x/crypto v0.60.0
+golang.org/x/crypto v0.61.0
 License: see text
 
 Copyright 2009 The Go Authors.
@@ -14878,7 +14878,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-golang.org/x/net v0.64.0
+golang.org/x/net v0.65.0
 License: see text
 
 Copyright 2009 The Go Authors.
@@ -14974,7 +14974,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-golang.org/x/sys v0.50.0
+golang.org/x/sys v0.51.0
 License: see text
 
 Copyright 2009 The Go Authors.
@@ -15006,7 +15006,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-golang.org/x/text v0.44.0
+golang.org/x/text v0.45.0
 License: see text
 
 Copyright 2009 The Go Authors.
@@ -15070,7 +15070,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-google.golang.org/api v0.317.0
+google.golang.org/api v0.319.0
 License: see text
 
 Copyright (c) 2011 Google Inc. All rights reserved.
@@ -15102,7 +15102,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941
+google.golang.org/genproto v0.0.0-20261123191846-1e707ab9fbc2
 License: see text
 
 Apache License
@@ -15308,7 +15308,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-google.golang.org/genproto/googleapis/api v0.0.0-20261118221215-c8830f628b3f
+google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb
 License: see text
 
 Apache License
@@ -15514,7 +15514,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-google.golang.org/genproto/googleapis/rpc v0.0.0-20261118221215-c8830f628b3f
+google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
 License: see text
 
 Apache License
@@ -15720,7 +15720,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-google.golang.org/grpc v1.85.0
+google.golang.org/grpc v1.86.0
 License: see text
 
 Apache License
@@ -16094,7 +16094,7 @@ limitations under the License.
 === npm packages (web/explorer production dependencies) ===
 
 ------------------------------------------------------------------------
-@babel/code-frame 7.29.7
+@babel/code-frame 7.29.20
 License: MIT
 
 MIT License
@@ -16121,7 +16121,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/compat-data 7.29.7
+@babel/compat-data 7.29.17
 License: MIT
 
 MIT License
@@ -16148,7 +16148,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/core 7.29.13
+@babel/core 7.29.20
 License: MIT
 
 MIT License
@@ -16175,7 +16175,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/generator 7.29.15
+@babel/generator 7.29.20
 License: MIT
 
 MIT License
@@ -16202,7 +16202,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helper-compilation-targets 7.29.13
+@babel/helper-compilation-targets 7.29.17
 License: MIT
 
 MIT License
@@ -16229,7 +16229,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helper-globals 7.29.7
+@babel/helper-globals 7.29.17
 License: MIT
 
 MIT License
@@ -16256,7 +16256,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helper-module-imports 7.29.7
+@babel/helper-module-imports 7.29.17
 License: MIT
 
 MIT License
@@ -16283,7 +16283,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helper-module-transforms 7.29.14
+@babel/helper-module-transforms 7.29.20
 License: MIT
 
 MIT License
@@ -16310,7 +16310,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helper-string-parser 7.29.15
+@babel/helper-string-parser 7.29.20
 License: MIT
 
 MIT License
@@ -16364,6 +16364,33 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
+@babel/helper-validator-identifier 7.29.20
+License: MIT
+
+MIT License
+
+Copyright (c) 2014-present Sebastian McKenzie and other contributors
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------
 @babel/helper-validator-identifier 7.29.7
 License: MIT
 
@@ -16391,7 +16418,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helper-validator-option 7.29.7
+@babel/helper-validator-option 7.29.17
 License: MIT
 
 MIT License
@@ -16418,7 +16445,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/helpers 7.29.15
+@babel/helpers 7.29.20
 License: MIT
 
 MIT License
@@ -16446,7 +16473,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/parser 7.29.15
+@babel/parser 7.29.20
 License: MIT
 
 Copyright (C) 2012-2014 by various contributors (see AUTHORS)
@@ -16470,7 +16497,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/template 7.29.7
+@babel/template 7.29.17
 License: MIT
 
 MIT License
@@ -16497,7 +16524,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/traverse 7.29.15
+@babel/traverse 7.29.20
 License: MIT
 
 MIT License
@@ -16524,7 +16551,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@babel/types 7.29.15
+@babel/types 7.29.20
 License: MIT
 
 MIT License
@@ -16785,10 +16812,56 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-@next/env 16.4.6
+@next/env 16.5.3
 License: MIT
 
-(no license file shipped in the package)
+The MIT License (MIT)
+
+Copyright (c) 2025 Vercel, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------
+@next/safe-image-optimization 0.0.5
+License: MIT
+
+The MIT License (MIT)
+
+Copyright (c) 2026 Vercel, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------
 @resvg/resvg-wasm 2.4.0
@@ -16822,7 +16895,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-@swc/helpers 0.5.23
+@swc/helpers 0.5.24
 License: Apache-2.0
 
 Apache License
@@ -17028,7 +17101,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------
-@tanstack/query-core 5.108.4
+@tanstack/query-core 5.108.8
 License: MIT
 
 MIT License
@@ -17054,7 +17127,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-@tanstack/react-query 5.108.4
+@tanstack/react-query 5.108.8
 License: MIT
 
 MIT License
@@ -17080,7 +17153,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-@types/node 26.6.11
+@types/node 26.6.12
 License: MIT
 
 MIT License
@@ -17106,7 +17179,7 @@ MIT License
     SOFTWARE
 
 ------------------------------------------------------------------------
-@types/react 19.3.3
+@types/react 19.3.4
 License: MIT
 
 MIT License
@@ -17164,7 +17237,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------
-baseline-browser-mapping 2.11.39
+baseline-browser-mapping 2.11.45
 License: Apache-2.0
 
 Apache License
@@ -17418,7 +17491,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-caniuse-lite 1.0.30001828
+caniuse-lite 1.0.30001835
 License: CC-BY-4.0
 
 Attribution 4.0 International
@@ -18237,7 +18310,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------
-electron-to-chromium 1.5.494
+electron-to-chromium 1.5.513
 License: ISC
 
 Copyright 2018 Kilian Valkhof
@@ -18479,7 +18552,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-lightweight-charts 5.3.0
+lightweight-charts 5.4.0
 License: Apache-2.0
 
 Apache License
@@ -18731,7 +18804,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------
-lucide-react 1.81.0
+lucide-react 1.94.0
 License: ISC
 
 ISC License
@@ -18830,7 +18903,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-next 16.4.6
+next 16.5.3
 License: MIT
 
 The MIT License (MIT)
@@ -18856,7 +18929,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-node-releases 2.0.66
+node-releases 2.0.70
 License: MIT
 
 The MIT License
@@ -19502,7 +19575,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------
-sharp 0.35.5
+sharp 0.35.6
 License: Apache-2.0
 
 Apache License
@@ -19698,7 +19771,7 @@ third-party archives.
    limitations under the License.
 
 ------------------------------------------------------------------------
-source-map-js 1.2.4
+source-map-js 1.3.0
 License: BSD-3-Clause
 
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
@@ -19795,7 +19868,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-tailwind-merge 3.7.1
+tailwind-merge 3.7.3
 License: MIT
 
 MIT License
@@ -19845,23 +19918,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-------------------------------------------------------------------------
-tslib 2.9.1
-License: 0BSD
-
-Copyright (c) Microsoft Corporation.
-
-Permission to use, copy, modify, and/or distribute this software for any
-purpose with or without fee is hereby granted.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
-AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
-LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
-OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------
 undici-types 8.9.0
